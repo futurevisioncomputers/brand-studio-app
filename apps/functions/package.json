@@ -15,10 +15,5 @@
   "dependencies": {
     "firebase-admin": "^13.4.0",
     "firebase-functions": "^6.3.2"
-  },
-  "devDependencies": {
-    "esbuild": "^0.25.0",
-    "typescript": "^5.9.3",
-    "vitest": "^4.0.18"
   }
 }
