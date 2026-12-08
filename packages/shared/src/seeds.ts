@@ -1,4 +1,13 @@
-import type { BrandArticle, BrandProfile, SocialConnectionSummary, SocialPost, UserProfile } from './types';
+import type {
+  BrandArticle,
+  BrandProfile,
+  Enquiry,
+  FestivalEvent,
+  SocialConnectionSummary,
+  SocialPost,
+  TrackedLink,
+  UserProfile,
+} from './types';
 
 export const SEED_BRANDS: BrandProfile[] = [
   {
@@ -10,6 +19,18 @@ export const SEED_BRANDS: BrandProfile[] = [
     handle: 'futurevisioncomputers.com',
     cta: 'Enrol at futurevisioncomputers.com',
     branches: '3 SURAT CENTRES • VESU • CITYLIGHT • PAL',
+    locations: ['Vesu', 'Citylight', 'Pal'],
+    leadKeywords: ['fees', 'batch', 'admission', 'address', 'demo', 'python', 'placement'],
+    monthlyPackage: { postsTarget: 12, reelsTarget: 8, articlesTarget: 2 },
+    linkInBio: {
+      headline: 'Future Vision Computers — Surat',
+      bio: 'Practical coding & career courses across Vesu, Citylight & Pal.',
+      whatsappCtaLabel: 'Enquire About Batches on WhatsApp',
+      items: [
+        { id: 'fv-1', title: 'Winter Coding Batches (Vesu / Citylight / Pal)', tag: 'Admissions Open', url: 'https://futurevisioncomputers.com' },
+        { id: 'fv-2', title: 'Book a Free Demo Class', tag: 'Surat Centres', whatsappText: 'Hi Future Vision, I want demo class details.' },
+      ],
+    },
     creative: {
       designTool: 'canva',
       videoTool: 'ffmpeg_bridge',
@@ -124,6 +145,17 @@ export const SEED_BRANDS: BrandProfile[] = [
     website: 'https://nerdit.in',
     handle: 'Nerdit.in',
     cta: 'Start the course on NerdIT',
+    leadKeywords: ['course', 'certificate', 'login', 'roadmap', 'pricing'],
+    monthlyPackage: { postsTarget: 15, reelsTarget: 10, articlesTarget: 4 },
+    linkInBio: {
+      headline: 'NerdIT — Build Real Tech Projects',
+      bio: 'Structured Python, FastAPI, SQL & AI courses with verified projects.',
+      whatsappCtaLabel: 'Ask Course Team',
+      items: [
+        { id: 'nd-1', title: 'Explore All Tech Courses', tag: 'nerdit.in', url: 'https://nerdit.in' },
+        { id: 'nd-2', title: 'Read Engineering Roadmaps', tag: 'Blog', url: 'https://nerdit.in/blog' },
+      ],
+    },
     creative: {
       designTool: 'canva',
       videoTool: 'ffmpeg_bridge',
@@ -223,6 +255,17 @@ export const SEED_BRANDS: BrandProfile[] = [
     website: 'https://akrutiwholesale.com',
     handle: '',
     cta: 'Shop at akrutiwholesale.com',
+    leadKeywords: ['price', 'wholesale', 'bridal', 'catalogue', 'silk', 'order', 'shipping'],
+    monthlyPackage: { postsTarget: 12, reelsTarget: 8, articlesTarget: 2 },
+    linkInBio: {
+      headline: 'Akruti Sarees — Bridal & Festive Wholesale',
+      bio: 'Pure Katan Silk, Organza & Designer Sarees. Tap below to browse or chat.',
+      whatsappCtaLabel: 'Request Bridal Catalogue on WhatsApp',
+      items: [
+        { id: 'ak-1', title: 'Shop Bridal & Festive Collection', tag: 'Shopify Store', url: 'https://akrutiwholesale.com' },
+        { id: 'ak-2', title: 'Wholesale Enquiry', tag: 'Direct Chat', whatsappText: 'Hi Akruti Sarees, I want wholesale catalogue details.' },
+      ],
+    },
     creative: {
       designTool: 'product_frame',
       videoTool: 'invideo',
@@ -320,6 +363,17 @@ export const SEED_BRANDS: BrandProfile[] = [
     website: '',
     handle: '',
     cta: 'DM or WhatsApp to Order',
+    leadKeywords: ['price', 'size', 'fabric', 'haldi', 'order', 'available', 'whatsapp'],
+    monthlyPackage: { postsTarget: 10, reelsTarget: 6, articlesTarget: 0 },
+    linkInBio: {
+      headline: 'Shaurya Creation — Designer Ethnic Wear',
+      bio: 'Festive & wedding ethnic collections. Message us directly with your SKU.',
+      whatsappCtaLabel: 'Order via WhatsApp',
+      items: [
+        { id: 'sc-1', title: 'Haldi & Mehendi Festive Edit', tag: 'New Drop', whatsappText: 'Hi Shaurya Creation, please share Haldi & Mehendi designs.' },
+        { id: 'sc-2', title: 'Bridal Trousseau Enquiry', tag: 'Custom', whatsappText: 'Hi Shaurya Creation, looking for bridal ethnic wear.' },
+      ],
+    },
     creative: {
       designTool: 'product_frame',
       videoTool: 'invideo',
@@ -514,5 +568,58 @@ export const SEED_ARTICLES: BrandArticle[] = [
     createdBy: 'u-manager',
     createdAt: '2026-12-08T09:00:00Z',
     updatedAt: '2026-12-08T09:00:00Z',
+  },
+];
+
+
+export const SEED_FESTIVALS: FestivalEvent[] = [
+  { id: 'fest-1', brandId: 'akruti-sarees', name: 'Wedding Season Bridal Peak', date: '2026-12-12', category: 'festival', extraSlots: 2, notes: 'Prioritize Katan Silk & Reception Reels' },
+  { id: 'fest-2', brandId: 'shaurya-creation', name: 'Winter Festive Drop', date: '2026-12-14', category: 'sale', extraSlots: 2, notes: 'Focus on Haldi/Sangeet outfits' },
+  { id: 'fest-3', brandId: 'futurevision', name: 'Winter Semester Admission Drive', date: '2026-12-15', category: 'admission', extraSlots: 1, notes: 'Vesu, Citylight & Pal batch seats' },
+  { id: 'fest-4', brandId: 'nerdit', name: 'Year-End Project Challenge', date: '2026-12-20', category: 'batch', extraSlots: 1, notes: 'Python & FastAPI portfolio challenge' },
+];
+
+export const SEED_TRACKED_LINKS: TrackedLink[] = [
+  {
+    code: 'fv-py-ig',
+    brandId: 'futurevision',
+    label: 'Python Winter Batch (IG)',
+    postId: 'demo-post-fv-1',
+    platform: 'instagram',
+    targetType: 'url',
+    destinationUrl: 'https://futurevisioncomputers.com?utm_source=instagram&utm_medium=social&utm_campaign=futurevision-demo-post-fv-1',
+    utmCampaign: 'futurevision-demo-post-fv-1',
+    clicks: 0,
+    createdAt: '2026-12-08T10:00:00Z',
+  },
+  {
+    code: 'ak-wa-reel',
+    brandId: 'akruti-sarees',
+    label: 'Bridal Katan Silk WhatsApp',
+    postId: 'demo-post-akruti-reel',
+    platform: 'instagram',
+    targetType: 'whatsapp',
+    destinationUrl: 'https://akrutiwholesale.com',
+    prefillMessage: 'Hi, I saw the Katan Silk Bridal Drape Reel',
+    utmCampaign: 'akruti-demo-post-akruti-reel',
+    clicks: 0,
+    createdAt: '2026-12-08T10:00:00Z',
+  },
+];
+
+export const SEED_ENQUIRIES: Enquiry[] = [
+  {
+    id: 'enq-sample-1',
+    brandId: 'akruti-sarees',
+    source: 'link_in_bio',
+    sourcePostId: 'demo-post-akruti-reel',
+    platform: 'instagram',
+    customerName: 'Sample Lead (Demo)',
+    contact: 'Not saved to server yet',
+    message: 'Please share bridal wholesale price and catalogue for Katan silk.',
+    matchedKeywords: ['price', 'wholesale', 'bridal', 'catalogue', 'silk'],
+    status: 'new',
+    createdAt: '2026-12-08T11:00:00Z',
+    updatedAt: '2026-12-08T11:00:00Z',
   },
 ];

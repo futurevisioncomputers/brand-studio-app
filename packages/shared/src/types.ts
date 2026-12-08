@@ -140,6 +140,28 @@ export interface BrandCreativeProfile {
   rulebook: BrandRulebook;
 }
 
+export interface MonthlyPackage {
+  postsTarget: number;
+  reelsTarget: number;
+  articlesTarget: number;
+}
+
+export interface LinkInBioItem {
+  id: string;
+  title: string;
+  tag?: string;
+  priceLabel?: string;
+  url?: string;
+  whatsappText?: string;
+}
+
+export interface LinkInBioConfig {
+  headline: string;
+  bio: string;
+  whatsappCtaLabel: string;
+  items: LinkInBioItem[];
+}
+
 export interface BrandProfile {
   id: string;
   name: string;
@@ -149,6 +171,11 @@ export interface BrandProfile {
   handle: string;
   cta: string;
   branches?: string;
+  whatsappNumber?: string;
+  locations?: string[];
+  leadKeywords: string[];
+  monthlyPackage: MonthlyPackage;
+  linkInBio: LinkInBioConfig;
   logoLightUrl?: string;
   logoDarkUrl?: string;
   creative: BrandCreativeProfile;
@@ -183,6 +210,15 @@ export interface PlatformResult {
   at: string;
 }
 
+export interface MediaMeta {
+  kind: 'image' | 'video';
+  width: number;
+  height: number;
+  durationSec?: number;
+  hasAudio?: boolean;
+  filename: string;
+}
+
 export interface SocialPost {
   id: string;
   brandId: string;
@@ -198,6 +234,10 @@ export interface SocialPost {
   isFestivalSlot?: boolean;
   rulebookVersion?: number;
   checkedChecklistIds?: string[];
+  trackedLinkCode?: string;
+  recycledFromPostId?: string;
+  externalProductId?: string;
+  mediaMeta?: MediaMeta;
   instagramCaption: string;
   facebookText: string;
   linkedinText: string;
@@ -241,4 +281,57 @@ export interface BrandArticle {
   approvedBy?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TrackedLink {
+  code: string;
+  brandId: string;
+  label: string;
+  postId?: string;
+  platform?: SocialPlatform;
+  targetType: 'url' | 'whatsapp';
+  destinationUrl: string;
+  whatsappPhone?: string;
+  prefillMessage?: string;
+  utmCampaign: string;
+  clicks: number;
+  createdAt: string;
+}
+
+export type EnquiryStatus = 'new' | 'contacted' | 'converted' | 'lost';
+export type EnquirySource = 'link_in_bio' | 'web_form' | 'whatsapp_click' | 'ig_comment' | 'ig_dm' | 'fb_comment';
+
+export interface Enquiry {
+  id: string;
+  brandId: string;
+  source: EnquirySource;
+  sourcePostId?: string;
+  platform?: SocialPlatform;
+  customerName: string;
+  contact: string;
+  message: string;
+  matchedKeywords: string[];
+  status: EnquiryStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FestivalEvent {
+  id: string;
+  brandId: string;
+  name: string;
+  date: string; // YYYY-MM-DD
+  category: 'festival' | 'admission' | 'batch' | 'sale';
+  extraSlots: number;
+  notes?: string;
+}
+
+export interface ShopifyProductInput {
+  id: string;
+  title: string;
+  handle: string;
+  priceInr: string;
+  fabricOrTag?: string;
+  imageUrl?: string;
+  inStock: boolean;
 }

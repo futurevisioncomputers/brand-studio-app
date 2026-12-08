@@ -97,3 +97,46 @@ describe('Multi-Brand Scheduler (Fail-Closed)', () => {
     expect((saved[fvPost.id] as { status: string }).status).toBe('failed');
   });
 });
+
+
+describe('Phase 2 Backend Handlers (Tracked Links, Enquiries, Shopify)', () => {
+  it('resolves WhatsApp click-to-chat redirects and logs keyword-matched enquiries', async () => {
+    const { prepareEnquiryDoc, prepareShopifyArrivalPost, resolveTrackedRedirect } = await import('../src/phase2');
+    const akruti = SEED_BRANDS.find((b) => b.id === 'akruti-sarees')!;
+
+    const redirect = resolveTrackedRedirect(
+      {
+        code: 'ak-1',
+        brandId: 'akruti-sarees',
+        label: 'Bridal',
+        targetType: 'whatsapp',
+        destinationUrl: 'https://akrutiwholesale.com',
+        whatsappPhone: '+91 98765 00000',
+        prefillMessage: 'Hi, saw Katan Reel',
+        utmCampaign: 'akruti-reel',
+        clicks: 0,
+        createdAt: '2026-12-08T10:00:00Z',
+      },
+      akruti,
+    );
+    expect(redirect.redirectUrl).toBe('https://wa.me/919876500000?text=Hi%2C%20saw%20Katan%20Reel');
+
+    const enq = prepareEnquiryDoc(akruti, {
+      source: 'link_in_bio',
+      customerName: 'Meera',
+      contact: '+91 99999 11111',
+      message: 'Need wholesale price for bridal silk',
+    });
+    expect(enq.ok).toBe(true);
+    if (enq.ok) {
+      expect(enq.highIntentAlert).toBe(true);
+      expect(enq.enquiry.matchedKeywords).toContain('wholesale');
+    }
+
+    const arrival = prepareShopifyArrivalPost(
+      { id: 'sp-1', title: 'Gold Zari Saree', handle: 'gold-zari', priceInr: '5,500', inStock: true },
+      akruti,
+    );
+    expect(arrival.status).toBe('pending');
+  });
+});

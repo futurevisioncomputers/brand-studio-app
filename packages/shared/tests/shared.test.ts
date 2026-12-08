@@ -1,13 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
   SEED_BRANDS,
+  SEED_POSTS,
   SEED_USERS,
+  buildUtmUrl,
+  buildWhatsAppUrl,
   canAccessBrand,
   canPerformAction,
   canPostFormatToPlatform,
+  computePackageQuota,
+  detectLeadKeywords,
+  evaluateMediaPreflight,
   evaluateSocialPostRules,
   filterByUserBrands,
   getRoleForBrand,
+  scorePostForRecycling,
+  shopifyProductToDraft,
   shouldRouteToManualQueue,
   toSlug,
   validateArticleAgainstRulebook,
@@ -177,5 +185,70 @@ describe('Brand facts, complete rulebooks, minGapHours, versioning & checklist s
     expect(canPostFormatToPlatform('reel', 'linkedin')).toBe(false);
     expect(validateSocialPost({ brandId: 'akruti-sarees', title: 'AI Saree', isAiGeneratedImage: true }, akruti).length).toBeGreaterThan(0);
     expect(toSlug('  Shaurya Creation ')).toBe('shaurya-creation');
+  });
+});
+
+
+describe('Phase 2 ROI & Growth Engine Helpers', () => {
+  const akruti = SEED_BRANDS.find((b) => b.id === 'akruti-sarees')!;
+  const nerdit = SEED_BRANDS.find((b) => b.id === 'nerdit')!;
+
+  it('builds UTM and WhatsApp click-to-chat links and detects high-intent keywords', () => {
+    const utm = buildUtmUrl('https://akrutiwholesale.com', { brandSlug: 'akruti-sarees', postId: 'p1', platform: 'instagram', format: 'reel' });
+    expect(utm).toContain('utm_source=instagram');
+    expect(utm).toContain('utm_campaign=akruti-sarees-p1');
+
+    const wa = buildWhatsAppUrl('+91 98765 43210', 'Hi, I saw the Banarasi Reel');
+    expect(wa).toBe('https://wa.me/919876543210?text=Hi%2C%20I%20saw%20the%20Banarasi%20Reel');
+
+    const hits = detectLeadKeywords('Can you share wholesale price for bridal silk?', akruti.leadKeywords);
+    expect(hits).toEqual(['price', 'wholesale', 'bridal', 'silk']);
+  });
+
+  it('validates media pre-flight dimensions, duration, and silent Reels', () => {
+    const badReel = evaluateMediaPreflight(
+      { kind: 'video', width: 1080, height: 1920, durationSec: 75, hasAudio: false, filename: 'demo.mp4' },
+      'reel',
+      nerdit,
+    );
+    expect(badReel.hardErrors.some((e) => e.includes('exceeds rulebook max'))).toBe(true);
+    expect(badReel.hardErrors.some((e) => e.includes('silent Reels'))).toBe(true);
+
+    const goodReel = evaluateMediaPreflight(
+      { kind: 'video', width: 1080, height: 1920, durationSec: 25, hasAudio: true, filename: 'saree.mp4' },
+      'reel',
+      akruti,
+    );
+    expect(goodReel.hardErrors).toEqual([]);
+  });
+
+  it('computes monthly package quota, winner recycling eligibility, and Shopify arrival drafts', () => {
+    const quota = computePackageQuota(akruti, SEED_POSTS, [], '2026-12');
+    expect(quota.reels.used).toBe(1);
+    expect(quota.reels.target).toBe(8);
+
+    const oldWinner = {
+      ...SEED_POSTS[1],
+      status: 'posted' as const,
+      scheduledAt: '2026-09-01T19:00:00Z',
+    };
+    const score = scorePostForRecycling(oldWinner, 40, 3, new Date('2026-12-08T00:00:00Z'));
+    expect(score.eligible).toBe(true);
+    expect(score.score).toBe(150);
+
+    const inStock = shopifyProductToDraft(
+      { id: 'sh-1', title: 'Ivory Organza Saree', handle: 'ivory-organza', priceInr: '4,200', fabricOrTag: 'Pure Organza', inStock: true },
+      akruti,
+      'system',
+    );
+    expect(inStock.status).toBe('pending');
+    expect(inStock.isAiGeneratedImage).toBe(false);
+
+    const soldOut = shopifyProductToDraft(
+      { id: 'sh-2', title: 'Crimson Silk', handle: 'crimson-silk', priceInr: '8,500', inStock: false },
+      akruti,
+      'system',
+    );
+    expect(soldOut.status).toBe('skipped');
   });
 });

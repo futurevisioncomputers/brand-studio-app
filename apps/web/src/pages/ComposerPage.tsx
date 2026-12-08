@@ -4,16 +4,19 @@ import {
   SOCIAL_PLATFORMS,
   canPostFormatToPlatform,
   countHashtags,
+  evaluateMediaPreflight,
   evaluateSocialPostRules,
   manualChecklistForPost,
+  type MediaMeta,
   type SocialFormat,
   type SocialPlatform,
 } from '@brand-studio/shared';
-import { AlertCircle, AlertTriangle, BookOpen, Sparkles, Terminal, Wand2 } from 'lucide-react';
+import { AlertCircle, AlertTriangle, BookOpen, FileCheck2, Sparkles, Terminal, Upload, Wand2 } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
 export default function ComposerPage() {
-  const { visibleBrands, activeBrand, posts, connections, cliBridgeOnline, createPost, setActiveTab } = useStudio();
+  const { visibleBrands, activeBrand, posts, connections, trackedLinks, cliBridgeOnline, createPost, setActiveTab } =
+    useStudio();
   const targetBrand = activeBrand ?? visibleBrands[0];
 
   const [title, setTitle] = useState('');
@@ -28,6 +31,8 @@ export default function ComposerPage() {
   const [requiresManualPost, setRequiresManualPost] = useState(false);
   const [manualMusicCue, setManualMusicCue] = useState('');
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [trackedLinkCode, setTrackedLinkCode] = useState('');
+  const [mediaMeta, setMediaMeta] = useState<MediaMeta | undefined>(undefined);
   const [cliBusy, setCliBusy] = useState(false);
   const [cliStatusMsg, setCliStatusMsg] = useState('');
 
@@ -44,15 +49,24 @@ export default function ComposerPage() {
     () => (targetBrand ? posts.filter((p) => p.brandId === targetBrand.id) : []),
     [posts, targetBrand],
   );
+  const brandLinks = useMemo(
+    () => (targetBrand ? trackedLinks.filter((l) => l.brandId === targetBrand.id) : []),
+    [trackedLinks, targetBrand],
+  );
 
   const checklist = useMemo(
     () => (targetBrand ? manualChecklistForPost(targetBrand, format, platforms) : []),
     [targetBrand, format, platforms],
   );
 
+  const mediaEval = useMemo(() => {
+    if (!targetBrand || !mediaMeta) return { hardErrors: [], softWarnings: [] };
+    return evaluateMediaPreflight(mediaMeta, format, targetBrand);
+  }, [targetBrand, mediaMeta, format]);
+
   const ruleEval = useMemo(() => {
     if (!targetBrand) return { hardErrors: ['No brand selected.'], softWarnings: [] };
-    return evaluateSocialPostRules(
+    const base = evaluateSocialPostRules(
       {
         brandId: targetBrand.id,
         title,
@@ -71,9 +85,14 @@ export default function ComposerPage() {
       targetBrand,
       brandPosts,
     );
+    return {
+      hardErrors: [...base.hardErrors, ...mediaEval.hardErrors],
+      softWarnings: [...base.softWarnings, ...mediaEval.softWarnings],
+    };
   }, [
     targetBrand,
     brandPosts,
+    mediaEval,
     title,
     format,
     platforms,
@@ -98,6 +117,39 @@ export default function ComposerPage() {
 
   function toggleChecklist(id: string) {
     setCheckedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  function handleMediaInspect(file?: File) {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    if (file.type.startsWith('video/')) {
+      const vid = document.createElement('video');
+      vid.preload = 'metadata';
+      vid.onloadedmetadata = () => {
+        setMediaMeta({
+          kind: 'video',
+          width: vid.videoWidth || 1080,
+          height: vid.videoHeight || 1920,
+          durationSec: Math.round(vid.duration || 0),
+          hasAudio: true,
+          filename: file.name,
+        });
+        URL.revokeObjectURL(url);
+      };
+      vid.src = url;
+    } else {
+      const img = new Image();
+      img.onload = () => {
+        setMediaMeta({
+          kind: 'image',
+          width: img.naturalWidth || 1080,
+          height: img.naturalHeight || 1350,
+          filename: file.name,
+        });
+        URL.revokeObjectURL(url);
+      };
+      img.src = url;
+    }
   }
 
   async function runCliBridgeDraft() {
@@ -149,6 +201,8 @@ export default function ComposerPage() {
       isFestivalSlot,
       rulebookVersion: targetBrand.creative.rulebook.version,
       checkedChecklistIds: checkedIds,
+      trackedLinkCode: trackedLinkCode || undefined,
+      mediaMeta,
       instagramCaption,
       facebookText,
       linkedinText,
@@ -221,6 +275,43 @@ export default function ComposerPage() {
               <option value="carousel">Carousel ({targetBrand.creative.rulebook.posts.aspectRatio})</option>
               <option value="story">Story (9:16)</option>
               <option value="reel">Reel / Short (9:16)</option>
+            </select>
+          </label>
+        </div>
+
+        {/* Media Pre-Flight Check & Tracked Link */}
+        <div className="grid gap-3 rounded-xl border border-stone-200 bg-stone-50 p-3 sm:grid-cols-2 text-xs">
+          <label className="font-bold text-slate-700">
+            <span className="flex items-center gap-1.5">
+              <Upload className="h-3.5 w-3.5" /> Media File (Auto Pre-Flight Check)
+            </span>
+            <input
+              type="file"
+              accept="image/*,video/*"
+              onChange={(e) => handleMediaInspect(e.target.files?.[0])}
+              className="mt-1.5 block w-full text-xs text-slate-600"
+            />
+            {mediaMeta && (
+              <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-teal-800">
+                <FileCheck2 className="h-3.5 w-3.5" /> {mediaMeta.filename} ({mediaMeta.width}×{mediaMeta.height}
+                {typeof mediaMeta.durationSec === 'number' ? `, ${mediaMeta.durationSec}s` : ''})
+              </span>
+            )}
+          </label>
+
+          <label className="font-bold text-slate-700">
+            Attach Tracked Link / WhatsApp CTA
+            <select
+              value={trackedLinkCode}
+              onChange={(e) => setTrackedLinkCode(e.target.value)}
+              className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-xs font-semibold"
+            >
+              <option value="">None</option>
+              {brandLinks.map((l) => (
+                <option key={l.code} value={l.code}>
+                  /l/{l.code} — {l.label} ({l.targetType})
+                </option>
+              ))}
             </select>
           </label>
         </div>
@@ -419,6 +510,11 @@ export default function ComposerPage() {
               <p className="mt-2 whitespace-pre-line text-xs text-slate-700">
                 {instagramCaption || 'Caption preview appears here.'}
               </p>
+              {trackedLinkCode && (
+                <p className="mt-2 inline-block rounded-lg bg-white px-2 py-1 text-[11px] font-bold text-teal-800">
+                  Tracked CTA: /l/{trackedLinkCode}
+                </p>
+              )}
             </div>
 
             <div className="border-t border-stone-300/60 pt-3 text-[11px] font-bold" style={{ color: targetBrand.creative.primaryColor }}>

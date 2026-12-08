@@ -1,1 +1,1 @@
-{"root":["./src/index.ts","./src/rbac.ts","./src/seeds.ts","./src/types.ts","./src/validation.ts"],"version":"5.9.3"}
+{"root":["./src/index.ts","./src/rbac.ts","./src/roi.ts","./src/seeds.ts","./src/types.ts","./src/validation.ts"],"version":"5.9.3"}

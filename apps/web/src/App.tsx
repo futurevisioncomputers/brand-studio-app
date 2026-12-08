@@ -8,6 +8,9 @@ import BrandSettingsPage from './pages/BrandSettingsPage';
 import CalendarQueuePage from './pages/CalendarQueuePage';
 import ComposerPage from './pages/ComposerPage';
 import DashboardPage from './pages/DashboardPage';
+import EnquiriesPage from './pages/EnquiriesPage';
+import FestivalsCatalogPage from './pages/FestivalsCatalogPage';
+import LinkInBioPage from './pages/LinkInBioPage';
 import PosterQueuePage from './pages/PosterQueuePage';
 import ReportsPage from './pages/ReportsPage';
 import SocialAccountsPage from './pages/SocialAccountsPage';
@@ -27,6 +30,9 @@ function StudioShell() {
           {activeTab === 'calendar' && <CalendarQueuePage />}
           {activeTab === 'poster' && <PosterQueuePage />}
           {activeTab === 'composer' && <ComposerPage />}
+          {activeTab === 'enquiries' && <EnquiriesPage />}
+          {activeTab === 'linkinbio' && <LinkInBioPage />}
+          {activeTab === 'festivals' && <FestivalsCatalogPage />}
           {activeTab === 'articles' && <ArticlesPage />}
           {activeTab === 'reports' && <ReportsPage />}
           {activeTab === 'accounts' && <SocialAccountsPage />}

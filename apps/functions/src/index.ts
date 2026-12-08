@@ -5,11 +5,14 @@ import {
   SOCIAL_PLATFORMS,
   toSlug,
   type BrandProfile,
+  type ShopifyProductInput,
   type SocialPlatform,
   type SocialPost,
+  type TrackedLink,
 } from '@brand-studio/shared';
 import { HttpError, requireAction } from './auth';
 import { markManualPostComplete, maskSecretSummary, preparePostApproval, type SecretPayload } from './brandService';
+import { prepareEnquiryDoc, prepareShopifyArrivalPost, resolveTrackedRedirect } from './phase2';
 import { processDuePosts, type PublishAdapter } from './scheduler';
 
 if (!admin.apps.length) {
@@ -169,4 +172,80 @@ export const runScheduledSocialPosts = onSchedule('every 15 minutes', async () =
     unwiredPublishAdapter,
     nowIso,
   );
+});
+
+
+/** Public tracked-link & WhatsApp click-to-chat redirector (`/l/:code`). */
+export const trackRedirect = onRequest(async (req, res) => {
+  const code = String(req.query.code || req.path.split('/').pop() || '').trim();
+  if (!code) {
+    res.status(400).send('Missing link code.');
+    return;
+  }
+  const linkSnap = await db().doc(`trackedLinks/${code}`).get();
+  if (!linkSnap.exists) {
+    res.status(404).send('Tracked link not found.');
+    return;
+  }
+  const link = linkSnap.data() as TrackedLink;
+  const brand = (await db().doc(`brands/${link.brandId}`).get()).data() as BrandProfile | undefined;
+  const { redirectUrl, clickEvent } = resolveTrackedRedirect(link, brand);
+  const nowIso = new Date().toISOString();
+
+  await Promise.all([
+    linkSnap.ref.update({ clicks: admin.firestore.FieldValue.increment(1) }),
+    db().collection('linkClicks').add({ ...clickEvent, at: nowIso }),
+  ]);
+
+  res.redirect(302, redirectUrl);
+});
+
+/** Public Link-in-Bio / website enquiry intake with Speed-to-Lead keyword matching. */
+export const submitEnquiry = onRequest({ cors: true }, async (req, res) => {
+  try {
+    const brandId = String(req.body?.brandId || '').trim();
+    if (!brandId) throw new HttpError(400, 'brandId is required.');
+    const brandSnap = await db().doc(`brands/${brandId}`).get();
+    if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+    const brand = brandSnap.data() as BrandProfile;
+
+    const prepared = prepareEnquiryDoc(brand, {
+      source: req.body?.source || 'link_in_bio',
+      sourcePostId: req.body?.sourcePostId,
+      platform: req.body?.platform,
+      customerName: String(req.body?.customerName || ''),
+      contact: String(req.body?.contact || ''),
+      message: String(req.body?.message || ''),
+    });
+    if (!prepared.ok) throw new HttpError(400, prepared.error);
+
+    const docRef = await db().collection('enquiries').add(prepared.enquiry);
+    res.status(200).json({
+      ok: true,
+      id: docRef.id,
+      highIntentAlert: prepared.highIntentAlert,
+      matchedKeywords: prepared.enquiry.matchedKeywords,
+    });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+/** Shopify new-arrival webhook -> creates pending draft post (or flags sold-out). */
+export const shopifyWebhook = onRequest(async (req, res) => {
+  try {
+    const brandId = String(req.query.brandId || '').trim();
+    if (!brandId) throw new HttpError(400, 'brandId is required.');
+    const brandSnap = await db().doc(`brands/${brandId}`).get();
+    if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+
+    const product = req.body as ShopifyProductInput;
+    if (!product?.id || !product?.title) throw new HttpError(400, 'Invalid Shopify product payload.');
+
+    const draft = prepareShopifyArrivalPost(product, brandSnap.data() as BrandProfile);
+    const ref = await db().collection('socialPosts').add(draft);
+    res.status(200).json({ ok: true, postId: ref.id, status: draft.status });
+  } catch (err) {
+    sendError(res, err);
+  }
 });

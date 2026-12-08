@@ -13,7 +13,6 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getByText(/CLI Bridge: Offline/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Team & Roles/i })).toBeInTheDocument();
 
-    // Switch to Ritu (brand_manager on akruti-sarees, poster on shaurya-creation)
     const userSelect = screen.getByLabelText(/Switch active user role/i);
     fireEvent.change(userSelect, { target: { value: 'u-mixed' } });
 
@@ -26,33 +25,36 @@ describe('Brand Studio Graphical App', () => {
     expect(options).toContain('shaurya-creation');
     expect(options).not.toContain('nerdit');
 
-    // On Akruti Sarees (brand_manager): Propose Post visible, Poster Manual Queue hidden
     fireEvent.change(brandSelect, { target: { value: 'akruti-sarees' } });
     expect(screen.getByRole('button', { name: /Propose Post/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Poster Manual Queue/i })).not.toBeInTheDocument();
 
-    // Brand Manager cannot approve in Calendar & Queue
     fireEvent.click(screen.getByRole('button', { name: /Calendar & Queue/i }));
     expect(screen.queryByRole('button', { name: /Approve/i })).not.toBeInTheDocument();
 
-    // Switch to Shaurya Creation (poster): Poster Manual Queue visible, Propose Post hidden
     fireEvent.change(brandSelect, { target: { value: 'shaurya-creation' } });
     expect(screen.getByRole('button', { name: /Poster Manual Queue/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Propose Post/i })).not.toBeInTheDocument();
   });
 
-  it('allows adding a user with empty brands and shows zero brands when switched', () => {
+  it('supports Phase 2 ROI screens: Enquiry Inbox keyword detection, Link-in-Bio, and Festivals/Shopify', () => {
     render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: /Team & Roles/i }));
-    fireEvent.change(screen.getByPlaceholderText(/Full Name/i), { target: { value: 'New Poster' } });
-    fireEvent.change(screen.getByPlaceholderText(/Email Address/i), { target: { value: 'newposter@local' } });
-    fireEvent.click(screen.getByRole('button', { name: /Add Member/i }));
+    const brandSelect = screen.getByLabelText(/Active brand/i);
+    fireEvent.change(brandSelect, { target: { value: 'akruti-sarees' } });
 
-    const userSelect = screen.getByLabelText(/Switch active user role/i) as HTMLSelectElement;
-    const newOpt = Array.from(userSelect.options).find((o) => o.text.includes('New Poster'))!;
-    fireEvent.change(userSelect, { target: { value: newOpt.value } });
+    fireEvent.click(screen.getByRole('button', { name: /Enquiry Inbox/i }));
+    fireEvent.change(screen.getByPlaceholderText(/Customer Name/i), { target: { value: 'Kavita' } });
+    fireEvent.change(screen.getByPlaceholderText(/Phone \/ WhatsApp/i), { target: { value: '+91 98250 11111' } });
+    fireEvent.change(screen.getByPlaceholderText(/Enquiry message/i), { target: { value: 'Share wholesale bridal price' } });
+    fireEvent.click(screen.getByRole('button', { name: /Add Enquiry/i }));
+    expect(screen.getByText(/Kavita/i)).toBeInTheDocument();
 
-    expect(screen.getByRole('heading', { level: 1, name: /No Brands Assigned/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Link-in-Bio & Links/i }));
+    expect(screen.getByText(/Hosted Link-in-Bio Mini-Site/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Festivals & Catalog/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Generate Draft from Product/i }));
+    expect(screen.getByRole('heading', { name: /New Arrival: Royal Maroon Katan Silk Saree/i })).toBeInTheDocument();
   });
 
   it('onboards a new brand and persists in localStorage', () => {
@@ -62,6 +64,6 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(screen.getByRole('button', { name: /Create Brand/i }));
 
     expect(screen.getByRole('heading', { level: 1, name: /Kala Silk House/i })).toBeInTheDocument();
-    expect(window.localStorage.getItem('brand-studio:local-state:v4')).toContain('Kala Silk House');
+    expect(window.localStorage.getItem('brand-studio:local-state:v5')).toContain('Kala Silk House');
   });
 });

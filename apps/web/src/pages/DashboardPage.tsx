@@ -1,16 +1,46 @@
-import { AlertTriangle, CheckCircle2, ClipboardCheck, Clock, FileText, Sparkles } from 'lucide-react';
+import { computePackageQuota, scorePostForRecycling } from '@brand-studio/shared';
+import { AlertTriangle, ClipboardCheck, Clock, Inbox, Repeat, Sparkles } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
 export default function DashboardPage() {
-  const { visibleBrands, activeBrand, posts, articles, connections, can, firebaseReady, setActiveBrandId, setActiveTab } = useStudio();
+  const {
+    visibleBrands,
+    activeBrand,
+    posts,
+    articles,
+    enquiries,
+    trackedLinks,
+    connections,
+    can,
+    firebaseReady,
+    setActiveBrandId,
+    setActiveTab,
+    recycleWinnerPost,
+  } = useStudio();
 
   const scopedBrands = activeBrand ? [activeBrand] : visibleBrands;
   const scopedPosts = activeBrand ? posts.filter((p) => p.brandId === activeBrand.id) : posts;
-  const scopedArticles = activeBrand ? articles.filter((a) => a.brandId === activeBrand.id) : articles;
+  const scopedEnquiries = activeBrand ? enquiries.filter((e) => e.brandId === activeBrand.id) : enquiries;
 
   const pendingCount = scopedPosts.filter((p) => p.status === 'pending').length;
   const manualCount = scopedPosts.filter((p) => p.status === 'manual_queue').length;
-  const scheduledCount = scopedPosts.filter((p) => p.status === 'scheduled').length;
+  const newEnqCount = scopedEnquiries.filter((e) => e.status === 'new').length;
+  const totalClicks = (activeBrand ? trackedLinks.filter((l) => l.brandId === activeBrand.id) : trackedLinks).reduce(
+    (s, l) => s + l.clicks,
+    0,
+  );
+
+  const monthKey = new Date().toISOString().slice(0, 7);
+  const quota = activeBrand ? computePackageQuota(activeBrand, posts, articles, monthKey) : null;
+
+  const recyclableWinners = scopedPosts
+    .map((p) => {
+      const clicks = trackedLinks.filter((l) => l.postId === p.id).reduce((s, l) => s + l.clicks, 0);
+      const enq = enquiries.filter((e) => e.sourcePostId === p.id).length;
+      const evalRes = scorePostForRecycling(p, clicks, enq);
+      return { post: p, ...evalRes };
+    })
+    .filter((item) => item.eligible);
 
   const expiringTokens = scopedBrands.flatMap((b) =>
     (connections[b.id] ?? [])
@@ -63,18 +93,73 @@ export default function DashboardPage() {
           </p>
         </div>
         <div className="rounded-2xl border border-stone-200 bg-white p-4">
-          <p className="text-xs font-bold text-slate-500">Auto-Scheduled</p>
-          <p className="mt-2 flex items-center gap-2 text-2xl font-black text-sky-700">
-            <CheckCircle2 className="h-5 w-5" /> {scheduledCount}
+          <p className="text-xs font-bold text-slate-500">New Enquiries</p>
+          <p className="mt-2 flex items-center gap-2 text-2xl font-black text-rose-700">
+            <Inbox className="h-5 w-5" /> {newEnqCount}
           </p>
         </div>
         <div className="rounded-2xl border border-stone-200 bg-white p-4">
-          <p className="text-xs font-bold text-slate-500">Articles</p>
-          <p className="mt-2 flex items-center gap-2 text-2xl font-black text-slate-900">
-            <FileText className="h-5 w-5 text-slate-500" /> {scopedArticles.length}
-          </p>
+          <p className="text-xs font-bold text-slate-500">Tracked Link Clicks</p>
+          <p className="mt-2 text-2xl font-black text-teal-700">{totalClicks}</p>
         </div>
       </div>
+
+      {quota && activeBrand && (
+        <div className="rounded-2xl border border-stone-200 bg-white p-5">
+          <h2 className="text-sm font-extrabold text-slate-900">
+            Monthly Client Package Quota — {activeBrand.name} ({monthKey})
+          </h2>
+          <div className="mt-3 grid gap-4 sm:grid-cols-3 text-xs">
+            {[
+              { label: 'Feed / Carousel / Story Posts', item: quota.posts },
+              { label: 'Reels / Shorts', item: quota.reels },
+              { label: 'Articles', item: quota.articles },
+            ].map((row) => {
+              const pct = row.item.target > 0 ? Math.min(100, Math.round((row.item.used / row.item.target) * 100)) : 0;
+              return (
+                <div key={row.label} className="space-y-1.5">
+                  <div className="flex justify-between font-bold text-slate-700">
+                    <span>{row.label}</span>
+                    <span>
+                      {row.item.used} / {row.item.target} used ({Math.max(0, row.item.target - row.item.used)} left)
+                    </span>
+                  </div>
+                  <div className="h-2.5 overflow-hidden rounded-full bg-stone-100">
+                    <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: activeBrand.creative.primaryColor }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {recyclableWinners.length > 0 && (
+        <div className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3">
+          <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+            <Repeat className="h-4 w-4 text-teal-700" /> Top 10% Winners Ready to Recycle (60+ days)
+          </h2>
+          <div className="grid gap-3 md:grid-cols-2">
+            {recyclableWinners.map(({ post, score, ageDays }) => (
+              <div key={post.id} className="flex items-center justify-between rounded-xl bg-stone-50 p-3 text-xs">
+                <div>
+                  <p className="font-bold text-slate-900">{post.title}</p>
+                  <p className="text-slate-500">{ageDays} days old · ROI score {score}</p>
+                </div>
+                {can('propose_draft', post.brandId) && (
+                  <button
+                    type="button"
+                    onClick={() => recycleWinnerPost(post.id)}
+                    className="rounded-xl bg-slate-900 px-3 py-1.5 font-bold text-white"
+                  >
+                    Re-Propose
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {expiringTokens.length > 0 && (
         <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">

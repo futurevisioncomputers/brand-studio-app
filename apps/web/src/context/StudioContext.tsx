@@ -3,21 +3,33 @@ import {
   EMPTY_CONNECTIONS,
   SEED_ARTICLES,
   SEED_BRANDS,
+  SEED_ENQUIRIES,
+  SEED_FESTIVALS,
   SEED_POSTS,
+  SEED_TRACKED_LINKS,
   SEED_USERS,
+  buildUtmUrl,
   canAccessBrand,
   canPerformAction,
+  detectLeadKeywords,
   filterByUserBrands,
   getRoleForBrand,
+  shopifyProductToDraft,
   shouldRouteToManualQueue,
   toSlug,
   type ArticleSyndicationTarget,
   type BrandAction,
   type BrandArticle,
   type BrandProfile,
+  type Enquiry,
+  type EnquirySource,
+  type EnquiryStatus,
+  type FestivalEvent,
+  type ShopifyProductInput,
   type SocialConnectionSummary,
   type SocialPlatform,
   type SocialPost,
+  type TrackedLink,
   type UserProfile,
   type UserRole,
 } from '@brand-studio/shared';
@@ -28,13 +40,16 @@ export type NavTab =
   | 'calendar'
   | 'poster'
   | 'composer'
+  | 'enquiries'
+  | 'linkinbio'
+  | 'festivals'
   | 'articles'
   | 'reports'
   | 'accounts'
   | 'settings'
   | 'team';
 
-const STORAGE_KEY = 'brand-studio:local-state:v4';
+const STORAGE_KEY = 'brand-studio:local-state:v5';
 
 interface PersistedState {
   users: UserProfile[];
@@ -44,6 +59,9 @@ interface PersistedState {
   connections: Record<string, SocialConnectionSummary[]>;
   posts: SocialPost[];
   articles: BrandArticle[];
+  trackedLinks: TrackedLink[];
+  enquiries: Enquiry[];
+  festivals: FestivalEvent[];
 }
 
 function defaultState(): PersistedState {
@@ -55,6 +73,9 @@ function defaultState(): PersistedState {
     connections: EMPTY_CONNECTIONS,
     posts: SEED_POSTS,
     articles: SEED_ARTICLES,
+    trackedLinks: SEED_TRACKED_LINKS,
+    enquiries: SEED_ENQUIRIES,
+    festivals: SEED_FESTIVALS,
   };
 }
 
@@ -72,6 +93,9 @@ function loadState(): PersistedState {
       connections: parsed.connections || EMPTY_CONNECTIONS,
       posts: Array.isArray(parsed.posts) ? parsed.posts : SEED_POSTS,
       articles: Array.isArray(parsed.articles) ? parsed.articles : SEED_ARTICLES,
+      trackedLinks: Array.isArray(parsed.trackedLinks) ? parsed.trackedLinks : SEED_TRACKED_LINKS,
+      enquiries: Array.isArray(parsed.enquiries) ? parsed.enquiries : SEED_ENQUIRIES,
+      festivals: Array.isArray(parsed.festivals) ? parsed.festivals : SEED_FESTIVALS,
     };
   } catch {
     return defaultState();
@@ -103,6 +127,9 @@ interface StudioContextValue {
   connections: Record<string, SocialConnectionSummary[]>;
   posts: SocialPost[];
   articles: BrandArticle[];
+  trackedLinks: TrackedLink[];
+  enquiries: Enquiry[];
+  festivals: FestivalEvent[];
   activeTab: NavTab;
   cliBridgeOnline: boolean;
   firebaseReady: boolean;
@@ -118,10 +145,17 @@ interface StudioContextValue {
   approvePost: (postId: string, scheduledAt?: string, forceManualQueue?: boolean) => void;
   markManualPosted: (postId: string, liveUrl?: string, note?: string) => void;
   skipPost: (postId: string) => void;
+  recycleWinnerPost: (postId: string) => void;
   createArticle: (draft: Omit<BrandArticle, 'id' | 'createdBy' | 'createdAt' | 'updatedAt' | 'syndicationLinks'>) => void;
   approveArticle: (articleId: string) => void;
   publishArticleToSite: (articleId: string) => void;
   addSyndicationLink: (articleId: string, target: ArticleSyndicationTarget, url: string) => void;
+  createTrackedLink: (input: { brandId: string; label: string; targetType: 'url' | 'whatsapp'; destinationUrl: string; whatsappPhone?: string; prefillMessage?: string; platform?: SocialPlatform; postId?: string }) => TrackedLink;
+  recordTrackedClick: (code: string) => void;
+  addEnquiry: (input: { brandId: string; source: EnquirySource; customerName: string; contact: string; message: string; platform?: SocialPlatform; sourcePostId?: string }) => Enquiry;
+  updateEnquiryStatus: (id: string, status: EnquiryStatus) => void;
+  addFestivalEvent: (input: Omit<FestivalEvent, 'id'>) => void;
+  importShopifyArrival: (brandId: string, product: ShopifyProductInput) => SocialPost;
   upsertUser: (user: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string }) => void;
   resetLocalDemo: () => void;
 }
@@ -137,6 +171,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [connections, setConnections] = useState<Record<string, SocialConnectionSummary[]>>(initial.connections);
   const [posts, setPosts] = useState<SocialPost[]>(initial.posts);
   const [articles, setArticles] = useState<BrandArticle[]>(initial.articles);
+  const [trackedLinks, setTrackedLinks] = useState<TrackedLink[]>(initial.trackedLinks);
+  const [enquiries, setEnquiries] = useState<Enquiry[]>(initial.enquiries);
+  const [festivals, setFestivals] = useState<FestivalEvent[]>(initial.festivals);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [cliBridgeOnline, setCliBridgeOnline] = useState(false);
 
@@ -150,12 +187,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         connections,
         posts,
         articles,
+        trackedLinks,
+        enquiries,
+        festivals,
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // ignore storage quota errors
     }
-  }, [users, currentUid, brands, activeBrandId, connections, posts, articles]);
+  }, [users, currentUid, brands, activeBrandId, connections, posts, articles, trackedLinks, enquiries, festivals]);
 
   useEffect(() => {
     const bridgeUrl = import.meta.env.VITE_CLI_BRIDGE_URL;
@@ -180,10 +220,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     [users, currentUid],
   );
 
-  const visibleBrands = useMemo(
-    () => filterByUserBrands(brands, currentUser),
-    [brands, currentUser],
-  );
+  const visibleBrands = useMemo(() => filterByUserBrands(brands, currentUser), [brands, currentUser]);
 
   const resolvedBrandId = useMemo(() => {
     if (activeBrandId === 'all') return visibleBrands.length > 0 ? 'all' : '';
@@ -201,15 +238,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     [activeBrand, currentUser],
   );
 
-  const visiblePosts = useMemo(
-    () => filterByUserBrands(posts, currentUser),
-    [posts, currentUser],
-  );
-
-  const visibleArticles = useMemo(
-    () => filterByUserBrands(articles, currentUser),
-    [articles, currentUser],
-  );
+  const visiblePosts = useMemo(() => filterByUserBrands(posts, currentUser), [posts, currentUser]);
+  const visibleArticles = useMemo(() => filterByUserBrands(articles, currentUser), [articles, currentUser]);
+  const visibleLinks = useMemo(() => filterByUserBrands(trackedLinks, currentUser), [trackedLinks, currentUser]);
+  const visibleEnquiries = useMemo(() => filterByUserBrands(enquiries, currentUser), [enquiries, currentUser]);
+  const visibleFestivals = useMemo(() => filterByUserBrands(festivals, currentUser), [festivals, currentUser]);
 
   function can(action: BrandAction, brandId?: string): boolean {
     return canPerformAction(currentUser, action, brandId);
@@ -237,6 +270,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       website: input.website.trim(),
       handle: input.handle.trim(),
       cta: input.cta.trim() || (input.handle.trim() ? `DM ${input.handle.trim()}` : 'Contact us'),
+      leadKeywords: ['price', 'enquiry', 'details'],
+      monthlyPackage: { postsTarget: 12, reelsTarget: 8, articlesTarget: 2 },
+      linkInBio: {
+        headline: input.name.trim(),
+        bio: input.industryLabel.trim() || 'Official links & catalogue',
+        whatsappCtaLabel: 'Message on WhatsApp',
+        items: [],
+      },
       creative: {
         designTool: input.designTool,
         colorMode: 'fixed_palette',
@@ -384,6 +425,29 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     );
   }
 
+  function recycleWinnerPost(postId: string) {
+    const orig = posts.find((p) => p.id === postId);
+    if (!orig) return;
+    const now = new Date().toISOString();
+    const recycled: SocialPost = {
+      ...orig,
+      id: `post-recycle-${Date.now().toString(36)}`,
+      title: `[Recycled] ${orig.title}`,
+      status: 'pending',
+      recycledFromPostId: orig.id,
+      scheduledAt: undefined,
+      approvedBy: undefined,
+      postedBy: undefined,
+      manualLiveUrl: undefined,
+      results: {},
+      createdBy: currentUser.uid,
+      createdAt: now,
+      updatedAt: now,
+    };
+    setPosts((prev) => [recycled, ...prev]);
+    setActiveTab('calendar');
+  }
+
   function createArticle(draft: Omit<BrandArticle, 'id' | 'createdBy' | 'createdAt' | 'updatedAt' | 'syndicationLinks'>) {
     const now = new Date().toISOString();
     const article: BrandArticle = {
@@ -438,6 +502,100 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     );
   }
 
+  function createTrackedLink(input: {
+    brandId: string;
+    label: string;
+    targetType: 'url' | 'whatsapp';
+    destinationUrl: string;
+    whatsappPhone?: string;
+    prefillMessage?: string;
+    platform?: SocialPlatform;
+    postId?: string;
+  }): TrackedLink {
+    const brand = brands.find((b) => b.id === input.brandId);
+    const code = `${toSlug(brand?.slug || 'bs').slice(0, 4)}-${Date.now().toString(36).slice(-5)}`;
+    const utmCampaign = input.postId ? `${brand?.slug}-${input.postId}` : `${brand?.slug || 'brand'}-${code}`;
+    const dest =
+      input.targetType === 'url'
+        ? buildUtmUrl(input.destinationUrl || brand?.website || '', {
+            brandSlug: brand?.slug || 'brand',
+            postId: input.postId,
+            platform: input.platform,
+          })
+        : input.destinationUrl;
+    const link: TrackedLink = {
+      code,
+      brandId: input.brandId,
+      label: input.label.trim(),
+      postId: input.postId,
+      platform: input.platform,
+      targetType: input.targetType,
+      destinationUrl: dest,
+      whatsappPhone: input.whatsappPhone?.trim() || brand?.whatsappNumber,
+      prefillMessage: input.prefillMessage?.trim(),
+      utmCampaign,
+      clicks: 0,
+      createdAt: new Date().toISOString(),
+    };
+    setTrackedLinks((prev) => [link, ...prev]);
+    return link;
+  }
+
+  function recordTrackedClick(code: string) {
+    setTrackedLinks((prev) => prev.map((l) => (l.code === code ? { ...l, clicks: l.clicks + 1 } : l)));
+  }
+
+  function addEnquiry(input: {
+    brandId: string;
+    source: EnquirySource;
+    customerName: string;
+    contact: string;
+    message: string;
+    platform?: SocialPlatform;
+    sourcePostId?: string;
+  }): Enquiry {
+    const brand = brands.find((b) => b.id === input.brandId);
+    const now = new Date().toISOString();
+    const enq: Enquiry = {
+      id: `enq-${Date.now().toString(36)}`,
+      brandId: input.brandId,
+      source: input.source,
+      sourcePostId: input.sourcePostId,
+      platform: input.platform,
+      customerName: input.customerName.trim(),
+      contact: input.contact.trim(),
+      message: input.message.trim(),
+      matchedKeywords: detectLeadKeywords(input.message, brand?.leadKeywords ?? []),
+      status: 'new',
+      createdAt: now,
+      updatedAt: now,
+    };
+    setEnquiries((prev) => [enq, ...prev]);
+    return enq;
+  }
+
+  function updateEnquiryStatus(id: string, status: EnquiryStatus) {
+    setEnquiries((prev) =>
+      prev.map((e) => (e.id === id ? { ...e, status, updatedAt: new Date().toISOString() } : e)),
+    );
+  }
+
+  function addFestivalEvent(input: Omit<FestivalEvent, 'id'>) {
+    setFestivals((prev) => [...prev, { ...input, id: `fest-${Date.now().toString(36)}` }]);
+  }
+
+  function importShopifyArrival(brandId: string, product: ShopifyProductInput): SocialPost {
+    const brand = brands.find((b) => b.id === brandId);
+    if (!brand) throw new Error('Brand not found');
+    const draft = shopifyProductToDraft(product, brand, currentUser.uid);
+    const post: SocialPost = {
+      ...draft,
+      id: `post-shopify-${Date.now().toString(36)}`,
+    };
+    setPosts((prev) => [post, ...prev]);
+    return post;
+  }
+
   function upsertUser(input: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string }) {
     const now = new Date().toISOString();
     if (input.uid) {
@@ -465,6 +623,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setConnections(fresh.connections);
     setPosts(fresh.posts);
     setArticles(fresh.articles);
+    setTrackedLinks(fresh.trackedLinks);
+    setEnquiries(fresh.enquiries);
+    setFestivals(fresh.festivals);
     window.localStorage.removeItem(STORAGE_KEY);
   }
 
@@ -481,6 +642,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         connections,
         posts: visiblePosts,
         articles: visibleArticles,
+        trackedLinks: visibleLinks,
+        enquiries: visibleEnquiries,
+        festivals: visibleFestivals,
         activeTab,
         cliBridgeOnline,
         firebaseReady: isFirebaseConfigured,
@@ -496,10 +660,17 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         approvePost,
         markManualPosted,
         skipPost,
+        recycleWinnerPost,
         createArticle,
         approveArticle,
         publishArticleToSite,
         addSyndicationLink,
+        createTrackedLink,
+        recordTrackedClick,
+        addEnquiry,
+        updateEnquiryStatus,
+        addFestivalEvent,
+        importShopifyArrival,
         upsertUser,
         resetLocalDemo,
       }}

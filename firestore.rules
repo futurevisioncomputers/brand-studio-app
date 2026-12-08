@@ -120,5 +120,34 @@ service cloud.firestore {
       allow read: if canAccessBrand(resource.data.brandId);
       allow write: if false;
     }
+
+    match /trackedLinks/{code} {
+      allow read: if canAccessBrand(resource.data.brandId);
+      allow create, update: if canAccessBrand(request.resource.data.brandId)
+        && roleForBrand(request.resource.data.brandId) in ['admin', 'manager', 'brand_manager'];
+      allow delete: if isBrandAdminOrManager(resource.data.brandId);
+    }
+
+    match /linkClicks/{clickId} {
+      allow read: if canAccessBrand(resource.data.brandId);
+      allow write: if false;
+    }
+
+    match /enquiries/{enquiryId} {
+      allow read: if canAccessBrand(resource.data.brandId)
+        && roleForBrand(resource.data.brandId) in ['admin', 'manager', 'brand_manager'];
+      allow update: if canAccessBrand(resource.data.brandId)
+        && request.resource.data.brandId == resource.data.brandId
+        && roleForBrand(resource.data.brandId) in ['admin', 'manager', 'brand_manager'];
+      allow create: if isBrandAdminOrManager(request.resource.data.brandId);
+      allow delete: if isBrandAdminOrManager(resource.data.brandId);
+    }
+
+    match /festivals/{festivalId} {
+      allow read: if canAccessBrand(resource.data.brandId);
+      allow create: if isBrandAdminOrManager(request.resource.data.brandId);
+      allow update: if isBrandAdminOrManager(resource.data.brandId) && request.resource.data.brandId == resource.data.brandId;
+      allow delete: if isBrandAdminOrManager(resource.data.brandId);
+    }
   }
 }

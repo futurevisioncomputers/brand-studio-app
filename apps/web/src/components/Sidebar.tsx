@@ -2,10 +2,13 @@ import {
   BarChart3,
   BookOpenCheck,
   CalendarDays,
+  CalendarHeart,
   ClipboardCheck,
   FileText,
+  Inbox,
   LayoutDashboard,
   Link2,
+  MousePointerClick,
   PenSquare,
   Users,
 } from 'lucide-react';
@@ -20,9 +23,12 @@ interface NavItem {
 }
 
 export default function Sidebar() {
-  const { activeTab, setActiveTab, activeBrand, posts, can } = useStudio();
+  const { activeTab, setActiveTab, activeBrand, posts, enquiries, can } = useStudio();
   const manualCount = posts.filter(
     (p) => p.status === 'manual_queue' && (!activeBrand || p.brandId === activeBrand.id),
+  ).length;
+  const newEnqCount = enquiries.filter(
+    (e) => e.status === 'new' && (!activeBrand || e.brandId === activeBrand.id),
   ).length;
 
   const items: NavItem[] = [
@@ -36,8 +42,17 @@ export default function Sidebar() {
       badge: manualCount,
     },
     { id: 'composer', label: 'Propose Post', icon: PenSquare, visible: can('propose_draft', activeBrand?.id) },
+    {
+      id: 'enquiries',
+      label: 'Enquiry Inbox',
+      icon: Inbox,
+      visible: can('propose_draft', activeBrand?.id) || can('approve_schedule', activeBrand?.id),
+      badge: newEnqCount,
+    },
+    { id: 'linkinbio', label: 'Link-in-Bio & Links', icon: MousePointerClick, visible: true },
+    { id: 'festivals', label: 'Festivals & Catalog', icon: CalendarHeart, visible: true },
     { id: 'articles', label: 'Articles Studio', icon: FileText, visible: true },
-    { id: 'reports', label: 'Reports', icon: BarChart3, visible: can('view_reports', activeBrand?.id) },
+    { id: 'reports', label: 'ROI Reports', icon: BarChart3, visible: can('view_reports', activeBrand?.id) },
     { id: 'accounts', label: 'Social Accounts', icon: Link2, visible: can('manage_connections', activeBrand?.id) },
     { id: 'settings', label: 'Creative & Rulebook', icon: BookOpenCheck, visible: can('edit_brand_settings', activeBrand?.id) },
     { id: 'team', label: 'Team & Roles', icon: Users, visible: can('manage_users') },
