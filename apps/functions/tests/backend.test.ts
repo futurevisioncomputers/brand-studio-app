@@ -24,6 +24,7 @@ import {
   dailyClickDocId,
   evaluateRateLimitBucket,
   isPreviewBot,
+  normalizeShopifyProductPayload,
   prepareEnquiryDoc,
   prepareShopifyArrivalPost,
   resolveTrackedRedirect,
@@ -187,6 +188,33 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
       akruti,
     );
     expect(arrival.status).toBe('pending');
+
+    const normalizedActive = normalizeShopifyProductPayload({
+      id: 987654321,
+      title: 'Banarasi Georgette Saree',
+      handle: 'banarasi-georgette-saree',
+      tags: 'Banarasi Georgette, Wedding',
+      status: 'active',
+      variants: [{ price: '6499.00', inventory_quantity: 4 }],
+      images: [{ src: 'https://cdn.shopify.com/s/files/banarasi.jpg' }],
+    });
+    expect(normalizedActive).toEqual({
+      id: '987654321',
+      title: 'Banarasi Georgette Saree',
+      handle: 'banarasi-georgette-saree',
+      priceInr: '6499.00',
+      fabricOrTag: 'Banarasi Georgette',
+      imageUrl: 'https://cdn.shopify.com/s/files/banarasi.jpg',
+      inStock: true,
+    });
+
+    const normalizedSoldOut = normalizeShopifyProductPayload({
+      id: 987654322,
+      title: 'Sold Out Velvet Lehenga',
+      variants: [{ price: '12500.00', inventory_quantity: 0 }],
+    });
+    expect(normalizedSoldOut?.inStock).toBe(false);
+    expect(prepareShopifyArrivalPost(normalizedSoldOut!, akruti).status).toBe('skipped');
   });
 
   it('builds validated team profiles, bootstraps first admin, and blocks admin self-lockout', () => {

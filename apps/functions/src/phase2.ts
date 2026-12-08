@@ -4,6 +4,7 @@ import {
   detectLeadKeywords,
   istDayAndTime,
   shopifyProductToDraft,
+  toSlug,
   type BrandProfile,
   type Enquiry,
   type EnquirySource,
@@ -149,6 +150,60 @@ export function prepareEnquiryDoc(
       updatedAt: nowIso,
     },
     highIntentAlert: matchedKeywords.length > 0,
+  };
+}
+
+export interface RawShopifyWebhookPayload {
+  id?: string | number;
+  title?: string;
+  handle?: string;
+  priceInr?: string;
+  fabricOrTag?: string;
+  imageUrl?: string;
+  inStock?: boolean;
+  tags?: string | string[];
+  status?: string;
+  variants?: Array<{ price?: string | number; inventory_quantity?: number; inventory_policy?: string }>;
+  images?: Array<{ src?: string }>;
+  image?: { src?: string };
+}
+
+/** Normalizes both direct Brand Studio payloads and real Shopify Admin product webhook JSON. */
+export function normalizeShopifyProductPayload(raw: unknown): ShopifyProductInput | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const p = raw as RawShopifyWebhookPayload;
+  if (!p.id || !p.title) return null;
+
+  const firstVariant = Array.isArray(p.variants) ? p.variants[0] : undefined;
+  const rawPrice = p.priceInr ?? (firstVariant?.price !== undefined ? String(firstVariant.price) : '0');
+  const firstTag =
+    p.fabricOrTag ??
+    (Array.isArray(p.tags)
+      ? p.tags[0]
+      : typeof p.tags === 'string'
+        ? p.tags.split(',')[0]?.trim()
+        : undefined);
+  const imageUrl = p.imageUrl ?? p.image?.src ?? (Array.isArray(p.images) ? p.images[0]?.src : undefined);
+
+  let inStock = true;
+  if (typeof p.inStock === 'boolean') {
+    inStock = p.inStock;
+  } else if (p.status && p.status !== 'active') {
+    inStock = false;
+  } else if (Array.isArray(p.variants) && p.variants.length > 0) {
+    inStock = p.variants.some(
+      (v) => v.inventory_policy === 'continue' || (typeof v.inventory_quantity === 'number' ? v.inventory_quantity > 0 : true),
+    );
+  }
+
+  return {
+    id: String(p.id),
+    title: String(p.title).trim(),
+    handle: String(p.handle || toSlug(String(p.title))).trim(),
+    priceInr: String(rawPrice).trim(),
+    fabricOrTag: firstTag ? String(firstTag).trim() : undefined,
+    imageUrl: imageUrl ? String(imageUrl).trim() : undefined,
+    inStock,
   };
 }
 

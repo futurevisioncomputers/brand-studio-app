@@ -44,8 +44,10 @@ import {
   cloudCreateEnquiry,
   cloudCreatePost,
   cloudCreateTrackedLink,
+  cloudGenerateInviteLink,
   cloudMarkManualPosted,
   cloudSaveArticle,
+  cloudSaveShopifyWebhook,
   cloudSeedStarterWorkspace,
   cloudUpdateArticle,
   cloudUpdateBrand,
@@ -203,7 +205,9 @@ interface StudioContextValue {
   updateEnquiryStatus: (id: string, status: EnquiryStatus) => void;
   addFestivalEvent: (input: Omit<FestivalEvent, 'id'>) => void;
   importShopifyArrival: (brandId: string, product: ShopifyProductInput) => SocialPost;
-  upsertUser: (user: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string }) => void;
+  saveShopifyWebhook: (brandId: string, shopDomain: string, webhookSecret: string) => Promise<void>;
+  upsertUser: (user: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string }) => Promise<{ passwordSetupLink?: string }>;
+  generateMemberInviteLink: (email: string) => Promise<string>;
   resetLocalDemo: () => void;
 }
 
@@ -841,24 +845,41 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return post;
   }
 
-  function upsertUser(input: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string }) {
+  async function saveShopifyWebhook(brandId: string, shopDomain: string, webhookSecret: string): Promise<void> {
+    if (isFirebaseConfigured) {
+      const summary = await cloudSaveShopifyWebhook(brandId, shopDomain, webhookSecret);
+      setBrands((prev) => prev.map((b) => (b.id === brandId ? { ...b, shopifyIntegration: summary } : b)));
+      return;
+    }
+    const cleanDomain = shopDomain.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    const summary = {
+      connected: true,
+      lastFour: webhookSecret.trim().slice(-4),
+      shopDomain: cleanDomain || undefined,
+      updatedAt: new Date().toISOString(),
+    };
+    setBrands((prev) => prev.map((b) => (b.id === brandId ? { ...b, shopifyIntegration: summary } : b)));
+  }
+
+  async function upsertUser(
+    input: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string },
+  ): Promise<{ passwordSetupLink?: string }> {
     const now = new Date().toISOString();
     if (isFirebaseConfigured) {
-      runCloud(() =>
-        cloudUpsertUser({
-          uid: input.uid,
-          email: input.email,
-          displayName: input.displayName,
-          globalRole: input.globalRole ?? null,
-          brandRoles: input.brandRoles,
-          status: input.status,
-        }),
-      );
-      return;
+      setCloudError(null);
+      const res = await cloudUpsertUser({
+        uid: input.uid,
+        email: input.email,
+        displayName: input.displayName,
+        globalRole: input.globalRole ?? null,
+        brandRoles: input.brandRoles,
+        status: input.status,
+      });
+      return { passwordSetupLink: res.passwordSetupLink };
     }
     if (input.uid) {
       setUsers((prev) => prev.map((u) => (u.uid === input.uid ? { ...u, ...input } : u)));
-      return;
+      return {};
     }
     const created: UserProfile = {
       uid: `u-${Date.now().toString(36)}`,
@@ -870,6 +891,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       createdAt: now,
     };
     setUsers((prev) => [...prev, created]);
+    return {};
+  }
+
+  async function generateMemberInviteLink(email: string): Promise<string> {
+    if (isFirebaseConfigured) {
+      return cloudGenerateInviteLink(email);
+    }
+    return `${window.location.origin}/?invite=${encodeURIComponent(email)}`;
   }
 
   function resetLocalDemo() {
@@ -944,7 +973,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         updateEnquiryStatus,
         addFestivalEvent,
         importShopifyArrival,
+        saveShopifyWebhook,
         upsertUser,
+        generateMemberInviteLink,
         resetLocalDemo,
       }}
     >

@@ -138,4 +138,30 @@ describe('Brand Studio Graphical App', () => {
     expect(providerSelect.value).toBe('claude');
     expect(screen.getByRole('button', { name: /Save & Test/i })).toBeInTheDocument();
   });
+
+  it('supports team invite role editing, status toggling, and Shopify webhook setup UI', async () => {
+    render(<App />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Team & Roles/i }));
+    fireEvent.change(screen.getByPlaceholderText(/Full Name/i), { target: { value: 'Meera Desai' } });
+    fireEvent.change(screen.getByPlaceholderText(/Email Address/i), { target: { value: 'meera@akruti.in' } });
+    fireEvent.change(screen.getByLabelText(/Role for Akruti Sarees/i), { target: { value: 'brand_manager' } });
+    fireEvent.submit(screen.getByRole('button', { name: /Add Member & Prepare Invite/i }).closest('form')!);
+
+    expect(await screen.findByText(/meera@akruti\.in.*is provisioned/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Copy Sign-In URL/i })).toBeInTheDocument();
+
+    const editButtons = screen.getAllByRole('button', { name: /Edit/i });
+    fireEvent.click(editButtons[editButtons.length - 1]);
+    expect(screen.getByRole('button', { name: /Save Member Roles/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Cancel Edit/i }));
+
+    fireEvent.click(screen.getByRole('button', { name: /Festivals & Catalog/i }));
+    expect(screen.getByText(/Live Shopify Webhook Setup/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(/Shopify Webhook Signing Secret/i), {
+      target: { value: 'shpss_demo_secret_9876' },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: /Save Webhook Signing Secret/i }).closest('form')!);
+    expect(await screen.findByText(/Secret Active \(••••9876\)/i)).toBeInTheDocument();
+  });
 });

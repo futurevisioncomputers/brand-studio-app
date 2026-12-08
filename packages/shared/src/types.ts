@@ -184,6 +184,12 @@ export interface BrandProfile {
     endpointUrl?: string;
     autoCanonical: boolean;
   };
+  shopifyIntegration?: {
+    connected: boolean;
+    lastFour?: string;
+    shopDomain?: string;
+    updatedAt?: string;
+  };
   articleTargets: ArticleSyndicationTarget[];
   active: boolean;
   createdAt: string;

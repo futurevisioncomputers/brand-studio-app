@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { CalendarHeart, Plus, ShoppingBag } from 'lucide-react';
+import { CalendarHeart, Check, Copy, KeyRound, Plus, ShoppingBag } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
 export default function FestivalsCatalogPage() {
-  const { visibleBrands, activeBrand, festivals, addFestivalEvent, importShopifyArrival, setActiveTab } = useStudio();
+  const { visibleBrands, activeBrand, festivals, can, addFestivalEvent, importShopifyArrival, saveShopifyWebhook, setActiveTab } =
+    useStudio();
   const brand = activeBrand ?? visibleBrands[0];
 
   const [festName, setFestName] = useState('');
@@ -16,6 +17,11 @@ export default function FestivalsCatalogPage() {
   const [prodPrice, setProdPrice] = useState('7,800');
   const [prodTag, setProdTag] = useState('Pure Katan Silk');
   const [inStock, setInStock] = useState(true);
+  const [shopDomain, setShopDomain] = useState('');
+  const [webhookSecret, setWebhookSecret] = useState('');
+  const [webhookBusy, setWebhookBusy] = useState(false);
+  const [webhookMsg, setWebhookMsg] = useState('');
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
 
   if (!brand) return null;
 
@@ -46,6 +52,25 @@ export default function FestivalsCatalogPage() {
       inStock,
     });
     setActiveTab('calendar');
+  }
+
+  const originBase = typeof window !== 'undefined' ? window.location.origin : 'https://fv-brand-studio.web.app';
+  const liveWebhookUrl = `${originBase.includes('localhost') ? 'https://fv-brand-studio.web.app' : originBase}/api/shopifyWebhook?brandId=${brand.id}`;
+
+  async function handleSaveWebhook(e: React.FormEvent) {
+    e.preventDefault();
+    if (webhookSecret.trim().length < 8) return;
+    setWebhookBusy(true);
+    setWebhookMsg('');
+    try {
+      await saveShopifyWebhook(brand.id, shopDomain, webhookSecret.trim());
+      setWebhookSecret('');
+      setWebhookMsg('Shopify webhook signing secret saved securely (server-only).');
+    } catch (err) {
+      setWebhookMsg(err instanceof Error ? err.message : 'Failed to save webhook secret.');
+    } finally {
+      setWebhookBusy(false);
+    }
   }
 
   return (
@@ -106,33 +131,112 @@ export default function FestivalsCatalogPage() {
           </div>
         </div>
 
-        <form onSubmit={simulateShopifyArrival} className="h-fit rounded-2xl border border-stone-200 bg-white p-5 space-y-3 text-xs">
-          <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            <ShoppingBag className="h-4 w-4 text-emerald-700" /> Shopify New Arrival → Draft Post & Pin
-          </h2>
-          <p className="text-slate-500">
-            Connected Shopify stores ({brand.websiteCms.type === 'shopify_blog' ? brand.website : 'configure in Rulebook'}) send new products here to auto-create pending posts/pins and skip sold-out items.
-          </p>
-          <input
-            required
-            placeholder="Product Title"
-            value={prodTitle}
-            onChange={(e) => setProdTitle(e.target.value)}
-            className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
-          />
-          <div className="grid grid-cols-2 gap-3">
-            <input placeholder="Product handle" value={prodHandle} onChange={(e) => setProdHandle(e.target.value)} className="rounded-xl border border-stone-300 px-3 py-2" />
-            <input placeholder="Price (INR)" value={prodPrice} onChange={(e) => setProdPrice(e.target.value)} className="rounded-xl border border-stone-300 px-3 py-2" />
-          </div>
-          <input placeholder="Fabric / Tag" value={prodTag} onChange={(e) => setProdTag(e.target.value)} className="w-full rounded-xl border border-stone-300 px-3 py-2" />
-          <label className="flex items-center gap-2 font-semibold text-slate-700">
-            <input type="checkbox" checked={inStock} onChange={(e) => setInStock(e.target.checked)} />
-            In Stock (uncheck to test Sold-Out auto-skip flag)
-          </label>
-          <button type="submit" className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 font-bold text-white hover:bg-teal-800">
-            <Plus className="h-3.5 w-3.5" /> Generate Draft from Product
-          </button>
-        </form>
+        <div className="space-y-4">
+          <form onSubmit={simulateShopifyArrival} className="h-fit rounded-2xl border border-stone-200 bg-white p-5 space-y-3 text-xs">
+            <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+              <ShoppingBag className="h-4 w-4 text-emerald-700" /> Shopify New Arrival → Draft Post & Pin
+            </h2>
+            <p className="text-slate-500">
+              Connected Shopify stores ({brand.websiteCms.type === 'shopify_blog' ? brand.website : 'configure in Rulebook'}) send new products here to auto-create pending posts/pins and skip sold-out items.
+            </p>
+            <input
+              required
+              placeholder="Product Title"
+              value={prodTitle}
+              onChange={(e) => setProdTitle(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <input placeholder="Product handle" value={prodHandle} onChange={(e) => setProdHandle(e.target.value)} className="rounded-xl border border-stone-300 px-3 py-2" />
+              <input placeholder="Price (INR)" value={prodPrice} onChange={(e) => setProdPrice(e.target.value)} className="rounded-xl border border-stone-300 px-3 py-2" />
+            </div>
+            <input placeholder="Fabric / Tag" value={prodTag} onChange={(e) => setProdTag(e.target.value)} className="w-full rounded-xl border border-stone-300 px-3 py-2" />
+            <label className="flex items-center gap-2 font-semibold text-slate-700">
+              <input type="checkbox" checked={inStock} onChange={(e) => setInStock(e.target.checked)} />
+              In Stock (uncheck to test Sold-Out auto-skip flag)
+            </label>
+            <button type="submit" className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 font-bold text-white hover:bg-teal-800">
+              <Plus className="h-3.5 w-3.5" /> Generate Draft from Product
+            </button>
+          </form>
+
+          {can('manage_connections', brand.id) && (
+            <form onSubmit={handleSaveWebhook} className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                  <KeyRound className="h-4 w-4 text-slate-700" /> Live Shopify Webhook Setup ({brand.name})
+                </h2>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                    brand.shopifyIntegration?.connected
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : 'bg-stone-100 text-slate-600'
+                  }`}
+                >
+                  {brand.shopifyIntegration?.connected
+                    ? `Secret Active (••••${brand.shopifyIntegration.lastFour || '****'})`
+                    : 'Not Configured'}
+                </span>
+              </div>
+
+              <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 space-y-1.5">
+                <p className="font-bold text-slate-700">1. Paste this URL in Shopify Admin → Settings → Notifications → Webhooks:</p>
+                <div className="flex items-center gap-2">
+                  <code className="flex-1 overflow-x-auto rounded-lg bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-800 border border-stone-200">
+                    {liveWebhookUrl}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(liveWebhookUrl).catch(() => {});
+                      setCopiedWebhook(true);
+                      window.setTimeout(() => setCopiedWebhook(false), 1800);
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 font-bold text-slate-700 hover:bg-stone-100"
+                  >
+                    {copiedWebhook ? <Check className="h-3.5 w-3.5 text-emerald-700" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedWebhook ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Events: <strong>Product creation</strong> &amp; <strong>Product update</strong> (Format: JSON). Signed via{' '}
+                  <code>X-Shopify-Hmac-Sha256</code>.
+                </p>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <input
+                  placeholder={brand.shopifyIntegration?.shopDomain || 'my-store.myshopify.com (optional)'}
+                  value={shopDomain}
+                  onChange={(e) => setShopDomain(e.target.value)}
+                  className="rounded-xl border border-stone-300 px-3 py-2"
+                />
+                <input
+                  required
+                  type="password"
+                  minLength={8}
+                  placeholder="Shopify Webhook Signing Secret (min 8 chars)"
+                  value={webhookSecret}
+                  onChange={(e) => setWebhookSecret(e.target.value)}
+                  className="rounded-xl border border-stone-300 px-3 py-2"
+                />
+              </div>
+
+              {webhookMsg && (
+                <p className="rounded-xl bg-teal-50 px-3 py-2 font-semibold text-teal-900">{webhookMsg}</p>
+              )}
+
+              <button
+                type="submit"
+                disabled={webhookBusy || webhookSecret.trim().length < 8}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                {webhookBusy ? 'Saving Secret…' : 'Save Webhook Signing Secret'}
+              </button>
+            </form>
+          )}
+        </div>
       </div>
     </div>
   );

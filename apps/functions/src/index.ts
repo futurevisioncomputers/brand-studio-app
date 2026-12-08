@@ -34,6 +34,7 @@ import {
   evaluateRateLimitBucket,
   hashClientIp,
   isPreviewBot,
+  normalizeShopifyProductPayload,
   prepareEnquiryDoc,
   prepareShopifyArrivalPost,
   resolveTrackedRedirect,
@@ -112,6 +113,35 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
 
     const brandId = String(req.body?.brandId || '');
     if (!brandId) throw new HttpError(400, 'brandId is required.');
+
+    if (req.body?.action === 'set-shopify-webhook') {
+      const { user } = await requireAction(req.headers.authorization, 'manage_connections', brandId);
+      const webhookSecret = String(req.body?.webhookSecret || '').trim();
+      const shopDomain = String(req.body?.shopDomain || '')
+        .trim()
+        .replace(/^https?:\/\//i, '')
+        .replace(/\/+$/, '');
+      if (webhookSecret.length < 8) {
+        throw new HttpError(400, 'Shopify webhook signing secret must be at least 8 characters.');
+      }
+      const now = new Date().toISOString();
+      await db().doc(`brands/${brandId}/integrationSecrets/shopify`).set({
+        webhookSecret,
+        shopDomain,
+        updatedAt: now,
+        updatedBy: user.uid,
+      });
+      const summary = {
+        connected: true,
+        lastFour: webhookSecret.slice(-4),
+        shopDomain: shopDomain || undefined,
+        updatedAt: now,
+      };
+      await db().doc(`brands/${brandId}`).set({ shopifyIntegration: summary, updatedAt: now }, { merge: true });
+      res.status(200).json({ ok: true, shopifyIntegration: summary });
+      return;
+    }
+
     await requireAction(req.headers.authorization, 'edit_brand_settings', brandId);
     await db().doc(`brands/${brandId}`).set({ ...req.body.patch, updatedAt: new Date().toISOString() }, { merge: true });
     res.status(200).json({ ok: true });
@@ -344,8 +374,8 @@ export const shopifyWebhook = onRequest({ invoker: 'public' }, async (req, res) 
       throw new HttpError(401, 'Invalid Shopify webhook signature.');
     }
 
-    const product = req.body as ShopifyProductInput;
-    if (!product?.id || !product?.title) throw new HttpError(400, 'Invalid Shopify product payload.');
+    const product = normalizeShopifyProductPayload(req.body);
+    if (!product) throw new HttpError(400, 'Invalid Shopify product payload.');
 
     const draft = prepareShopifyArrivalPost(product, brandSnap.data() as BrandProfile);
     const postId = `shopify-${brandId}-${toSlug(String(product.id)) || Date.now()}`;
@@ -391,6 +421,7 @@ export const teamApi = onRequest({ cors: true, invoker: 'public' }, async (req, 
       if (!email || !email.includes('@')) throw new HttpError(400, 'Valid email is required.');
 
       let targetUid = String(req.body?.uid || '').trim();
+      let authCreated = false;
       if (!targetUid) {
         try {
           const authUser = await getAuth().getUserByEmail(email);
@@ -401,6 +432,7 @@ export const teamApi = onRequest({ cors: true, invoker: 'public' }, async (req, 
             displayName: String(req.body?.displayName || email.split('@')[0]).trim().slice(0, 80),
           });
           targetUid = created.uid;
+          authCreated = true;
         }
       }
 
@@ -425,7 +457,24 @@ export const teamApi = onRequest({ cors: true, invoker: 'public' }, async (req, 
       if (!lockoutCheck.ok) throw new HttpError(400, lockoutCheck.error);
 
       await db().doc(`users/${targetUid}`).set(built.user, { merge: true });
-      res.status(200).json({ ok: true, user: built.user });
+      let passwordSetupLink: string | undefined;
+      if (authCreated) {
+        try {
+          passwordSetupLink = await getAuth().generatePasswordResetLink(email);
+        } catch {
+          // ignore optional password-reset link failures; user can still use Google Sign-In
+        }
+      }
+      res.status(200).json({ ok: true, user: built.user, authCreated, passwordSetupLink });
+      return;
+    }
+
+    if (action === 'generate-invite-link') {
+      await requireAction(req.headers.authorization, 'manage_users');
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      if (!email || !email.includes('@')) throw new HttpError(400, 'Valid email is required.');
+      const link = await getAuth().generatePasswordResetLink(email);
+      res.status(200).json({ ok: true, email, passwordSetupLink: link });
       return;
     }
 

@@ -426,6 +426,22 @@ export async function cloudAddFestival(festival: FestivalEvent): Promise<void> {
   await setDoc(doc(clients.db, 'festivals', festival.id), festival);
 }
 
+export async function cloudSaveShopifyWebhook(
+  brandId: string,
+  shopDomain: string,
+  webhookSecret: string,
+): Promise<{ connected: boolean; lastFour?: string; shopDomain?: string; updatedAt?: string }> {
+  const res = await callCloudFunction<{
+    shopifyIntegration: { connected: boolean; lastFour?: string; shopDomain?: string; updatedAt?: string };
+  }>('brandApi', {
+    action: 'set-shopify-webhook',
+    brandId,
+    shopDomain,
+    webhookSecret,
+  });
+  return res.shopifyIntegration;
+}
+
 export async function cloudUpsertUser(input: {
   uid?: string;
   email: string;
@@ -433,13 +449,12 @@ export async function cloudUpsertUser(input: {
   globalRole: GlobalRole | null;
   brandRoles: Record<string, BrandScopedRole>;
   status: UserStatus;
-}): Promise<void> {
+}): Promise<{ user?: UserProfile; authCreated?: boolean; passwordSetupLink?: string }> {
   if (functionsBaseUrl) {
-    await callCloudFunction('teamApi', {
+    return callCloudFunction<{ user: UserProfile; authCreated?: boolean; passwordSetupLink?: string }>('teamApi', {
       action: 'upsert-user',
       ...input,
     });
-    return;
   }
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
@@ -449,6 +464,15 @@ export async function cloudUpsertUser(input: {
     { ...input, uid, createdAt: new Date().toISOString() },
     { merge: true },
   );
+  return {};
+}
+
+export async function cloudGenerateInviteLink(email: string): Promise<string> {
+  const res = await callCloudFunction<{ passwordSetupLink: string }>('teamApi', {
+    action: 'generate-invite-link',
+    email,
+  });
+  return res.passwordSetupLink;
 }
 
 export async function cloudBootstrapFirstAdmin(): Promise<UserProfile> {
