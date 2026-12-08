@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import {
   EMPTY_CONNECTIONS,
   SEED_ARTICLES,
@@ -33,7 +34,30 @@ import {
   type UserProfile,
   type UserRole,
 } from '@brand-studio/shared';
-import { isFirebaseConfigured } from '../firebase';
+import { getFirebaseClients, isFirebaseConfigured } from '../firebase';
+import {
+  cloudAddFestival,
+  cloudApprovePost,
+  cloudBootstrapFirstAdmin,
+  cloudConnectSocial,
+  cloudCreateBrand,
+  cloudCreateEnquiry,
+  cloudCreatePost,
+  cloudCreateTrackedLink,
+  cloudMarkManualPosted,
+  cloudSaveArticle,
+  cloudSeedStarterWorkspace,
+  cloudUpdateArticle,
+  cloudUpdateBrand,
+  cloudUpdateEnquiryStatus,
+  cloudUpdatePost,
+  cloudUpsertUser,
+  emptyCloudWorkspaceData,
+  subscribeToBrandConnections,
+  subscribeToCloudWorkspace,
+  subscribeToOwnUserProfile,
+  uploadBrandMediaToStorage,
+} from '../services/cloudStore';
 
 export type NavTab =
   | 'dashboard'
@@ -116,6 +140,14 @@ interface NewBrandInput {
   cmsType: BrandProfile['websiteCms']['type'];
 }
 
+export type AuthStatus =
+  | 'local'
+  | 'loading'
+  | 'unauthenticated'
+  | 'unprovisioned'
+  | 'disabled'
+  | 'authenticated';
+
 interface StudioContextValue {
   currentUser: UserProfile;
   users: UserProfile[];
@@ -133,10 +165,18 @@ interface StudioContextValue {
   activeTab: NavTab;
   cliBridgeOnline: boolean;
   firebaseReady: boolean;
+  authStatus: AuthStatus;
+  cloudUserMeta: { email?: string; uid?: string };
+  cloudError: string | null;
+  clearCloudError: () => void;
   setActiveTab: (tab: NavTab) => void;
   setActiveBrandId: (id: string) => void;
   switchDemoUser: (uid: string) => void;
   can: (action: BrandAction, brandId?: string) => boolean;
+  uploadMedia: (brandId: string, file: File) => Promise<string>;
+  signOutCloud: () => Promise<void>;
+  bootstrapFirstAdmin: () => Promise<void>;
+  seedStarterWorkspace: () => Promise<void>;
   addBrand: (input: NewBrandInput) => BrandProfile;
   updateBrand: (brandId: string, patch: Partial<BrandProfile>) => void;
   connectSocial: (brandId: string, platform: SocialPlatform, accountLabel: string, accountId: string, token: string) => void;
@@ -163,7 +203,10 @@ interface StudioContextValue {
 const StudioContext = createContext<StudioContextValue | null>(null);
 
 export function StudioProvider({ children }: { children: ReactNode }) {
-  const initial = useMemo(() => loadState(), []);
+  const initial = useMemo(
+    () => (isFirebaseConfigured ? { ...emptyCloudWorkspaceData(), currentUid: '', activeBrandId: '' } : loadState()),
+    [],
+  );
   const [users, setUsers] = useState<UserProfile[]>(initial.users);
   const [currentUid, setCurrentUid] = useState<string>(initial.currentUid);
   const [brands, setBrands] = useState<BrandProfile[]>(initial.brands);
@@ -176,8 +219,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [festivals, setFestivals] = useState<FestivalEvent[]>(initial.festivals);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [cliBridgeOnline, setCliBridgeOnline] = useState(false);
+  const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(isFirebaseConfigured);
+  const [cloudProfile, setCloudProfile] = useState<UserProfile | null>(null);
+  const [profileLoaded, setProfileLoaded] = useState<boolean>(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (isFirebaseConfigured) return;
     try {
       const payload: PersistedState = {
         users,
@@ -197,6 +246,66 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }
   }, [users, currentUid, brands, activeBrandId, connections, posts, articles, trackedLinks, enquiries, festivals]);
 
+  // Firebase Auth listener when cloud config is active.
+  useEffect(() => {
+    if (!isFirebaseConfigured) return;
+    const clients = getFirebaseClients();
+    if (!clients) return;
+    const unsub = onAuthStateChanged(clients.auth, (user) => {
+      setFbUser(user);
+      setAuthLoading(false);
+      if (!user) {
+        setCloudProfile(null);
+        setProfileLoaded(false);
+        setCurrentUid('');
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Own users/{uid} listener when signed into Firebase Auth.
+  useEffect(() => {
+    if (!isFirebaseConfigured || !fbUser) return;
+    setProfileLoaded(false);
+    const unsub = subscribeToOwnUserProfile(
+      fbUser,
+      (profile) => {
+        setCloudProfile(profile);
+        setProfileLoaded(true);
+        if (profile) setCurrentUid(profile.uid);
+      },
+      (err) => setCloudError(err),
+    );
+    return () => unsub();
+  }, [fbUser]);
+
+  // Live Firestore collections listener once user profile is active.
+  useEffect(() => {
+    if (!isFirebaseConfigured || !cloudProfile || cloudProfile.status !== 'active') return;
+    return subscribeToCloudWorkspace(
+      cloudProfile,
+      {
+        onBrands: setBrands,
+        onPosts: setPosts,
+        onArticles: setArticles,
+        onTrackedLinks: setTrackedLinks,
+        onEnquiries: setEnquiries,
+        onFestivals: setFestivals,
+        onUsers: setUsers,
+      },
+      (err) => setCloudError(err),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudProfile?.uid, cloudProfile?.status, cloudProfile?.globalRole, JSON.stringify(cloudProfile?.brandRoles ?? {})]);
+
+  // Subscribe to per-brand masked connection summaries whenever visible brand IDs change.
+  const brandIdsKey = brands.map((b) => b.id).sort().join(',');
+  useEffect(() => {
+    if (!isFirebaseConfigured || !cloudProfile || cloudProfile.status !== 'active') return;
+    const ids = brandIdsKey ? brandIdsKey.split(',') : [];
+    return subscribeToBrandConnections(ids, setConnections, (err) => setCloudError(err));
+  }, [brandIdsKey, cloudProfile]);
+
   useEffect(() => {
     const bridgeUrl = import.meta.env.VITE_CLI_BRIDGE_URL;
     if (!bridgeUrl) {
@@ -215,10 +324,65 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const currentUser = useMemo(
-    () => users.find((u) => u.uid === currentUid) ?? users[0],
-    [users, currentUid],
-  );
+  const authStatus: AuthStatus = !isFirebaseConfigured
+    ? 'local'
+    : authLoading
+      ? 'loading'
+      : !fbUser
+        ? 'unauthenticated'
+        : !profileLoaded
+          ? 'loading'
+          : !cloudProfile
+            ? 'unprovisioned'
+            : cloudProfile.status !== 'active'
+              ? 'disabled'
+              : 'authenticated';
+
+  const currentUser = useMemo<UserProfile>(() => {
+    if (isFirebaseConfigured) {
+      return (
+        cloudProfile ?? {
+          uid: fbUser?.uid ?? '',
+          email: fbUser?.email ?? '',
+          displayName: fbUser?.displayName ?? 'Guest',
+          globalRole: null,
+          brandRoles: {},
+          status: 'disabled',
+          createdAt: '',
+        }
+      );
+    }
+    return users.find((u) => u.uid === currentUid) ?? users[0];
+  }, [cloudProfile, fbUser, users, currentUid]);
+
+  function runCloud(task: () => Promise<void>) {
+    if (!isFirebaseConfigured) return;
+    setCloudError(null);
+    task().catch((err) => setCloudError(err instanceof Error ? err.message : 'Cloud write failed.'));
+  }
+
+  async function uploadMedia(brandId: string, file: File): Promise<string> {
+    if (!isFirebaseConfigured) {
+      return `local-asset://${encodeURIComponent(file.name)}`;
+    }
+    return uploadBrandMediaToStorage(brandId, file);
+  }
+
+  async function signOutCloud(): Promise<void> {
+    const clients = getFirebaseClients();
+    if (!clients) return;
+    await signOut(clients.auth);
+  }
+
+  async function bootstrapFirstAdmin(): Promise<void> {
+    const user = await cloudBootstrapFirstAdmin();
+    setCloudProfile(user);
+    setCurrentUid(user.uid);
+  }
+
+  async function seedStarterWorkspace(): Promise<void> {
+    await cloudSeedStarterWorkspace();
+  }
 
   const visibleBrands = useMemo(() => filterByUserBrands(brands, currentUser), [brands, currentUser]);
 
@@ -327,6 +491,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       ],
     }));
     setActiveBrandId(id);
+    runCloud(() => cloudCreateBrand(created));
     return created;
   }
 
@@ -334,6 +499,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setBrands((prev) =>
       prev.map((b) => (b.id === brandId ? { ...b, ...patch, updatedAt: new Date().toISOString() } : b)),
     );
+    runCloud(() => cloudUpdateBrand(brandId, patch));
   }
 
   function connectSocial(brandId: string, platform: SocialPlatform, accountLabel: string, accountId: string, token: string) {
@@ -357,6 +523,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         [brandId]: exists ? list.map((c) => (c.platform === platform ? next : c)) : [...list, next],
       };
     });
+    runCloud(() => cloudConnectSocial(brandId, platform, { accessToken: token, accountId, accountLabel, expiresAt }));
   }
 
   function disconnectSocial(brandId: string, platform: SocialPlatform) {
@@ -378,18 +545,20 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       updatedAt: now,
     };
     setPosts((prev) => [post, ...prev]);
+    runCloud(() => cloudCreatePost(post));
     return post;
   }
 
   function approvePost(postId: string, scheduledAt?: string, forceManualQueue?: boolean) {
     const now = new Date().toISOString();
+    const target = posts.find((p) => p.id === postId);
+    let computedPatch: Partial<SocialPost> | null = null;
     setPosts((prev) =>
       prev.map((p) => {
         if (p.id !== postId) return p;
         const brand = brands.find((b) => b.id === p.brandId);
         const manual = forceManualQueue ?? (brand ? shouldRouteToManualQueue(p, brand) : Boolean(p.requiresManualPost));
-        return {
-          ...p,
+        computedPatch = {
           status: manual ? 'manual_queue' : 'scheduled',
           requiresManualPost: manual,
           scheduledAt: scheduledAt ?? p.scheduledAt ?? now,
@@ -397,32 +566,35 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           approvedBy: currentUser.uid,
           updatedAt: now,
         };
+        return { ...p, ...computedPatch };
       }),
     );
+    if (target && computedPatch) {
+      const patchToSend = computedPatch;
+      runCloud(() => cloudApprovePost(target.brandId, postId, patchToSend, scheduledAt, target.platforms, forceManualQueue));
+    }
   }
 
   function markManualPosted(postId: string, liveUrl?: string, note?: string) {
     const now = new Date().toISOString();
-    setPosts((prev) =>
-      prev.map((p) =>
-        p.id === postId
-          ? {
-              ...p,
-              status: 'posted',
-              postedBy: currentUser.uid,
-              manualLiveUrl: liveUrl?.trim() || undefined,
-              posterNote: note?.trim() || undefined,
-              updatedAt: now,
-            }
-          : p,
-      ),
-    );
+    const target = posts.find((p) => p.id === postId);
+    const patch: Partial<SocialPost> = {
+      status: 'posted',
+      postedBy: currentUser.uid,
+      manualLiveUrl: liveUrl?.trim() || undefined,
+      posterNote: note?.trim() || undefined,
+      updatedAt: now,
+    };
+    setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, ...patch } : p)));
+    if (target) {
+      runCloud(() => cloudMarkManualPosted(target.brandId, postId, patch, liveUrl?.trim() || '', note?.trim()));
+    }
   }
 
   function skipPost(postId: string) {
-    setPosts((prev) =>
-      prev.map((p) => (p.id === postId ? { ...p, status: 'skipped', updatedAt: new Date().toISOString() } : p)),
-    );
+    const patch = { status: 'skipped' as const, updatedAt: new Date().toISOString() };
+    setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, ...patch } : p)));
+    runCloud(() => cloudUpdatePost(postId, patch));
   }
 
   function recycleWinnerPost(postId: string) {
@@ -445,6 +617,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       updatedAt: now,
     };
     setPosts((prev) => [recycled, ...prev]);
+    runCloud(() => cloudCreatePost(recycled));
     setActiveTab('calendar');
   }
 
@@ -460,46 +633,35 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       updatedAt: now,
     };
     setArticles((prev) => [article, ...prev]);
+    runCloud(() => cloudSaveArticle(article));
   }
 
   function approveArticle(articleId: string) {
-    setArticles((prev) =>
-      prev.map((a) =>
-        a.id === articleId ? { ...a, status: 'approved', approvedBy: currentUser.uid, updatedAt: new Date().toISOString() } : a,
-      ),
-    );
+    const patch = { status: 'approved' as const, approvedBy: currentUser.uid, updatedAt: new Date().toISOString() };
+    setArticles((prev) => prev.map((a) => (a.id === articleId ? { ...a, ...patch } : a)));
+    runCloud(() => cloudUpdateArticle(articleId, patch));
   }
 
   function publishArticleToSite(articleId: string) {
-    setArticles((prev) =>
-      prev.map((a) => {
-        if (a.id !== articleId) return a;
-        const brand = brands.find((b) => b.id === a.brandId);
-        const canonical = brand?.website ? `${brand.website.replace(/\/$/, '')}/blog/${a.slug}` : a.canonicalUrl;
-        return {
-          ...a,
-          status: 'published_site',
-          canonicalUrl: canonical,
-          approvedBy: currentUser.uid,
-          updatedAt: new Date().toISOString(),
-        };
-      }),
-    );
+    const target = articles.find((a) => a.id === articleId);
+    const brand = target ? brands.find((b) => b.id === target.brandId) : undefined;
+    const canonical = brand?.website && target ? `${brand.website.replace(/\/$/, '')}/blog/${target.slug}` : target?.canonicalUrl;
+    const patch = {
+      status: 'published_site' as const,
+      canonicalUrl: canonical,
+      approvedBy: currentUser.uid,
+      updatedAt: new Date().toISOString(),
+    };
+    setArticles((prev) => prev.map((a) => (a.id === articleId ? { ...a, ...patch } : a)));
+    runCloud(() => cloudUpdateArticle(articleId, patch));
   }
 
   function addSyndicationLink(articleId: string, target: ArticleSyndicationTarget, url: string) {
-    setArticles((prev) =>
-      prev.map((a) =>
-        a.id === articleId
-          ? {
-              ...a,
-              status: 'syndicated',
-              syndicationLinks: { ...a.syndicationLinks, [target]: url.trim() },
-              updatedAt: new Date().toISOString(),
-            }
-          : a,
-      ),
-    );
+    const existing = articles.find((a) => a.id === articleId);
+    const nextLinks = { ...(existing?.syndicationLinks ?? {}), [target]: url.trim() };
+    const patch = { status: 'syndicated' as const, syndicationLinks: nextLinks, updatedAt: new Date().toISOString() };
+    setArticles((prev) => prev.map((a) => (a.id === articleId ? { ...a, ...patch } : a)));
+    runCloud(() => cloudUpdateArticle(articleId, patch));
   }
 
   function createTrackedLink(input: {
@@ -538,10 +700,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       createdAt: new Date().toISOString(),
     };
     setTrackedLinks((prev) => [link, ...prev]);
+    runCloud(() => cloudCreateTrackedLink(link));
     return link;
   }
 
   function recordTrackedClick(code: string) {
+    if (isFirebaseConfigured) return;
     setTrackedLinks((prev) => prev.map((l) => (l.code === code ? { ...l, clicks: l.clicks + 1 } : l)));
   }
 
@@ -571,6 +735,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       updatedAt: now,
     };
     setEnquiries((prev) => [enq, ...prev]);
+    runCloud(() => cloudCreateEnquiry(enq));
     return enq;
   }
 
@@ -578,10 +743,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setEnquiries((prev) =>
       prev.map((e) => (e.id === id ? { ...e, status, updatedAt: new Date().toISOString() } : e)),
     );
+    runCloud(() => cloudUpdateEnquiryStatus(id, status));
   }
 
   function addFestivalEvent(input: Omit<FestivalEvent, 'id'>) {
-    setFestivals((prev) => [...prev, { ...input, id: `fest-${Date.now().toString(36)}` }]);
+    const festival: FestivalEvent = { ...input, id: `fest-${Date.now().toString(36)}` };
+    setFestivals((prev) => [...prev, festival]);
+    runCloud(() => cloudAddFestival(festival));
   }
 
   function importShopifyArrival(brandId: string, product: ShopifyProductInput): SocialPost {
@@ -593,11 +761,25 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       id: `post-shopify-${Date.now().toString(36)}`,
     };
     setPosts((prev) => [post, ...prev]);
+    runCloud(() => cloudCreatePost(post));
     return post;
   }
 
   function upsertUser(input: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string }) {
     const now = new Date().toISOString();
+    if (isFirebaseConfigured) {
+      runCloud(() =>
+        cloudUpsertUser({
+          uid: input.uid,
+          email: input.email,
+          displayName: input.displayName,
+          globalRole: input.globalRole ?? null,
+          brandRoles: input.brandRoles,
+          status: input.status,
+        }),
+      );
+      return;
+    }
     if (input.uid) {
       setUsers((prev) => prev.map((u) => (u.uid === input.uid ? { ...u, ...input } : u)));
       return;
@@ -648,10 +830,18 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         activeTab,
         cliBridgeOnline,
         firebaseReady: isFirebaseConfigured,
+        authStatus,
+        cloudUserMeta: { email: fbUser?.email ?? undefined, uid: fbUser?.uid ?? undefined },
+        cloudError,
+        clearCloudError: () => setCloudError(null),
         setActiveTab,
         setActiveBrandId,
         switchDemoUser,
         can,
+        uploadMedia,
+        signOutCloud,
+        bootstrapFirstAdmin,
+        seedStarterWorkspace,
         addBrand,
         updateBrand,
         connectSocial,

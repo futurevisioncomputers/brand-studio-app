@@ -1,0 +1,465 @@
+import {
+  collection,
+  doc,
+  onSnapshot,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import type { User as FirebaseUser } from 'firebase/auth';
+import type {
+  BrandArticle,
+  BrandProfile,
+  BrandScopedRole,
+  Enquiry,
+  EnquiryStatus,
+  FestivalEvent,
+  GlobalRole,
+  SocialConnectionSummary,
+  SocialPlatform,
+  SocialPost,
+  TrackedLink,
+  UserProfile,
+  UserStatus,
+} from '@brand-studio/shared';
+import { functionsBaseUrl, getFirebaseClients } from '../firebase';
+
+export interface CloudWorkspaceData {
+  brands: BrandProfile[];
+  connections: Record<string, SocialConnectionSummary[]>;
+  posts: SocialPost[];
+  articles: BrandArticle[];
+  trackedLinks: TrackedLink[];
+  enquiries: Enquiry[];
+  festivals: FestivalEvent[];
+  users: UserProfile[];
+}
+
+export function emptyCloudWorkspaceData(): CloudWorkspaceData {
+  return {
+    brands: [],
+    connections: {},
+    posts: [],
+    articles: [],
+    trackedLinks: [],
+    enquiries: [],
+    festivals: [],
+    users: [],
+  };
+}
+
+/** Resolves which brand IDs a signed-in Firestore profile can subscribe to. */
+export function resolveQueryMode(profile: UserProfile): {
+  isGlobal: boolean;
+  scopedBrandIds: string[];
+} {
+  if (profile.status !== 'active') return { isGlobal: false, scopedBrandIds: [] };
+  if (profile.globalRole === 'admin' || profile.globalRole === 'manager') {
+    return { isGlobal: true, scopedBrandIds: [] };
+  }
+  return {
+    isGlobal: false,
+    scopedBrandIds: Object.keys(profile.brandRoles ?? {}).filter(Boolean),
+  };
+}
+
+/** Sanitizes a filename before writing to `brands/{brandId}/media/...` in Cloud Storage. */
+export function buildBrandMediaStoragePath(brandId: string, filename: string, nowMs = Date.now()): string {
+  const cleanBrand = brandId.replace(/[^a-z0-9-_]/gi, '') || 'brand';
+  const cleanName = filename.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 96) || 'asset';
+  return `brands/${cleanBrand}/media/${nowMs}-${cleanName}`;
+}
+
+export async function callCloudFunction<T = Record<string, unknown>>(
+  endpoint: 'brandApi' | 'socialApi' | 'teamApi' | 'submitEnquiry',
+  body: Record<string, unknown>,
+  requireAuth = true,
+): Promise<T> {
+  if (!functionsBaseUrl) {
+    throw new Error('VITE_FUNCTIONS_BASE_URL is not configured.');
+  }
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (requireAuth) {
+    const clients = getFirebaseClients();
+    const currentUser = clients?.auth.currentUser;
+    if (!currentUser) throw new Error('You must sign in first.');
+    const token = await currentUser.getIdToken();
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const res = await fetch(`${functionsBaseUrl}/${endpoint}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string } & T;
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+export async function uploadBrandMediaToStorage(brandId: string, file: File): Promise<string> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  if (!/^(image|video)\//.test(file.type)) {
+    throw new Error('Only image or video files can be uploaded to Brand Media.');
+  }
+  if (file.size >= 100 * 1024 * 1024) {
+    throw new Error('File must be under 100 MB.');
+  }
+  const path = buildBrandMediaStoragePath(brandId, file.name);
+  const storageRef = ref(clients.storage, path);
+  await uploadBytes(storageRef, file, { contentType: file.type });
+  return getDownloadURL(storageRef);
+}
+
+/**
+ * Subscribes to the signed-in user's `users/{uid}` document and returns a cleanup callback.
+ */
+export function subscribeToOwnUserProfile(
+  fbUser: FirebaseUser,
+  onProfile: (profile: UserProfile | null) => void,
+  onError: (err: string) => void,
+): Unsubscribe {
+  const clients = getFirebaseClients();
+  if (!clients) return () => {};
+  return onSnapshot(
+    doc(clients.db, 'users', fbUser.uid),
+    (snap) => {
+      if (!snap.exists()) {
+        onProfile(null);
+        return;
+      }
+      onProfile({ uid: snap.id, ...(snap.data() as Omit<UserProfile, 'uid'>) });
+    },
+    (err) => onError(err.message),
+  );
+}
+
+export interface CloudWorkspaceListeners {
+  onBrands: (brands: BrandProfile[]) => void;
+  onPosts: (posts: SocialPost[]) => void;
+  onArticles: (articles: BrandArticle[]) => void;
+  onTrackedLinks: (trackedLinks: TrackedLink[]) => void;
+  onEnquiries: (enquiries: Enquiry[]) => void;
+  onFestivals: (festivals: FestivalEvent[]) => void;
+  onUsers: (users: UserProfile[]) => void;
+}
+
+/**
+ * Subscribes to all workspace collections permitted for `profile`.
+ * Global Admin/Manager listens across all brands; brand-scoped users query only their assigned brands.
+ */
+export function subscribeToCloudWorkspace(
+  profile: UserProfile,
+  listeners: CloudWorkspaceListeners,
+  onError: (err: string) => void,
+): Unsubscribe {
+  const clients = getFirebaseClients();
+  if (!clients) return () => {};
+  const { db } = clients;
+  const mode = resolveQueryMode(profile);
+  const unsubs: Unsubscribe[] = [];
+
+  if (!mode.isGlobal && mode.scopedBrandIds.length === 0) {
+    listeners.onBrands([]);
+    listeners.onPosts([]);
+    listeners.onArticles([]);
+    listeners.onTrackedLinks([]);
+    listeners.onEnquiries([]);
+    listeners.onFestivals([]);
+    listeners.onUsers([profile]);
+    return () => {};
+  }
+
+  // 1. Brands + Users
+  if (mode.isGlobal) {
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'brands'),
+        (snap) => {
+          listeners.onBrands(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BrandProfile, 'id'>) })));
+        },
+        (err) => onError(err.message),
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'users'),
+        (snap) => {
+          listeners.onUsers(snap.docs.map((d) => ({ uid: d.id, ...(d.data() as Omit<UserProfile, 'uid'>) })));
+        },
+        (err) => onError(err.message),
+      ),
+    );
+  } else {
+    listeners.onUsers([profile]);
+    const brandMap: Record<string, BrandProfile> = {};
+    for (const brandId of mode.scopedBrandIds) {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'brands', brandId),
+          (snap) => {
+            if (snap.exists()) {
+              brandMap[brandId] = { id: snap.id, ...(snap.data() as Omit<BrandProfile, 'id'>) };
+            } else {
+              delete brandMap[brandId];
+            }
+            listeners.onBrands(Object.values(brandMap));
+          },
+          (err) => onError(err.message),
+        ),
+      );
+    }
+  }
+
+  // 2. Scoped or Global top-level brand collections
+  const scopedFilter = mode.isGlobal ? [] : [where('brandId', 'in', mode.scopedBrandIds.slice(0, 30))];
+
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'socialPosts'), ...scopedFilter),
+      (snap) => {
+        listeners.onPosts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) })));
+      },
+      (err) => onError(err.message),
+    ),
+  );
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'articles'), ...scopedFilter),
+      (snap) => {
+        listeners.onArticles(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BrandArticle, 'id'>) })));
+      },
+      (err) => onError(err.message),
+    ),
+  );
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'trackedLinks'), ...scopedFilter),
+      (snap) => {
+        listeners.onTrackedLinks(snap.docs.map((d) => ({ code: d.id, ...(d.data() as Omit<TrackedLink, 'code'>) })));
+      },
+      (err) => onError(err.message),
+    ),
+  );
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'enquiries'), ...scopedFilter),
+      (snap) => {
+        listeners.onEnquiries(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Enquiry, 'id'>) })));
+      },
+      (err) => onError(err.message),
+    ),
+  );
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, 'festivals'), ...scopedFilter),
+      (snap) => {
+        listeners.onFestivals(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FestivalEvent, 'id'>) })));
+      },
+      (err) => onError(err.message),
+    ),
+  );
+
+  return () => {
+    for (const unsub of unsubs) unsub();
+  };
+}
+
+/** Subscribes to `brands/{brandId}/socialConnectionStatus` docs whenever the visible brand list updates. */
+export function subscribeToBrandConnections(
+  brandIds: string[],
+  onConnections: (connections: Record<string, SocialConnectionSummary[]>) => void,
+  onError: (err: string) => void,
+): Unsubscribe {
+  const clients = getFirebaseClients();
+  if (!clients || brandIds.length === 0) {
+    onConnections({});
+    return () => {};
+  }
+  const { db } = clients;
+  const state: Record<string, SocialConnectionSummary[]> = {};
+  const unsubs = brandIds.map((brandId) =>
+    onSnapshot(
+      collection(db, 'brands', brandId, 'socialConnectionStatus'),
+      (snap) => {
+        state[brandId] = snap.docs.map((d) => d.data() as SocialConnectionSummary);
+        onConnections({ ...state });
+      },
+      (err) => onError(err.message),
+    ),
+  );
+  return () => {
+    for (const unsub of unsubs) unsub();
+  };
+}
+
+export async function cloudCreateBrand(brand: BrandProfile): Promise<void> {
+  if (functionsBaseUrl) {
+    await callCloudFunction('brandApi', { action: 'create', name: brand.name, slug: brand.slug, brand });
+    return;
+  }
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await setDoc(doc(clients.db, 'brands', brand.id), brand);
+}
+
+export async function cloudUpdateBrand(brandId: string, patch: Partial<BrandProfile>): Promise<void> {
+  if (functionsBaseUrl) {
+    await callCloudFunction('brandApi', { brandId, patch });
+    return;
+  }
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await updateDoc(doc(clients.db, 'brands', brandId), { ...patch, updatedAt: new Date().toISOString() });
+}
+
+export async function cloudConnectSocial(
+  brandId: string,
+  platform: SocialPlatform,
+  payload: { accessToken: string; accountId: string; accountLabel: string; expiresAt?: string },
+): Promise<void> {
+  await callCloudFunction('socialApi', {
+    action: 'set-connection',
+    brandId,
+    platform,
+    ...payload,
+  });
+}
+
+export async function cloudCreatePost(post: SocialPost): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await setDoc(doc(clients.db, 'socialPosts', post.id), post);
+}
+
+export async function cloudApprovePost(
+  brandId: string,
+  postId: string,
+  patch: Partial<SocialPost>,
+  scheduledAt?: string,
+  platforms?: SocialPlatform[],
+  forceManualQueue?: boolean,
+): Promise<void> {
+  if (functionsBaseUrl) {
+    await callCloudFunction('socialApi', {
+      action: 'approve-post',
+      brandId,
+      postId,
+      scheduledAt,
+      platforms,
+      forceManualQueue,
+    });
+    return;
+  }
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await updateDoc(doc(clients.db, 'socialPosts', postId), patch);
+}
+
+export async function cloudMarkManualPosted(
+  brandId: string,
+  postId: string,
+  patch: Partial<SocialPost>,
+  liveUrl: string,
+  note?: string,
+): Promise<void> {
+  if (functionsBaseUrl) {
+    await callCloudFunction('socialApi', {
+      action: 'mark-manual-posted',
+      brandId,
+      postId,
+      liveUrl,
+      note,
+    });
+    return;
+  }
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await updateDoc(doc(clients.db, 'socialPosts', postId), patch);
+}
+
+export async function cloudUpdatePost(postId: string, patch: Partial<SocialPost>): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await updateDoc(doc(clients.db, 'socialPosts', postId), patch);
+}
+
+export async function cloudSaveArticle(article: BrandArticle): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await setDoc(doc(clients.db, 'articles', article.id), article);
+}
+
+export async function cloudUpdateArticle(articleId: string, patch: Partial<BrandArticle>): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await updateDoc(doc(clients.db, 'articles', articleId), patch);
+}
+
+export async function cloudCreateTrackedLink(link: TrackedLink): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await setDoc(doc(clients.db, 'trackedLinks', link.code), link);
+}
+
+export async function cloudCreateEnquiry(enquiry: Enquiry): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await setDoc(doc(clients.db, 'enquiries', enquiry.id), enquiry);
+}
+
+export async function cloudUpdateEnquiryStatus(enquiryId: string, status: EnquiryStatus): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await updateDoc(doc(clients.db, 'enquiries', enquiryId), { status });
+}
+
+export async function cloudAddFestival(festival: FestivalEvent): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await setDoc(doc(clients.db, 'festivals', festival.id), festival);
+}
+
+export async function cloudUpsertUser(input: {
+  uid?: string;
+  email: string;
+  displayName: string;
+  globalRole: GlobalRole | null;
+  brandRoles: Record<string, BrandScopedRole>;
+  status: UserStatus;
+}): Promise<void> {
+  if (functionsBaseUrl) {
+    await callCloudFunction('teamApi', {
+      action: 'upsert-user',
+      ...input,
+    });
+    return;
+  }
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  const uid = input.uid || `u-${input.email.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+  await setDoc(
+    doc(clients.db, 'users', uid),
+    { ...input, uid, createdAt: new Date().toISOString() },
+    { merge: true },
+  );
+}
+
+export async function cloudBootstrapFirstAdmin(): Promise<UserProfile> {
+  const res = await callCloudFunction<{ user: UserProfile }>('teamApi', {
+    action: 'bootstrap-first-admin',
+  });
+  return res.user;
+}
+
+export async function cloudSeedStarterWorkspace(): Promise<{ seeded: boolean }> {
+  return callCloudFunction<{ seeded: boolean }>('teamApi', {
+    action: 'seed-starter-workspace',
+  });
+}

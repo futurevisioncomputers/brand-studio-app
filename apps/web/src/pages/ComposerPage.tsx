@@ -15,7 +15,7 @@ import { AlertCircle, AlertTriangle, BookOpen, FileCheck2, Sparkles, Terminal, U
 import { useStudio } from '../context/StudioContext';
 
 export default function ComposerPage() {
-  const { visibleBrands, activeBrand, posts, connections, trackedLinks, cliBridgeOnline, createPost, setActiveTab } =
+  const { visibleBrands, activeBrand, posts, connections, trackedLinks, cliBridgeOnline, uploadMedia, createPost, setActiveTab } =
     useStudio();
   const targetBrand = activeBrand ?? visibleBrands[0];
 
@@ -33,6 +33,9 @@ export default function ComposerPage() {
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [trackedLinkCode, setTrackedLinkCode] = useState('');
   const [mediaMeta, setMediaMeta] = useState<MediaMeta | undefined>(undefined);
+  const [mediaFile, setMediaFile] = useState<File | null>(null);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [uploadError, setUploadError] = useState('');
   const [cliBusy, setCliBusy] = useState(false);
   const [cliStatusMsg, setCliStatusMsg] = useState('');
 
@@ -120,7 +123,12 @@ export default function ComposerPage() {
   }
 
   function handleMediaInspect(file?: File) {
-    if (!file) return;
+    if (!file) {
+      setMediaFile(null);
+      return;
+    }
+    setMediaFile(file);
+    setUploadError('');
     const url = URL.createObjectURL(file);
     if (file.type.startsWith('video/')) {
       const vid = document.createElement('video');
@@ -187,9 +195,23 @@ export default function ComposerPage() {
     }
   }
 
-  function saveProposal(e: React.FormEvent) {
+  async function saveProposal(e: React.FormEvent) {
     e.preventDefault();
-    if (ruleEval.hardErrors.length > 0) return;
+    if (ruleEval.hardErrors.length > 0 || uploadingMedia) return;
+    setUploadError('');
+    let uploadedUrls: string[] = [];
+    if (mediaFile) {
+      setUploadingMedia(true);
+      try {
+        const uploadedUrl = await uploadMedia(targetBrand.id, mediaFile);
+        uploadedUrls = [uploadedUrl];
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : 'Media upload failed.');
+        setUploadingMedia(false);
+        return;
+      }
+      setUploadingMedia(false);
+    }
     createPost({
       brandId: targetBrand.id,
       title: title.trim(),
@@ -206,7 +228,7 @@ export default function ComposerPage() {
       instagramCaption,
       facebookText,
       linkedinText,
-      mediaUrls: [],
+      mediaUrls: uploadedUrls,
       isAiGeneratedImage,
       scheduledAt: scheduledAt || undefined,
     });
@@ -466,12 +488,19 @@ export default function ComposerPage() {
           </div>
         )}
 
+        {uploadError && (
+          <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+            {uploadError}
+          </p>
+        )}
+
         <button
           type="submit"
-          disabled={ruleEval.hardErrors.length > 0}
+          disabled={ruleEval.hardErrors.length > 0 || uploadingMedia}
           className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-5 py-2.5 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-40"
         >
-          <Sparkles className="h-4 w-4" /> Submit Proposal for Manager Approval
+          <Sparkles className="h-4 w-4" />
+          {uploadingMedia ? 'Uploading Media to Cloud Storage…' : 'Submit Proposal for Manager Approval'}
         </button>
       </form>
 

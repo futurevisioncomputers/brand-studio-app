@@ -1,0 +1,242 @@
+import { useState } from 'react';
+import {
+  GoogleAuthProvider,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+} from 'firebase/auth';
+import { KeyRound, LogIn, LogOut, ShieldAlert, ShieldCheck, UserPlus } from 'lucide-react';
+import { getFirebaseClients } from '../firebase';
+
+export type LoginScreenMode = 'unauthenticated' | 'unprovisioned' | 'disabled';
+
+interface LoginScreenProps {
+  mode: LoginScreenMode;
+  email?: string;
+  uid?: string;
+  statusMessage?: string;
+  onBootstrapAdmin?: () => Promise<void>;
+  onSignOut?: () => Promise<void>;
+}
+
+export default function LoginScreen({
+  mode,
+  email,
+  uid,
+  statusMessage,
+  onBootstrapAdmin,
+  onSignOut,
+}: LoginScreenProps) {
+  const [authEmail, setAuthEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [isRegister, setIsRegister] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function handleEmailSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const clients = getFirebaseClients();
+    if (!clients) {
+      setError('Firebase configuration is missing.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      if (isRegister) {
+        await createUserWithEmailAndPassword(clients.auth, authEmail.trim(), password);
+      } else {
+        await signInWithEmailAndPassword(clients.auth, authEmail.trim(), password);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGoogleSignIn() {
+    const clients = getFirebaseClients();
+    if (!clients) {
+      setError('Firebase configuration is missing.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await signInWithPopup(clients.auth, new GoogleAuthProvider());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Google Sign-In failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleBootstrap() {
+    if (!onBootstrapAdmin) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onBootstrapAdmin();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to initialize Admin.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-stone-50 px-4 py-12 text-slate-900">
+      <div className="w-full max-w-md rounded-3xl border border-stone-200 bg-white p-7 shadow-sm space-y-5">
+        <div className="flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-900 text-base font-black text-white">
+            BS
+          </div>
+          <div>
+            <h1 className="text-lg font-extrabold tracking-tight text-slate-900">Brand Studio Cloud</h1>
+            <p className="text-xs text-slate-500">Multi-Brand Social, Articles & Enquiries</p>
+          </div>
+        </div>
+
+        {(error || statusMessage) && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800">
+            {error || statusMessage}
+          </div>
+        )}
+
+        {mode === 'unauthenticated' && (
+          <div className="space-y-4">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleGoogleSignIn}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-xs font-extrabold text-slate-800 hover:bg-stone-50 disabled:opacity-50"
+            >
+              <LogIn className="h-4 w-4 text-teal-700" /> Continue with Google
+            </button>
+
+            <div className="flex items-center gap-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              <div className="h-px flex-1 bg-stone-200" />
+              or email
+              <div className="h-px flex-1 bg-stone-200" />
+            </div>
+
+            <form onSubmit={handleEmailSubmit} className="space-y-3 text-xs">
+              <label className="block font-bold text-slate-700">
+                Work Email
+                <input
+                  required
+                  type="email"
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  placeholder="name@company.com"
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm font-normal"
+                />
+              </label>
+
+              <label className="block font-bold text-slate-700">
+                Password
+                <input
+                  required
+                  type="password"
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="At least 6 characters"
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm font-normal"
+                />
+              </label>
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {isRegister ? <UserPlus className="h-4 w-4" /> : <KeyRound className="h-4 w-4" />}
+                {busy ? 'Signing in…' : isRegister ? 'Create Account' : 'Sign In with Email'}
+              </button>
+            </form>
+
+            <button
+              type="button"
+              onClick={() => setIsRegister((v) => !v)}
+              className="w-full text-center text-xs font-bold text-teal-700 hover:underline"
+            >
+              {isRegister ? 'Already have an account? Sign in' : 'New team member or first Admin? Create account'}
+            </button>
+          </div>
+        )}
+
+        {mode === 'unprovisioned' && (
+          <div className="space-y-4 text-xs">
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-amber-950 space-y-1.5">
+              <p className="flex items-center gap-1.5 font-extrabold">
+                <ShieldAlert className="h-4 w-4 text-amber-700" /> Waiting for Admin Role Provisioning
+              </p>
+              <p>
+                Your Firebase account is authenticated, but a Brand Studio Admin has not assigned your brand roles yet.
+              </p>
+              {email && (
+                <p className="pt-1 font-mono text-[11px] text-amber-900">
+                  Email: {email}
+                  {uid ? ` · UID: ${uid}` : ''}
+                </p>
+              )}
+            </div>
+
+            {onBootstrapAdmin && (
+              <div className="rounded-2xl border border-stone-200 bg-stone-50 p-4 space-y-2">
+                <p className="font-extrabold text-slate-800">First-Time Setup?</p>
+                <p className="text-slate-600">
+                  If this is a brand-new Firebase project with zero team members yet, claim the initial Admin seat.
+                </p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleBootstrap}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-teal-800 disabled:opacity-50"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  {busy ? 'Checking workspace…' : 'Initialize First Admin'}
+                </button>
+              </div>
+            )}
+
+            {onSignOut && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-stone-300 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-stone-50"
+              >
+                <LogOut className="h-4 w-4" /> Sign Out
+              </button>
+            )}
+          </div>
+        )}
+
+        {mode === 'disabled' && (
+          <div className="space-y-4 text-xs">
+            <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-rose-900 space-y-1">
+              <p className="font-extrabold">Account Inactive</p>
+              <p>Your Brand Studio profile ({email || uid}) is currently disabled or awaiting activation by an Admin.</p>
+            </div>
+            {onSignOut && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-stone-300 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-stone-50"
+              >
+                <LogOut className="h-4 w-4" /> Sign Out
+              </button>
+            )}
+          </div>
+        )}
+
+        <p className="border-t border-stone-100 pt-3 text-[11px] text-slate-500">
+          Cloud mode stores data in Firebase Auth, Firestore, and Cloud Storage. AI generation stays local-CLI-only with
+          zero paid API keys.
+        </p>
+      </div>
+    </div>
+  );
+}

@@ -14,17 +14,22 @@ export class HttpError extends Error {
   }
 }
 
+/** Verifies Firebase ID token from Authorization header without requiring an existing Firestore user doc. */
+export async function verifyBearerToken(authHeader: string | undefined): Promise<admin.auth.DecodedIdToken> {
+  if (!authHeader?.startsWith('Bearer ')) {
+    throw new HttpError(401, 'Missing Authorization Bearer token.');
+  }
+  const token = authHeader.slice('Bearer '.length).trim();
+  return admin.auth().verifyIdToken(token);
+}
+
 /** Extracts and verifies Firebase Bearer token and checks RBAC for the requested action & brand. */
 export async function requireAction(
   authHeader: string | undefined,
   action: BrandAction,
   brandId?: string,
 ): Promise<AuthContext> {
-  if (!authHeader?.startsWith('Bearer ')) {
-    throw new HttpError(401, 'Missing Authorization Bearer token.');
-  }
-  const token = authHeader.slice('Bearer '.length).trim();
-  const decoded = await admin.auth().verifyIdToken(token);
+  const decoded = await verifyBearerToken(authHeader);
   const snap = await admin.firestore().doc(`users/${decoded.uid}`).get();
   if (!snap.exists) {
     throw new HttpError(403, 'User profile is not provisioned in Brand Studio.');

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import AddBrandModal from './components/AddBrandModal';
+import LoginScreen from './components/LoginScreen';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
 import { StudioProvider, useStudio } from './context/StudioContext';
@@ -17,15 +18,73 @@ import SocialAccountsPage from './pages/SocialAccountsPage';
 import TeamPage from './pages/TeamPage';
 
 function StudioShell() {
-  const { activeTab } = useStudio();
+  const {
+    activeTab,
+    authStatus,
+    cloudUserMeta,
+    cloudError,
+    clearCloudError,
+    bootstrapFirstAdmin,
+    signOutCloud,
+    firebaseReady,
+    allBrands,
+    can,
+    seedStarterWorkspace,
+  } = useStudio();
   const [addOpen, setAddOpen] = useState(false);
+
+  if (authStatus === 'loading') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-stone-50 text-xs font-bold text-slate-600">
+        Connecting to Brand Studio Cloud…
+      </div>
+    );
+  }
+
+  if (authStatus === 'unauthenticated' || authStatus === 'unprovisioned' || authStatus === 'disabled') {
+    return (
+      <LoginScreen
+        mode={authStatus}
+        email={cloudUserMeta.email}
+        uid={cloudUserMeta.uid}
+        statusMessage={cloudError ?? undefined}
+        onBootstrapAdmin={authStatus === 'unprovisioned' ? bootstrapFirstAdmin : undefined}
+        onSignOut={signOutCloud}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-stone-50 text-slate-900">
       <TopBar onOpenAddBrand={() => setAddOpen(true)} />
       <div className="mx-auto flex max-w-7xl flex-col lg:flex-row">
         <Sidebar />
-        <main className="flex-1 p-5 lg:p-7">
+        <main className="flex-1 p-5 lg:p-7 space-y-4">
+          {cloudError && (
+            <div className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800">
+              <span>{cloudError}</span>
+              <button type="button" onClick={clearCloudError} className="font-extrabold underline">
+                Dismiss
+              </button>
+            </div>
+          )}
+          {firebaseReady && allBrands.length === 0 && can('manage_users') && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-teal-200 bg-teal-50 p-4 text-xs text-teal-950">
+              <div>
+                <p className="font-extrabold">Cloud workspace is ready — no brands yet</p>
+                <p className="text-teal-800">
+                  Load Future Vision, NerdIT, Akruti Sarees & Shaurya Creation starter profiles or click Add Brand.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void seedStarterWorkspace()}
+                className="rounded-xl bg-teal-700 px-3.5 py-2 font-bold text-white hover:bg-teal-800"
+              >
+                Seed Starter Brands
+              </button>
+            </div>
+          )}
           {activeTab === 'dashboard' && <DashboardPage />}
           {activeTab === 'calendar' && <CalendarQueuePage />}
           {activeTab === 'poster' && <PosterQueuePage />}

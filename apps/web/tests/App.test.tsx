@@ -1,7 +1,10 @@
 import '@testing-library/jest-dom/vitest';
+import { SEED_USERS } from '@brand-studio/shared';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
+import LoginScreen from '../src/components/LoginScreen';
+import { buildBrandMediaStoragePath, resolveQueryMode } from '../src/services/cloudStore';
 
 describe('Brand Studio Graphical App', () => {
   beforeEach(() => {
@@ -65,5 +68,61 @@ describe('Brand Studio Graphical App', () => {
 
     expect(screen.getByRole('heading', { level: 1, name: /Kala Silk House/i })).toBeInTheDocument();
     expect(window.localStorage.getItem('brand-studio:local-state:v5')).toContain('Kala Silk House');
+  });
+
+  it('resolves scoped vs global cloud query modes and sanitizes Cloud Storage paths', () => {
+    const admin = SEED_USERS.find((u) => u.uid === 'u-admin')!;
+    const mixed = SEED_USERS.find((u) => u.uid === 'u-mixed')!;
+    expect(resolveQueryMode(admin)).toEqual({ isGlobal: true, scopedBrandIds: [] });
+    expect(resolveQueryMode(mixed)).toEqual({
+      isGlobal: false,
+      scopedBrandIds: ['akruti-sarees', 'shaurya-creation'],
+    });
+    expect(buildBrandMediaStoragePath('akruti-sarees', 'Bridal Silk Drop #1.mp4', 12345)).toBe(
+      'brands/akruti-sarees/media/12345-Bridal_Silk_Drop__1.mp4',
+    );
+  });
+
+  it('renders Firebase LoginScreen states (unauthenticated and unprovisioned admin bootstrap)', () => {
+    const onBootstrap = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(<LoginScreen mode="unauthenticated" />);
+    expect(screen.getByRole('button', { name: /Continue with Google/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Sign In with Email/i })).toBeInTheDocument();
+
+    rerender(
+      <LoginScreen
+        mode="unprovisioned"
+        email="ops@futurevisioncomputers.com"
+        uid="uid-new"
+        onBootstrapAdmin={onBootstrap}
+      />,
+    );
+    expect(screen.getByText(/Waiting for Admin Role Provisioning/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Initialize First Admin/i }));
+    expect(onBootstrap).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows downloadable media asset link inside Poster Manual Queue when a post has mediaUrls', () => {
+    const first = render(<App />);
+    const savedRaw = window.localStorage.getItem('brand-studio:local-state:v5');
+    first.unmount();
+    const parsed = JSON.parse(savedRaw || '{}');
+    parsed.posts = [
+      {
+        ...parsed.posts[0],
+        id: 'post-media-test',
+        brandId: 'futurevision',
+        status: 'manual_queue',
+        title: 'Uploaded Reel With Trending Audio',
+        mediaUrls: ['https://firebasestorage.googleapis.com/v0/b/demo/o/reel.mp4'],
+      },
+      ...(parsed.posts || []),
+    ];
+    window.localStorage.setItem('brand-studio:local-state:v5', JSON.stringify(parsed));
+
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: /Poster Manual Queue/i }));
+    const downloadLink = screen.getByRole('link', { name: /Download Media Asset/i });
+    expect(downloadLink).toHaveAttribute('href', 'https://firebasestorage.googleapis.com/v0/b/demo/o/reel.mp4');
   });
 });

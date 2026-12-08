@@ -2,15 +2,29 @@ import { onRequest } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import * as admin from 'firebase-admin';
 import {
+  SEED_ARTICLES,
+  SEED_BRANDS,
+  SEED_ENQUIRIES,
+  SEED_FESTIVALS,
+  SEED_POSTS,
+  SEED_TRACKED_LINKS,
   SOCIAL_PLATFORMS,
   toSlug,
   type BrandProfile,
+  type BrandScopedRole,
+  type GlobalRole,
   type ShopifyProductInput,
   type SocialPlatform,
   type SocialPost,
   type TrackedLink,
+  type UserStatus,
 } from '@brand-studio/shared';
-import { HttpError, requireAction } from './auth';
+import { HttpError, requireAction, verifyBearerToken } from './auth';
+import {
+  assertNotAdminSelfLockout,
+  buildFirstAdminProfile,
+  buildUserProfileDoc,
+} from './team';
 import { markManualPostComplete, maskSecretSummary, preparePostApproval, type SecretPayload } from './brandService';
 import {
   dailyClickDocId,
@@ -332,6 +346,106 @@ export const shopifyWebhook = onRequest(async (req, res) => {
     const postId = `shopify-${brandId}-${toSlug(String(product.id)) || Date.now()}`;
     await db().doc(`socialPosts/${postId}`).set(draft, { merge: true });
     res.status(200).json({ ok: true, postId, status: draft.status });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+/**
+ * Team provisioning & workspace bootstrap API:
+ * - `bootstrap-first-admin`: claims Admin role ONLY when the `users` collection is empty.
+ * - `upsert-user`: Admin-only user creation/role provisioning in Auth + Firestore `users/{uid}`.
+ * - `seed-starter-workspace`: Admin-only idempotent starter data seed when `brands` is empty.
+ */
+export const teamApi = onRequest({ cors: true }, async (req, res) => {
+  try {
+    if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
+    const action = String(req.body?.action || '');
+
+    if (action === 'bootstrap-first-admin') {
+      const decoded = await verifyBearerToken(req.headers.authorization);
+      const email = decoded.email || String(req.body?.email || '');
+      if (!email) throw new HttpError(400, 'Signed-in Firebase account must have an email address.');
+      const profile = buildFirstAdminProfile(decoded.uid, email, decoded.name || req.body?.displayName);
+
+      await db().runTransaction(async (tx) => {
+        const existingUsers = await tx.get(db().collection('users').limit(1));
+        if (!existingUsers.empty) {
+          throw new HttpError(409, 'Workspace already has an Admin. Ask an existing Admin to grant access.');
+        }
+        tx.set(db().doc(`users/${decoded.uid}`), profile);
+      });
+
+      res.status(200).json({ ok: true, user: profile });
+      return;
+    }
+
+    if (action === 'upsert-user') {
+      const { user: actingAdmin } = await requireAction(req.headers.authorization, 'manage_users');
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      if (!email || !email.includes('@')) throw new HttpError(400, 'Valid email is required.');
+
+      let targetUid = String(req.body?.uid || '').trim();
+      if (!targetUid) {
+        try {
+          const authUser = await admin.auth().getUserByEmail(email);
+          targetUid = authUser.uid;
+        } catch {
+          const created = await admin.auth().createUser({
+            email,
+            displayName: String(req.body?.displayName || email.split('@')[0]).trim().slice(0, 80),
+          });
+          targetUid = created.uid;
+        }
+      }
+
+      const existingSnap = await db().doc(`users/${targetUid}`).get();
+      const existingCreatedAt = existingSnap.exists ? String(existingSnap.data()?.createdAt || '') : undefined;
+
+      const built = buildUserProfileDoc(
+        {
+          uid: targetUid,
+          email,
+          displayName: req.body?.displayName ? String(req.body.displayName) : undefined,
+          globalRole: (req.body?.globalRole ?? null) as GlobalRole | null,
+          brandRoles: (req.body?.brandRoles ?? {}) as Record<string, BrandScopedRole>,
+          status: (req.body?.status ?? 'active') as UserStatus,
+        },
+        new Date().toISOString(),
+        existingCreatedAt,
+      );
+      if (!built.ok) throw new HttpError(400, built.error);
+
+      const lockoutCheck = assertNotAdminSelfLockout(actingAdmin.uid, built.user);
+      if (!lockoutCheck.ok) throw new HttpError(400, lockoutCheck.error);
+
+      await db().doc(`users/${targetUid}`).set(built.user, { merge: true });
+      res.status(200).json({ ok: true, user: built.user });
+      return;
+    }
+
+    if (action === 'seed-starter-workspace') {
+      await requireAction(req.headers.authorization, 'manage_users');
+      const existingBrands = await db().collection('brands').limit(1).get();
+      if (!existingBrands.empty) {
+        res.status(200).json({ ok: true, seeded: false, message: 'Brands already exist.' });
+        return;
+      }
+
+      const batch = db().batch();
+      for (const brand of SEED_BRANDS) batch.set(db().doc(`brands/${brand.id}`), brand);
+      for (const post of SEED_POSTS) batch.set(db().doc(`socialPosts/${post.id}`), post);
+      for (const article of SEED_ARTICLES) batch.set(db().doc(`articles/${article.id}`), article);
+      for (const link of SEED_TRACKED_LINKS) batch.set(db().doc(`trackedLinks/${link.code}`), link);
+      for (const enquiry of SEED_ENQUIRIES) batch.set(db().doc(`enquiries/${enquiry.id}`), enquiry);
+      for (const festival of SEED_FESTIVALS) batch.set(db().doc(`festivals/${festival.id}`), festival);
+      await batch.commit();
+
+      res.status(200).json({ ok: true, seeded: true });
+      return;
+    }
+
+    throw new HttpError(400, `Unsupported teamApi action: ${action}`);
   } catch (err) {
     sendError(res, err);
   }

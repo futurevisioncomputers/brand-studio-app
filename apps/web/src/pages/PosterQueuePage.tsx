@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CheckCircle2, Copy, Music, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Copy, Download, Music, ShieldCheck } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
 export default function PosterQueuePage() {
@@ -89,6 +89,24 @@ export default function PosterQueuePage() {
                 )}
 
                 <p className="rounded-xl bg-stone-50 p-3 text-xs whitespace-pre-line text-slate-800">{caption}</p>
+
+                {post.mediaUrls.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs">
+                    {post.mediaUrls.map((url, idx) => (
+                      <a
+                        key={url}
+                        href={url}
+                        target="_blank"
+                        rel="noreferrer"
+                        download
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 font-bold text-slate-800 hover:bg-stone-100"
+                      >
+                        <Download className="h-3.5 w-3.5 text-teal-700" />
+                        Download Media Asset {post.mediaUrls.length > 1 ? idx + 1 : ''}
+                      </a>
+                    ))}
+                  </div>
+                )}
 
                 {checklist.length > 0 && (
                   <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs">

@@ -1,5 +1,5 @@
 import { ROLE_LABELS, describeUserRoles } from '@brand-studio/shared';
-import { Building2, Database, Plus, RotateCcw, Terminal, UserCheck } from 'lucide-react';
+import { Building2, Database, LogOut, Plus, RotateCcw, Terminal, UserCheck } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
 export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void }) {
@@ -14,6 +14,7 @@ export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void 
     can,
     cliBridgeOnline,
     firebaseReady,
+    signOutCloud,
     resetLocalDemo,
   } = useStudio();
 
@@ -109,21 +110,37 @@ export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void 
           {cliBridgeOnline ? 'CLI Bridge: Connected' : 'CLI Bridge: Offline'}
         </span>
 
-        <label className="flex items-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs">
-          <UserCheck className="h-4 w-4 text-teal-700" />
-          <select
-            aria-label="Switch active user role"
-            value={currentUser.uid}
-            onChange={(e) => switchDemoUser(e.target.value)}
-            className="max-w-64 bg-transparent font-semibold text-slate-800 focus:outline-none"
-          >
-            {users.map((u) => (
-              <option key={u.uid} value={u.uid}>
-                {u.displayName} ({describeUserRoles(u)})
-              </option>
-            ))}
-          </select>
-        </label>
+        {firebaseReady ? (
+          <div className="flex items-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs">
+            <UserCheck className="h-4 w-4 text-teal-700" />
+            <span className="font-semibold text-slate-800">
+              {currentUser.displayName} ({describeUserRoles(currentUser)})
+            </span>
+            <button
+              type="button"
+              onClick={() => void signOutCloud()}
+              className="ml-1 inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-stone-100"
+            >
+              <LogOut className="h-3 w-3" /> Sign Out
+            </button>
+          </div>
+        ) : (
+          <label className="flex items-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs">
+            <UserCheck className="h-4 w-4 text-teal-700" />
+            <select
+              aria-label="Switch active user role"
+              value={currentUser.uid}
+              onChange={(e) => switchDemoUser(e.target.value)}
+              className="max-w-64 bg-transparent font-semibold text-slate-800 focus:outline-none"
+            >
+              {users.map((u) => (
+                <option key={u.uid} value={u.uid}>
+                  {u.displayName} ({describeUserRoles(u)})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
     </header>
   );

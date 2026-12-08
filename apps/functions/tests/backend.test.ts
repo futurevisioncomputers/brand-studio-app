@@ -15,6 +15,11 @@ import {
 } from '../src/brandService';
 import { unwiredPublishAdapter } from '../src/index';
 import {
+  assertNotAdminSelfLockout,
+  buildFirstAdminProfile,
+  buildUserProfileDoc,
+} from '../src/team';
+import {
   ENQUIRY_LIMITS,
   dailyClickDocId,
   evaluateRateLimitBucket,
@@ -182,5 +187,33 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
       akruti,
     );
     expect(arrival.status).toBe('pending');
+  });
+
+  it('builds validated team profiles, bootstraps first admin, and blocks admin self-lockout', () => {
+    const firstAdmin = buildFirstAdminProfile('uid-1', 'Founder@FutureVisionComputers.com', 'Siddharth');
+    expect(firstAdmin.globalRole).toBe('admin');
+    expect(firstAdmin.email).toBe('founder@futurevisioncomputers.com');
+    expect(firstAdmin.status).toBe('active');
+
+    const badRole = buildUserProfileDoc({
+      uid: 'uid-2',
+      email: 'ops@nerdit.in',
+      globalRole: null,
+      brandRoles: { nerdit: 'superadmin' as 'manager' },
+    });
+    expect(badRole.ok).toBe(false);
+
+    const mixed = buildUserProfileDoc({
+      uid: 'uid-2',
+      email: 'Ops@Nerdit.in',
+      globalRole: null,
+      brandRoles: { 'akruti-sarees': 'brand_manager', 'shaurya-creation': 'poster' },
+    });
+    expect(mixed.ok).toBe(true);
+    if (mixed.ok) {
+      expect(mixed.user.email).toBe('ops@nerdit.in');
+      expect(assertNotAdminSelfLockout('uid-1', mixed.user).ok).toBe(true);
+      expect(assertNotAdminSelfLockout('uid-2', { ...mixed.user, globalRole: null }).ok).toBe(false);
+    }
   });
 });

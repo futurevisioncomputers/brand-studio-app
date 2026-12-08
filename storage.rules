@@ -1,10 +1,31 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
+    function userPath() {
+      return /databases/(default)/documents/users/$(request.auth.uid);
+    }
+
+    function canUploadToBrand(brandId) {
+      let existsDoc = firestore.exists(userPath());
+      let user = firestore.get(userPath()).data;
+      let effectiveRole = user.globalRole == 'admin'
+        ? 'admin'
+        : (user.globalRole == 'manager'
+            ? 'manager'
+            : ((user.brandRoles is map && brandId in user.brandRoles)
+                ? user.brandRoles[brandId]
+                : null));
+      return request.auth != null
+        && existsDoc
+        && user.status == 'active'
+        && effectiveRole in ['admin', 'manager', 'brand_manager', 'poster'];
+    }
+
     match /brands/{brandId}/{allPaths=**} {
       allow read: if true;
-      allow write: if request.auth != null
-        && request.resource.size < 100 * 1024 * 1024;
+      allow write: if canUploadToBrand(brandId)
+        && request.resource.size < 100 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*|video/.*');
     }
   }
 }
