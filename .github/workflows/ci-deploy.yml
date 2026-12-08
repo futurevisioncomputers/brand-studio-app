@@ -2,7 +2,7 @@ name: Brand Studio CI & Manual Deploy
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -28,7 +28,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npx firebase-tools emulators:exec --only firestore --project brand-studio-rules-test "npx vitest run tests/firestore.rules.test.ts"
+      - name: Run Firestore Rules Tests (Java 21 Emulator)
+        run: npx --yes firebase-tools@15.19.1 emulators:exec --only firestore --project brand-studio-rules-test "npx vitest run tests/firestore.rules.test.ts"
       - run: npm run build
 
   deploy-firebase:
@@ -56,4 +57,4 @@ jobs:
       - name: Deploy Hosting, Firestore Rules/Indexes, Storage & Functions
         env:
           FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
-        run: npx firebase-tools deploy --project "$FIREBASE_PROJECT_ID" --only hosting,firestore,storage,functions --force
+        run: npx --yes firebase-tools@15.19.1 deploy --project "$FIREBASE_PROJECT_ID" --only hosting,firestore,storage,functions --force
