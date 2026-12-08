@@ -71,8 +71,9 @@ describe('Brand facts, complete rulebooks & schedule limits', () => {
   const akruti = SEED_BRANDS.find((b) => b.id === 'akruti-sarees')!;
   const shaurya = SEED_BRANDS.find((b) => b.id === 'shaurya-creation')!;
 
-  it('has real CMS types and no guessed handles on Akruti/Shaurya', () => {
+  it('has real CMS types, real Akruti URL, and no guessed handles on Akruti/Shaurya', () => {
     expect(fv.websiteCms.type).toBe('github_pages');
+    expect(akruti.website).toBe('https://akrutiwholesale.com');
     expect(akruti.websiteCms.type).toBe('shopify_blog');
     expect(akruti.handle).toBe('');
     expect(shaurya.website).toBe('');

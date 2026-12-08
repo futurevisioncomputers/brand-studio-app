@@ -172,9 +172,9 @@ export const SEED_BRANDS: BrandProfile[] = [
     name: 'Akruti Sarees',
     slug: 'akruti-sarees',
     industryLabel: 'Bridal & Festive Sarees',
-    website: '',
+    website: 'https://akrutiwholesale.com',
     handle: '',
-    cta: 'DM or WhatsApp for Bridal Catalogue',
+    cta: 'Shop at akrutiwholesale.com',
     creative: {
       designTool: 'product_frame',
       videoTool: 'invideo',
