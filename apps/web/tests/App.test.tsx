@@ -126,11 +126,16 @@ describe('Brand Studio Graphical App', () => {
     expect(downloadLink).toHaveAttribute('href', 'https://firebasestorage.googleapis.com/v0/b/demo/o/reel.mp4');
   });
 
-  it('opens the Local LLM CLI Bridge config popover from TopBar', () => {
+  it('opens the Local LLM CLI Bridge config popover from TopBar with Codex, Claude, and Gemini options', () => {
     render(<App />);
     fireEvent.click(screen.getByRole('button', { name: /CLI Bridge: Offline/i }));
     expect(screen.getByText(/Local LLM CLI Bridge/i)).toBeInTheDocument();
     expect(screen.getByText(/npm run cli-bridge/i)).toBeInTheDocument();
+    const providerSelect = screen.getByLabelText(/Local AI CLI Provider/i) as HTMLSelectElement;
+    const values = Array.from(providerSelect.options).map((o) => o.value);
+    expect(values).toEqual(['auto', 'codex', 'claude', 'gemini']);
+    fireEvent.change(providerSelect, { target: { value: 'claude' } });
+    expect(providerSelect.value).toBe('claude');
     expect(screen.getByRole('button', { name: /Save & Test/i })).toBeInTheDocument();
   });
 });

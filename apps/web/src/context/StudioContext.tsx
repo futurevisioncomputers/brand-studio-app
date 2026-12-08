@@ -166,7 +166,10 @@ interface StudioContextValue {
   cliBridgeOnline: boolean;
   cliBridgeUrl: string;
   cliBridgeProvider: string | null;
+  cliBridgeAvailableProviders: string[];
+  cliBridgePreferredProvider: string;
   setCliBridgeUrl: (url: string) => void;
+  setCliBridgePreferredProvider: (provider: string) => void;
   checkCliBridge: (urlOverride?: string) => Promise<boolean>;
   firebaseReady: boolean;
   authStatus: AuthStatus;
@@ -233,6 +236,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   });
   const [cliBridgeOnline, setCliBridgeOnline] = useState(false);
   const [cliBridgeProvider, setCliBridgeProvider] = useState<string | null>(null);
+  const [cliBridgeAvailableProviders, setCliBridgeAvailableProviders] = useState<string[]>([]);
+  const [cliBridgePreferredProvider, setCliBridgePreferredProviderState] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('brand-studio:cli-bridge-provider') || 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(isFirebaseConfigured);
   const [cloudProfile, setCloudProfile] = useState<UserProfile | null>(null);
@@ -336,17 +347,35 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         setCliBridgeProvider(null);
         return false;
       }
-      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; provider?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        provider?: string;
+        availableProviders?: string[];
+      };
       const ok = Boolean(data.ok ?? true);
       setCliBridgeOnline(ok);
       setCliBridgeProvider(ok && data.provider ? String(data.provider) : null);
+      setCliBridgeAvailableProviders(
+        ok && Array.isArray(data.availableProviders) ? data.availableProviders.map((x) => String(x)) : [],
+      );
       return ok;
     } catch {
       setCliBridgeOnline(false);
       setCliBridgeProvider(null);
+      setCliBridgeAvailableProviders([]);
       return false;
     } finally {
       window.clearTimeout(timer);
+    }
+  }
+
+  function setCliBridgePreferredProvider(provider: string) {
+    const clean = provider.trim() || 'auto';
+    setCliBridgePreferredProviderState(clean);
+    try {
+      window.localStorage.setItem('brand-studio:cli-bridge-provider', clean);
+    } catch {
+      // ignore storage errors
     }
   }
 
@@ -878,7 +907,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         cliBridgeOnline,
         cliBridgeUrl,
         cliBridgeProvider,
+        cliBridgeAvailableProviders,
+        cliBridgePreferredProvider,
         setCliBridgeUrl,
+        setCliBridgePreferredProvider,
         checkCliBridge,
         firebaseReady: isFirebaseConfigured,
         authStatus,

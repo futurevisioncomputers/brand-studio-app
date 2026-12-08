@@ -16,7 +16,10 @@ export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void 
     cliBridgeOnline,
     cliBridgeUrl,
     cliBridgeProvider,
+    cliBridgeAvailableProviders,
+    cliBridgePreferredProvider,
     setCliBridgeUrl,
+    setCliBridgePreferredProvider,
     checkCliBridge,
     firebaseReady,
     signOutCloud,
@@ -122,7 +125,7 @@ export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void 
           >
             <Terminal className="h-3.5 w-3.5" />
             {cliBridgeOnline
-              ? `CLI Bridge: Connected${cliBridgeProvider ? ` (${cliBridgeProvider})` : ''}`
+              ? `CLI Bridge: Connected (${cliBridgePreferredProvider === 'auto' ? cliBridgeProvider || 'CLI' : cliBridgePreferredProvider})`
               : 'CLI Bridge: Offline'}
           </button>
 
@@ -135,7 +138,9 @@ export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void 
                     cliBridgeOnline ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
                   }`}
                 >
-                  {cliBridgeOnline ? `Online (${cliBridgeProvider || 'CLI'})` : 'Offline'}
+                  {cliBridgeOnline
+                    ? `Online (${cliBridgePreferredProvider === 'auto' ? cliBridgeProvider || 'CLI' : cliBridgePreferredProvider})`
+                    : 'Offline'}
                 </span>
               </div>
               <p className="text-[11px] text-slate-600">
@@ -144,6 +149,27 @@ export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void 
               <code className="block rounded-lg bg-stone-100 px-2.5 py-1.5 font-mono text-[11px] text-slate-800">
                 npm run cli-bridge
               </code>
+              <label className="block text-[11px] font-bold text-slate-700">
+                Local AI CLI Provider
+                <select
+                  aria-label="Local AI CLI Provider"
+                  value={cliBridgePreferredProvider}
+                  onChange={(e) => setCliBridgePreferredProvider(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                >
+                  <option value="auto">
+                    Auto {cliBridgeProvider ? `(default: ${cliBridgeProvider})` : '(codex -> claude -> gemini)'}
+                  </option>
+                  {(['codex', 'claude', 'gemini'] as const).map((p) => {
+                    const detected = cliBridgeAvailableProviders.includes(p);
+                    return (
+                      <option key={p} value={p}>
+                        {p} {cliBridgeOnline ? (detected ? '(detected)' : '(not on PATH)') : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
               <label className="block text-[11px] font-bold text-slate-700">
                 Local Bridge URL
                 <input

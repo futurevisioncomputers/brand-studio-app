@@ -97,7 +97,7 @@ export function executeLocalCliPrompt(provider, prompt, timeoutMs = 120_000) {
     } else if (provider === 'claude') {
       args = ['-p', '--output-format', 'text'];
     } else if (provider === 'gemini') {
-      args = ['-p', '', '-o', 'text'];
+      args = ['-p', 'Follow_stdin', '-o', 'text'];
     } else {
       reject(new Error(`Unsupported local CLI provider: ${provider}`));
       return;

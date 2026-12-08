@@ -15,8 +15,21 @@ import { AlertCircle, AlertTriangle, BookOpen, FileCheck2, Sparkles, Terminal, U
 import { useStudio } from '../context/StudioContext';
 
 export default function ComposerPage() {
-  const { visibleBrands, activeBrand, posts, connections, trackedLinks, cliBridgeOnline, cliBridgeUrl, uploadMedia, createPost, setActiveTab } =
-    useStudio();
+  const {
+    visibleBrands,
+    activeBrand,
+    posts,
+    connections,
+    trackedLinks,
+    cliBridgeOnline,
+    cliBridgeUrl,
+    cliBridgePreferredProvider,
+    setCliBridgePreferredProvider,
+    cliBridgeAvailableProviders,
+    uploadMedia,
+    createPost,
+    setActiveTab,
+  } = useStudio();
   const targetBrand = activeBrand ?? visibleBrands[0];
 
   const [title, setTitle] = useState('');
@@ -169,6 +182,7 @@ export default function ComposerPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          provider: cliBridgePreferredProvider === 'auto' ? undefined : cliBridgePreferredProvider,
           brandId: targetBrand.id,
           brandName: targetBrand.name,
           industry: targetBrand.industryLabel,
@@ -267,14 +281,32 @@ export default function ComposerPage() {
             </p>
           </div>
           {cliBridgeOnline ? (
-            <button
-              type="button"
-              disabled={cliBusy}
-              onClick={runCliBridgeDraft}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
-            >
-              <Wand2 className="h-3.5 w-3.5" /> {cliBusy ? 'Generating…' : 'Draft via CLI Bridge'}
-            </button>
+            <div className="flex items-center gap-2">
+              <select
+                aria-label="Draft CLI Provider"
+                value={cliBridgePreferredProvider}
+                onChange={(e) => setCliBridgePreferredProvider(e.target.value)}
+                className="rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
+              >
+                <option value="auto">Auto</option>
+                {(cliBridgeAvailableProviders.length > 0
+                  ? cliBridgeAvailableProviders
+                  : ['codex', 'claude', 'gemini']
+                ).map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={cliBusy}
+                onClick={runCliBridgeDraft}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                <Wand2 className="h-3.5 w-3.5" /> {cliBusy ? 'Generating…' : 'Draft via CLI Bridge'}
+              </button>
+            </div>
           ) : (
             <span className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-bold text-slate-500">
               <Terminal className="h-3.5 w-3.5" /> CLI Bridge Offline

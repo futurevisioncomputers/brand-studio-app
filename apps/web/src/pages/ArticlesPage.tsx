@@ -4,7 +4,21 @@ import { Check, ExternalLink, Globe, Plus, Sparkles, Terminal, Wand2 } from 'luc
 import { useStudio } from '../context/StudioContext';
 
 export default function ArticlesPage() {
-  const { visibleBrands, activeBrand, articles, can, cliBridgeOnline, cliBridgeUrl, createArticle, approveArticle, publishArticleToSite, addSyndicationLink } = useStudio();
+  const {
+    visibleBrands,
+    activeBrand,
+    articles,
+    can,
+    cliBridgeOnline,
+    cliBridgeUrl,
+    cliBridgePreferredProvider,
+    setCliBridgePreferredProvider,
+    cliBridgeAvailableProviders,
+    createArticle,
+    approveArticle,
+    publishArticleToSite,
+    addSyndicationLink,
+  } = useStudio();
   const brand = activeBrand ?? visibleBrands[0];
   const scoped = activeBrand ? articles.filter((a) => a.brandId === activeBrand.id) : articles;
 
@@ -27,6 +41,7 @@ export default function ArticlesPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          provider: cliBridgePreferredProvider === 'auto' ? undefined : cliBridgePreferredProvider,
           brandName: brand.name,
           industry: brand.industryLabel,
           website: brand.website,
@@ -88,14 +103,32 @@ export default function ArticlesPage() {
             <h2 className="text-sm font-extrabold text-slate-900">Propose Article — {brand.name}</h2>
             <div className="flex flex-wrap items-center gap-2">
               {cliBridgeOnline ? (
-                <button
-                  type="button"
-                  disabled={cliBusy}
-                  onClick={() => void draftArticleViaCli()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-bold text-teal-900 hover:bg-teal-100 disabled:opacity-50"
-                >
-                  <Wand2 className="h-3.5 w-3.5" /> {cliBusy ? 'Drafting…' : 'Draft via CLI Bridge'}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    aria-label="Article CLI Provider"
+                    value={cliBridgePreferredProvider}
+                    onChange={(e) => setCliBridgePreferredProvider(e.target.value)}
+                    className="rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
+                  >
+                    <option value="auto">Auto</option>
+                    {(cliBridgeAvailableProviders.length > 0
+                      ? cliBridgeAvailableProviders
+                      : ['codex', 'claude', 'gemini']
+                    ).map((p) => (
+                      <option key={p} value={p}>
+                        {p}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={cliBusy}
+                    onClick={() => void draftArticleViaCli()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-bold text-teal-900 hover:bg-teal-100 disabled:opacity-50"
+                  >
+                    <Wand2 className="h-3.5 w-3.5" /> {cliBusy ? 'Drafting…' : 'Draft via CLI Bridge'}
+                  </button>
+                </div>
               ) : (
                 <span className="inline-flex items-center gap-1 rounded-full bg-stone-100 px-2.5 py-1 text-[11px] font-bold text-slate-500">
                   <Terminal className="h-3 w-3" /> CLI Bridge Offline
