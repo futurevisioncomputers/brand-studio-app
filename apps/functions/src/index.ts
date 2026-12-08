@@ -88,7 +88,7 @@ function applyAllowedEnquiryCors(
 }
 
 /** Brand CRUD + creative rulebook endpoint (multi-tenant by brandId). */
-export const brandApi = onRequest({ cors: true }, async (req, res) => {
+export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req, res) => {
   try {
     if (req.method === 'POST' && req.body?.action === 'create') {
       await requireAction(req.headers.authorization, 'create_brand');
@@ -121,7 +121,7 @@ export const brandApi = onRequest({ cors: true }, async (req, res) => {
 });
 
 /** Per-brand social connection, manager approval, and poster manual-queue completion API. */
-export const socialApi = onRequest({ cors: true }, async (req, res) => {
+export const socialApi = onRequest({ cors: true, invoker: 'public' }, async (req, res) => {
   try {
     const brandId = String(req.body?.brandId || '');
     const action = String(req.body?.action || '');
@@ -233,7 +233,7 @@ export const runScheduledSocialPosts = onSchedule('every 15 minutes', async () =
 });
 
 /** Public tracked-link redirector (`/l/:code`): ignores preview bots and aggregates one doc per link per day. */
-export const trackRedirect = onRequest(async (req, res) => {
+export const trackRedirect = onRequest({ invoker: 'public' }, async (req, res) => {
   const code = String(req.query.code || req.path.split('/').pop() || '').trim();
   if (!code) {
     res.status(400).send('Missing link code.');
@@ -275,7 +275,7 @@ export const trackRedirect = onRequest(async (req, res) => {
 });
 
 /** Public Link-in-Bio / website enquiry intake with restricted CORS, honeypot, length caps & IP rate limit. */
-export const submitEnquiry = onRequest(async (req, res) => {
+export const submitEnquiry = onRequest({ invoker: 'public' }, async (req, res) => {
   try {
     const brandId = String(req.body?.brandId || '').trim();
     const brandSnap = brandId ? await db().doc(`brands/${brandId}`).get() : null;
@@ -326,7 +326,7 @@ export const submitEnquiry = onRequest(async (req, res) => {
 });
 
 /** Shopify new-arrival webhook -> verifies X-Shopify-Hmac-Sha256 before creating an idempotent draft post. */
-export const shopifyWebhook = onRequest(async (req, res) => {
+export const shopifyWebhook = onRequest({ invoker: 'public' }, async (req, res) => {
   try {
     const brandId = String(req.query.brandId || '').trim();
     if (!brandId) throw new HttpError(400, 'brandId is required.');
@@ -362,7 +362,7 @@ export const shopifyWebhook = onRequest(async (req, res) => {
  * - `upsert-user`: Admin-only user creation/role provisioning in Auth + Firestore `users/{uid}`.
  * - `seed-starter-workspace`: Admin-only idempotent starter data seed when `brands` is empty.
  */
-export const teamApi = onRequest({ cors: true }, async (req, res) => {
+export const teamApi = onRequest({ cors: true, invoker: 'public' }, async (req, res) => {
   try {
     if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
     const action = String(req.body?.action || '');

@@ -11,6 +11,27 @@
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
     "rewrites": [
       {
+        "source": "/l/**",
+        "function": {
+          "functionId": "trackRedirect",
+          "region": "asia-south1"
+        }
+      },
+      {
+        "source": "/api/submitEnquiry",
+        "function": {
+          "functionId": "submitEnquiry",
+          "region": "asia-south1"
+        }
+      },
+      {
+        "source": "/api/shopifyWebhook",
+        "function": {
+          "functionId": "shopifyWebhook",
+          "region": "asia-south1"
+        }
+      },
+      {
         "source": "**",
         "destination": "/index.html"
       }
