@@ -1,5 +1,5 @@
 import * as admin from 'firebase-admin';
-import { canPerformAction, type BrandAction, type UserProfile } from '@brand-studio/shared';
+import { canPerformAction, describeUserRoles, type BrandAction, type UserProfile } from '@brand-studio/shared';
 
 export interface AuthContext {
   user: UserProfile;
@@ -31,7 +31,7 @@ export async function requireAction(
   }
   const user = { uid: decoded.uid, ...(snap.data() as Omit<UserProfile, 'uid'>) };
   if (!canPerformAction(user, action, brandId)) {
-    throw new HttpError(403, `Role "${user.role}" cannot perform "${action}"${brandId ? ` on brand "${brandId}"` : ''}.`);
+    throw new HttpError(403, `User (${describeUserRoles(user)}) cannot perform "${action}"${brandId ? ` on brand "${brandId}"` : ''}.`);
   }
   return { user };
 }

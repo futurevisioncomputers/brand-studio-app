@@ -4,15 +4,15 @@ import {
   SOCIAL_PLATFORMS,
   canPostFormatToPlatform,
   countHashtags,
-  validateSocialPost,
+  evaluateSocialPostRules,
   type SocialFormat,
   type SocialPlatform,
 } from '@brand-studio/shared';
-import { AlertCircle, BookOpen, Sparkles, Terminal } from 'lucide-react';
+import { AlertCircle, AlertTriangle, BookOpen, Sparkles, Terminal } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
 export default function ComposerPage() {
-  const { visibleBrands, activeBrand, connections, cliBridgeOnline, createPost, setActiveTab } = useStudio();
+  const { visibleBrands, activeBrand, posts, connections, cliBridgeOnline, createPost, setActiveTab } = useStudio();
   const targetBrand = activeBrand ?? visibleBrands[0];
 
   const [title, setTitle] = useState('');
@@ -22,6 +22,7 @@ export default function ComposerPage() {
   const [facebookText, setFacebookText] = useState('');
   const [linkedinText, setLinkedinText] = useState('');
   const [scheduledAt, setScheduledAt] = useState('');
+  const [isFestivalSlot, setIsFestivalSlot] = useState(false);
   const [isAiGeneratedImage, setIsAiGeneratedImage] = useState(false);
   const [requiresManualPost, setRequiresManualPost] = useState(false);
   const [manualMusicCue, setManualMusicCue] = useState('');
@@ -34,10 +35,14 @@ export default function ComposerPage() {
   }, [format, targetBrand]);
 
   const brandConns = connections[targetBrand?.id ?? ''] ?? [];
+  const brandPosts = useMemo(
+    () => (targetBrand ? posts.filter((p) => p.brandId === targetBrand.id) : []),
+    [posts, targetBrand],
+  );
 
-  const problems = useMemo(() => {
-    if (!targetBrand) return ['No brand selected.'];
-    return validateSocialPost(
+  const ruleEval = useMemo(() => {
+    if (!targetBrand) return { hardErrors: ['No brand selected.'], softWarnings: [] };
+    return evaluateSocialPostRules(
       {
         brandId: targetBrand.id,
         title,
@@ -47,14 +52,17 @@ export default function ComposerPage() {
         facebookText,
         linkedinText,
         scheduledAt: scheduledAt || undefined,
+        isFestivalSlot,
         isAiGeneratedImage,
         requiresManualPost,
         manualMusicCue,
       },
       targetBrand,
+      brandPosts,
     );
   }, [
     targetBrand,
+    brandPosts,
     title,
     format,
     platforms,
@@ -62,6 +70,7 @@ export default function ComposerPage() {
     facebookText,
     linkedinText,
     scheduledAt,
+    isFestivalSlot,
     isAiGeneratedImage,
     requiresManualPost,
     manualMusicCue,
@@ -77,7 +86,7 @@ export default function ComposerPage() {
 
   function saveProposal(e: React.FormEvent) {
     e.preventDefault();
-    if (problems.length > 0) return;
+    if (ruleEval.hardErrors.length > 0) return;
     createPost({
       brandId: targetBrand.id,
       title: title.trim(),
@@ -86,6 +95,7 @@ export default function ComposerPage() {
       platforms,
       requiresManualPost,
       manualMusicCue: manualMusicCue.trim() || undefined,
+      isFestivalSlot,
       instagramCaption,
       facebookText,
       linkedinText,
@@ -102,10 +112,12 @@ export default function ComposerPage() {
 
   const activeFormatRules =
     format === 'reel'
-      ? targetBrand.creative.rulebook.reels.notes
+      ? targetBrand.creative.rulebook.reels.rules
       : format === 'story'
-        ? targetBrand.creative.rulebook.stories.notes
-        : targetBrand.creative.rulebook.posts.notes;
+        ? targetBrand.creative.rulebook.stories.rules
+        : targetBrand.creative.rulebook.posts.rules;
+
+  const sched = targetBrand.creative.rulebook.schedule;
 
   return (
     <div className="grid gap-6 lg:grid-cols-5">
@@ -160,13 +172,15 @@ export default function ComposerPage() {
             {SOCIAL_PLATFORMS.map((p) => {
               const conn = brandConns.find((c) => c.platform === p);
               const allowed = canPostFormatToPlatform(format, p, conn);
+              const platformEnabled = targetBrand.creative.rulebook.platforms?.[p]?.enabled !== false;
               const checked = platforms.includes(p);
               return (
                 <button
                   key={p}
                   type="button"
-                  disabled={!allowed}
+                  disabled={!allowed || !platformEnabled}
                   onClick={() => togglePlatform(p)}
+                  title={!platformEnabled ? `${p} disabled in brand rulebook` : ''}
                   className={`rounded-xl border px-3 py-1.5 text-xs font-bold capitalize transition ${
                     checked
                       ? 'border-slate-900 bg-slate-900 text-white'
@@ -233,7 +247,7 @@ export default function ComposerPage() {
 
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-bold text-slate-700">
-            Proposed Date & Time
+            Proposed Date & Time (Exact slots: {sched.exactTimes.join(', ')})
             <input
               type="datetime-local"
               value={scheduledAt}
@@ -241,24 +255,47 @@ export default function ComposerPage() {
               className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
             />
           </label>
-          <label className="mt-5 flex items-center gap-2 text-xs font-semibold text-slate-700">
-            <input
-              type="checkbox"
-              checked={isAiGeneratedImage}
-              onChange={(e) => setIsAiGeneratedImage(e.target.checked)}
-            />
-            Media uses AI-generated product image
-          </label>
+          <div className="mt-4 space-y-2 text-xs font-semibold text-slate-700">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={isFestivalSlot}
+                onChange={(e) => setIsFestivalSlot(e.target.checked)}
+              />
+              Festival extra slot (+{sched.festivalExtraSlots} above max {sched.maxPostsPerDay}/day)
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={isAiGeneratedImage}
+                onChange={(e) => setIsAiGeneratedImage(e.target.checked)}
+              />
+              Media uses AI-generated product image
+            </label>
+          </div>
         </div>
 
-        {problems.length > 0 && (
+        {ruleEval.hardErrors.length > 0 && (
           <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
             <p className="flex items-center gap-1.5 font-bold">
-              <AlertCircle className="h-4 w-4" /> Brand Guardrail Check
+              <AlertCircle className="h-4 w-4" /> Hard Rule Violations (Must Fix)
             </p>
             <ul className="mt-1 list-disc pl-5">
-              {problems.map((prob) => (
+              {ruleEval.hardErrors.map((prob) => (
                 <li key={prob}>{prob}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {ruleEval.softWarnings.length > 0 && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+            <p className="flex items-center gap-1.5 font-bold">
+              <AlertTriangle className="h-4 w-4" /> Soft Rule Advisories
+            </p>
+            <ul className="mt-1 list-disc pl-5">
+              {ruleEval.softWarnings.map((warn) => (
+                <li key={warn}>{warn}</li>
               ))}
             </ul>
           </div>
@@ -266,7 +303,7 @@ export default function ComposerPage() {
 
         <button
           type="submit"
-          disabled={problems.length > 0}
+          disabled={ruleEval.hardErrors.length > 0}
           className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-5 py-2.5 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-40"
         >
           <Sparkles className="h-4 w-4" /> Submit Proposal for Manager Approval
@@ -280,7 +317,7 @@ export default function ComposerPage() {
             className="mt-3 flex flex-col justify-between rounded-2xl border border-stone-200 p-5"
             style={{
               backgroundColor: targetBrand.creative.backgroundColor,
-              minHeight: format === 'story' || format === 'reel' ? '340px' : '280px',
+              minHeight: format === 'story' || format === 'reel' ? '320px' : '260px',
             }}
           >
             <div className="flex items-center justify-between">
@@ -322,16 +359,22 @@ export default function ComposerPage() {
             <BookOpen className="h-4 w-4 text-teal-700" /> {targetBrand.name} Rulebook ({format})
           </p>
           <p className="mt-2 text-slate-600">
-            <strong>Best Times ({targetBrand.creative.rulebook.schedule.timezone}):</strong>{' '}
-            {targetBrand.creative.rulebook.schedule.preferredDays.join(', ')} ·{' '}
-            {targetBrand.creative.rulebook.schedule.preferredWindows.join(', ')}
+            <strong>Exact Times ({sched.timezone}):</strong> {sched.exactTimes.join(', ') || 'Any'} ·{' '}
+            <strong>Max/day:</strong> {sched.maxPostsPerDay} (+{sched.festivalExtraSlots} festival)
+            {sched.closedDays.length > 0 && ` · Closed: ${sched.closedDays.join(', ')}`}
           </p>
-          <p className="mt-1 text-slate-600">
-            <strong>Reel Audio Mode:</strong> {targetBrand.creative.rulebook.reels.audioMode.replace(/_/g, ' ')}
-          </p>
-          <ul className="mt-2 list-disc space-y-1 pl-5 text-slate-700">
+          <ul className="mt-2 space-y-1.5 text-slate-700">
             {activeFormatRules.map((rule) => (
-              <li key={rule}>{rule}</li>
+              <li key={rule.text} className="flex items-start gap-2">
+                <span
+                  className={`mt-0.5 rounded px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${
+                    rule.severity === 'hard' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {rule.severity}
+                </span>
+                <span>{rule.text}</span>
+              </li>
             ))}
           </ul>
         </div>

@@ -1,4 +1,4 @@
-import { ROLE_LABELS } from '@brand-studio/shared';
+import { ROLE_LABELS, describeUserRoles } from '@brand-studio/shared';
 import { Building2, Database, Plus, RotateCcw, Terminal, UserCheck } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
@@ -7,6 +7,7 @@ export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void 
     visibleBrands,
     activeBrandId,
     setActiveBrandId,
+    activeBrandRole,
     currentUser,
     users,
     switchDemoUser,
@@ -40,6 +41,7 @@ export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void 
             onChange={(e) => setActiveBrandId(e.target.value)}
             className="bg-transparent font-bold text-slate-900 focus:outline-none"
           >
+            {visibleBrands.length === 0 && <option value="">No Brands Assigned</option>}
             {visibleBrands.length > 1 && <option value="all">All Allowed Brands ({visibleBrands.length})</option>}
             {visibleBrands.map((b) => (
               <option key={b.id} value={b.id}>
@@ -48,6 +50,12 @@ export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void 
             ))}
           </select>
         </label>
+
+        {activeBrandRole && (
+          <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-700">
+            Role: {ROLE_LABELS[activeBrandRole]}
+          </span>
+        )}
 
         {can('create_brand') && (
           <button
@@ -107,11 +115,11 @@ export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void 
             aria-label="Switch active user role"
             value={currentUser.uid}
             onChange={(e) => switchDemoUser(e.target.value)}
-            className="bg-transparent font-semibold text-slate-800 focus:outline-none"
+            className="max-w-64 bg-transparent font-semibold text-slate-800 focus:outline-none"
           >
             {users.map((u) => (
               <option key={u.uid} value={u.uid}>
-                {u.displayName} — {ROLE_LABELS[u.role]}
+                {u.displayName} ({describeUserRoles(u)})
               </option>
             ))}
           </select>

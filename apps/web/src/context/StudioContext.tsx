@@ -8,6 +8,7 @@ import {
   canAccessBrand,
   canPerformAction,
   filterByUserBrands,
+  getRoleForBrand,
   shouldRouteToManualQueue,
   toSlug,
   type ArticleSyndicationTarget,
@@ -33,7 +34,7 @@ export type NavTab =
   | 'settings'
   | 'team';
 
-const STORAGE_KEY = 'brand-studio:local-state:v2';
+const STORAGE_KEY = 'brand-studio:local-state:v3';
 
 interface PersistedState {
   users: UserProfile[];
@@ -98,6 +99,7 @@ interface StudioContextValue {
   allBrands: BrandProfile[];
   activeBrandId: string;
   activeBrand: BrandProfile | undefined;
+  activeBrandRole: UserRole | null;
   connections: Record<string, SocialConnectionSummary[]>;
   posts: SocialPost[];
   articles: BrandArticle[];
@@ -184,14 +186,19 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   );
 
   const resolvedBrandId = useMemo(() => {
-    if (activeBrandId === 'all') return 'all';
+    if (activeBrandId === 'all') return visibleBrands.length > 0 ? 'all' : '';
     if (visibleBrands.some((b) => b.id === activeBrandId)) return activeBrandId;
-    return visibleBrands[0]?.id ?? 'all';
+    return visibleBrands[0]?.id ?? '';
   }, [activeBrandId, visibleBrands]);
 
   const activeBrand = useMemo(
-    () => (resolvedBrandId === 'all' ? undefined : visibleBrands.find((b) => b.id === resolvedBrandId)),
+    () => (!resolvedBrandId || resolvedBrandId === 'all' ? undefined : visibleBrands.find((b) => b.id === resolvedBrandId)),
     [resolvedBrandId, visibleBrands],
+  );
+
+  const activeBrandRole = useMemo(
+    () => (activeBrand ? getRoleForBrand(currentUser, activeBrand.id) : currentUser.globalRole ?? null),
+    [activeBrand, currentUser],
   );
 
   const visiblePosts = useMemo(
@@ -213,9 +220,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const nextUser = users.find((u) => u.uid === uid);
     if (nextUser && activeBrandId !== 'all' && !canAccessBrand(nextUser, activeBrandId)) {
       const firstAllowed = filterByUserBrands(brands, nextUser)[0];
-      setActiveBrandId(firstAllowed?.id ?? 'all');
+      setActiveBrandId(firstAllowed?.id ?? '');
     }
-    setActiveTab(nextUser?.role === 'poster' ? 'poster' : 'dashboard');
+    setActiveTab('dashboard');
   }
 
   function addBrand(input: NewBrandInput): BrandProfile {
@@ -244,10 +251,18 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         interestSkill: input.interestSkill,
         platformSkills: ['instagram-growth-craft', 'facebook-community-craft', 'linkedin-authority-craft'],
         rulebook: {
-          posts: { aspectRatio: '4:5', requireLogo: true, requireFooter: false, maxHashtags: 12, notes: ['Follow brand colors and typography.'] },
-          reels: { aspectRatio: '9:16', maxSeconds: 45, audioMode: 'manual_instagram_music', hookWindowSeconds: 3, notes: ['Route IG-music Reels to Poster queue.'] },
-          stories: { aspectRatio: '9:16', safeZoneNote: 'Keep text centered inside safe margins.', ctaLabel: input.cta.trim() || 'Learn More', notes: [] },
-          schedule: { timezone: 'Asia/Kolkata', preferredDays: ['Mon', 'Wed', 'Fri'], preferredWindows: ['19:00-21:00'], minGapHours: 12 },
+          posts: { aspectRatio: '4:5', requireLogo: true, requireFooter: false, maxHashtags: 12, rules: [{ text: 'Follow brand colors and typography.', severity: 'hard' }] },
+          reels: { aspectRatio: '9:16', maxSeconds: 45, audioMode: 'manual_instagram_music', hookWindowSeconds: 3, rules: [{ text: 'Route IG-music Reels to Poster queue.', severity: 'hard' }] },
+          stories: { aspectRatio: '9:16', safeZoneNote: 'Keep text centered inside safe margins.', ctaLabel: input.cta.trim() || 'Learn More', rules: [] },
+          articles: { minWords: 500, maxWords: 1500, requireSources: false, requireCanonical: input.cmsType !== 'none', rules: [] },
+          platforms: {
+            instagram: { enabled: true, exactTimes: ['19:00'], rules: [] },
+            facebook: { enabled: true, exactTimes: ['19:00'], rules: [] },
+            linkedin: { enabled: false, rules: [] },
+            pinterest: { enabled: false, rules: [] },
+            youtube: { enabled: false, rules: [] },
+          },
+          schedule: { timezone: 'Asia/Kolkata', exactTimes: ['19:00'], maxPostsPerDay: 2, festivalExtraSlots: 1, closedDays: [], minGapHours: 6 },
         },
       },
       websiteCms: { type: input.cmsType, autoCanonical: input.cmsType !== 'none' },
@@ -430,8 +445,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       uid: `u-${Date.now().toString(36)}`,
       email: input.email,
       displayName: input.displayName,
-      role: input.role as UserRole,
-      assignedBrandIds: input.assignedBrandIds,
+      globalRole: input.globalRole,
+      brandRoles: input.brandRoles,
       status: input.status,
       createdAt: now,
     };
@@ -459,6 +474,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         allBrands: brands,
         activeBrandId: resolvedBrandId,
         activeBrand,
+        activeBrandRole,
         connections,
         posts: visiblePosts,
         articles: visibleArticles,

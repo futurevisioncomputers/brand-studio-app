@@ -22,5 +22,10 @@
       "codebase": "brand-studio",
       "ignore": ["node_modules", ".git", "tests"]
     }
-  ]
+  ],
+  "emulators": {
+    "firestore": {
+      "port": 8089
+    }
+  }
 }

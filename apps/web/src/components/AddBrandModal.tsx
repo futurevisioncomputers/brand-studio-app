@@ -90,11 +90,11 @@ export default function AddBrandModal({ open, onClose }: { open: boolean; onClos
 
           <div className="grid grid-cols-2 gap-3">
             <label className="font-bold text-slate-700">
-              Website URL (optional)
+              Official Handle / Account (optional)
               <input
-                value={website}
-                onChange={(e) => setWebsite(e.target.value)}
-                placeholder="Leave blank if no website"
+                value={handle}
+                onChange={(e) => setHandle(e.target.value)}
+                placeholder="Real social handle"
                 className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm text-slate-900"
               />
             </label>
@@ -113,6 +113,16 @@ export default function AddBrandModal({ open, onClose }: { open: boolean; onClos
               </select>
             </label>
           </div>
+
+          <label className="font-bold text-slate-700">
+            Website URL (optional)
+            <input
+              value={website}
+              onChange={(e) => setWebsite(e.target.value)}
+              placeholder="Leave blank if no website"
+              className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm text-slate-900"
+            />
+          </label>
 
           <div className="grid grid-cols-3 gap-3">
             <label className="font-bold text-slate-700">

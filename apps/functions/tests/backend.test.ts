@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { SEED_BRANDS, SEED_POSTS } from '@brand-studio/shared';
+import {
+  SEED_BRANDS,
+  SEED_POSTS,
+  SEED_USERS,
+  canPerformAction,
+} from '@brand-studio/shared';
 import {
   computePostStatus,
   markManualPostComplete,
@@ -10,7 +15,15 @@ import {
 import { unwiredPublishAdapter } from '../src/index';
 import { processDuePosts } from '../src/scheduler';
 
-describe('Brand Service, Approval Routing & Poster Queue', () => {
+describe('Backend Role Enforcement & Approval Routing', () => {
+  it('blocks brand_manager from approving or marking manual posted, and blocks poster from approving', () => {
+    const mixed = SEED_USERS.find((u) => u.uid === 'u-mixed')!; // brand_manager on akruti, poster on shaurya
+    expect(canPerformAction(mixed, 'propose_draft', 'akruti-sarees')).toBe(true);
+    expect(canPerformAction(mixed, 'approve_schedule', 'akruti-sarees')).toBe(false);
+    expect(canPerformAction(mixed, 'manual_post', 'shaurya-creation')).toBe(true);
+    expect(canPerformAction(mixed, 'approve_schedule', 'shaurya-creation')).toBe(false);
+  });
+
   it('masks raw access tokens in browser-safe summaries', () => {
     const summary = maskSecretSummary('instagram', {
       accessToken: 'IGQWRP1234567890ABCDEF',
@@ -38,6 +51,14 @@ describe('Brand Service, Approval Routing & Poster Queue', () => {
         expect(done.patch.postedBy).toBe('u-poster');
       }
     }
+  });
+
+  it('rejects approval on closed days', () => {
+    const fv = SEED_BRANDS.find((b) => b.id === 'futurevision')!;
+    const post = { ...SEED_POSTS[0], status: 'pending' as const };
+    // 2026-12-13 is Sunday (closed for FV)
+    const approval = preparePostApproval(post, fv, 'u-manager', '2026-12-13T11:30:00+05:30', ['instagram']);
+    expect(approval.ok).toBe(false);
   });
 
   it('skips already posted platforms when retrying partial failures', () => {

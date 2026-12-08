@@ -36,10 +36,10 @@ export default function PosterQueuePage() {
             const caption = post.instagramCaption || post.facebookText || post.linkedinText;
             const rules =
               post.format === 'reel'
-                ? brand?.creative.rulebook.reels.notes ?? []
+                ? brand?.creative.rulebook.reels.rules ?? []
                 : post.format === 'story'
-                  ? brand?.creative.rulebook.stories.notes ?? []
-                  : brand?.creative.rulebook.posts.notes ?? [];
+                  ? brand?.creative.rulebook.stories.rules ?? []
+                  : brand?.creative.rulebook.posts.rules ?? [];
 
             return (
               <div key={post.id} className="rounded-2xl border border-stone-200 bg-white p-5 space-y-4">
@@ -95,9 +95,18 @@ export default function PosterQueuePage() {
                     <p className="flex items-center gap-1.5 font-extrabold text-slate-800">
                       <ShieldCheck className="h-4 w-4 text-teal-700" /> Brand Rulebook Checklist ({post.format})
                     </p>
-                    <ul className="mt-1 list-disc pl-5 text-slate-600">
+                    <ul className="mt-1.5 space-y-1 text-slate-700">
                       {rules.map((r) => (
-                        <li key={r}>{r}</li>
+                        <li key={r.text} className="flex items-center gap-2">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${
+                              r.severity === 'hard' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {r.severity}
+                          </span>
+                          <span>{r.text}</span>
+                        </li>
                       ))}
                     </ul>
                   </div>

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ROLE_LABELS, type UserRole } from '@brand-studio/shared';
+import { describeUserRoles, type BrandScopedRole, type GlobalRole } from '@brand-studio/shared';
 import { UserPlus } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
@@ -7,37 +7,43 @@ export default function TeamPage() {
   const { users, allBrands, upsertUser } = useStudio();
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
-  const [role, setRole] = useState<UserRole>('brand_manager');
-  const [selectedBrands, setSelectedBrands] = useState<string[]>([allBrands[0]?.id ?? 'nerdit']);
+  const [globalRole, setGlobalRole] = useState<GlobalRole | ''>('');
+  const [brandRoles, setBrandRoles] = useState<Record<string, BrandScopedRole | ''>>({});
 
-  function toggleBrand(id: string) {
-    setSelectedBrands((prev) => (prev.includes(id) ? prev.filter((b) => b !== id) : [...prev, id]));
+  function setBrandRole(brandId: string, role: BrandScopedRole | '') {
+    setBrandRoles((prev) => ({ ...prev, [brandId]: role }));
   }
 
   function invite(e: React.FormEvent) {
     e.preventDefault();
     if (!displayName.trim() || !email.trim()) return;
+    const cleanBrandRoles: Record<string, BrandScopedRole> = {};
+    for (const [bId, r] of Object.entries(brandRoles)) {
+      if (r) cleanBrandRoles[bId] = r;
+    }
     upsertUser({
       displayName: displayName.trim(),
       email: email.trim(),
-      role,
-      assignedBrandIds: role === 'admin' ? [] : selectedBrands,
+      globalRole: globalRole || null,
+      brandRoles: globalRole === 'admin' ? {} : cleanBrandRoles,
       status: 'active',
     });
     setDisplayName('');
     setEmail('');
+    setGlobalRole('');
+    setBrandRoles({});
   }
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-extrabold text-slate-900">Team & Roles (admin, manager, brand_manager, poster)</h1>
+        <h1 className="text-xl font-extrabold text-slate-900">Team & Per-Brand Roles</h1>
         <p className="text-xs text-slate-500">
-          Brand Managers only propose drafts; Managers & Admins approve; Posters handle the manual queue.
+          One person can hold different roles per brand (e.g., Brand Manager for Akruti Sarees and Poster for Shaurya Creation). Empty assignments grant zero brands.
         </p>
       </div>
 
-      <form onSubmit={invite} className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3 text-xs">
+      <form onSubmit={invite} className="rounded-2xl border border-stone-200 bg-white p-5 space-y-4 text-xs">
         <h2 className="text-sm font-extrabold text-slate-900">Add Team Member</h2>
         <div className="grid gap-3 sm:grid-cols-3">
           <input
@@ -56,35 +62,36 @@ export default function TeamPage() {
             className="rounded-xl border border-stone-300 px-3 py-2 text-sm"
           />
           <select
-            value={role}
-            onChange={(e) => setRole(e.target.value as UserRole)}
+            aria-label="Global role"
+            value={globalRole}
+            onChange={(e) => setGlobalRole(e.target.value as GlobalRole | '')}
             className="rounded-xl border border-stone-300 px-3 py-2 text-sm"
           >
-            {(Object.keys(ROLE_LABELS) as UserRole[]).map((r) => (
-              <option key={r} value={r}>
-                {ROLE_LABELS[r]}
-              </option>
-            ))}
+            <option value="">No Global Role (Use Per-Brand Roles)</option>
+            <option value="manager">Manager (All Brands)</option>
+            <option value="admin">Admin (Full System)</option>
           </select>
         </div>
 
-        {role !== 'admin' && (
-          <div>
-            <p className="font-bold text-slate-700">Assigned Brands (empty on Manager/Poster = all brands):</p>
-            <div className="mt-1.5 flex flex-wrap gap-2">
+        {globalRole !== 'admin' && (
+          <div className="space-y-2">
+            <p className="font-bold text-slate-700">Per-Brand Role Matrix:</p>
+            <div className="grid gap-2 sm:grid-cols-2">
               {allBrands.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  onClick={() => toggleBrand(b.id)}
-                  className={`rounded-xl border px-3 py-1 font-bold ${
-                    selectedBrands.includes(b.id)
-                      ? 'border-slate-900 bg-slate-900 text-white'
-                      : 'border-stone-300 bg-white text-slate-700'
-                  }`}
-                >
-                  {b.name}
-                </button>
+                <label key={b.id} className="flex items-center justify-between gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2">
+                  <span className="font-bold text-slate-800">{b.name}</span>
+                  <select
+                    aria-label={`Role for ${b.name}`}
+                    value={brandRoles[b.id] ?? ''}
+                    onChange={(e) => setBrandRole(b.id, e.target.value as BrandScopedRole | '')}
+                    className="rounded-lg border border-stone-300 bg-white px-2 py-1 text-xs font-semibold"
+                  >
+                    <option value="">No Access</option>
+                    <option value="brand_manager">Brand Manager (Propose)</option>
+                    <option value="poster">Poster (Manual Queue)</option>
+                    <option value="manager">Manager (Approve)</option>
+                  </select>
+                </label>
               ))}
             </div>
           </div>
@@ -100,8 +107,7 @@ export default function TeamPage() {
           <thead className="bg-stone-50 text-[11px] font-extrabold uppercase text-slate-500">
             <tr>
               <th className="px-4 py-3">Member</th>
-              <th className="px-4 py-3">Role</th>
-              <th className="px-4 py-3">Brand Scope</th>
+              <th className="px-4 py-3">Global & Per-Brand Roles</th>
               <th className="px-4 py-3">Status</th>
             </tr>
           </thead>
@@ -112,12 +118,7 @@ export default function TeamPage() {
                   <p className="font-bold text-slate-900">{u.displayName}</p>
                   <p className="text-slate-500">{u.email}</p>
                 </td>
-                <td className="px-4 py-3 font-semibold text-slate-800">{ROLE_LABELS[u.role]}</td>
-                <td className="px-4 py-3 text-slate-600">
-                  {u.role === 'admin' || ((u.role === 'manager' || u.role === 'poster') && u.assignedBrandIds.length === 0)
-                    ? 'All Brands'
-                    : u.assignedBrandIds.join(', ') || 'None'}
-                </td>
+                <td className="px-4 py-3 font-semibold text-slate-700">{describeUserRoles(u)}</td>
                 <td className="px-4 py-3">
                   <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-bold text-emerald-700">{u.status}</span>
                 </td>

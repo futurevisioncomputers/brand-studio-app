@@ -10,35 +10,48 @@ service cloud.firestore {
     }
 
     function isActiveUser() {
-      return signedIn() && userDoc().status == 'active';
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && userDoc().status == 'active';
     }
 
-    function isAdmin() {
-      return isActiveUser() && userDoc().role == 'admin';
+    function isGlobalAdmin() {
+      return isActiveUser() && userDoc().globalRole == 'admin';
     }
 
-    function isManager() {
-      return isActiveUser() && userDoc().role == 'manager';
+    function isGlobalManager() {
+      return isActiveUser() && userDoc().globalRole == 'manager';
+    }
+
+    // Empty brandRoles grants ZERO brands unless user holds globalRole 'admin' or 'manager'.
+    function roleForBrand(brandId) {
+      return !isActiveUser()
+        ? null
+        : (userDoc().globalRole == 'admin'
+            ? 'admin'
+            : (('brandRoles' in userDoc() && brandId in userDoc().brandRoles)
+                ? userDoc().brandRoles[brandId]
+                : (userDoc().globalRole == 'manager' ? 'manager' : null)));
     }
 
     function canAccessBrand(brandId) {
-      return isActiveUser() && (
-        isAdmin() ||
-        ((isManager() || userDoc().role == 'poster') && userDoc().assignedBrandIds.size() == 0) ||
-        brandId in userDoc().assignedBrandIds
-      );
+      return roleForBrand(brandId) != null;
+    }
+
+    function isBrandAdminOrManager(brandId) {
+      return roleForBrand(brandId) in ['admin', 'manager'];
     }
 
     match /users/{uid} {
-      allow read: if signedIn() && (request.auth.uid == uid || isAdmin() || isManager());
-      allow write: if isAdmin();
+      allow read: if signedIn() && (request.auth.uid == uid || isGlobalAdmin() || isGlobalManager());
+      allow write: if isGlobalAdmin();
     }
 
     match /brands/{brandId} {
       allow read: if canAccessBrand(brandId);
-      allow create: if isAdmin() || isManager();
-      allow update: if canAccessBrand(brandId) && (isAdmin() || isManager());
-      allow delete: if isAdmin();
+      allow create: if isGlobalAdmin() || isGlobalManager();
+      allow update: if isBrandAdminOrManager(brandId);
+      allow delete: if isGlobalAdmin();
 
       // OAuth tokens & platform credentials are Admin-SDK only (never readable by browsers).
       match /socialSecrets/{platform} {
@@ -59,43 +72,45 @@ service cloud.firestore {
     match /socialPosts/{postId} {
       allow read: if canAccessBrand(resource.data.brandId);
 
-      // Brand managers can only propose pending drafts; managers/admins can create any non-live state.
+      // brand_manager can ONLY propose ('pending'); manager/admin can create/approve.
       allow create: if canAccessBrand(request.resource.data.brandId) && (
-        (isAdmin() || isManager())
-        || (userDoc().role == 'brand_manager' && request.resource.data.status == 'pending')
+        isBrandAdminOrManager(request.resource.data.brandId)
+        || (roleForBrand(request.resource.data.brandId) == 'brand_manager'
+            && request.resource.data.status == 'pending')
       );
 
       allow update: if canAccessBrand(resource.data.brandId)
         && request.resource.data.brandId == resource.data.brandId
         && (
-          (isAdmin() || isManager())
-          || (userDoc().role == 'brand_manager'
+          isBrandAdminOrManager(resource.data.brandId)
+          || (roleForBrand(resource.data.brandId) == 'brand_manager'
               && resource.data.status == 'pending'
               && request.resource.data.status == 'pending')
-          || (userDoc().role == 'poster'
+          || (roleForBrand(resource.data.brandId) == 'poster'
               && resource.data.status == 'manual_queue'
               && request.resource.data.status in ['posted', 'failed']
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'manualLiveUrl', 'posterNote', 'postedBy', 'updatedAt']))
         );
 
-      allow delete: if canAccessBrand(resource.data.brandId) && (isAdmin() || isManager());
+      allow delete: if isBrandAdminOrManager(resource.data.brandId);
     }
 
     match /articles/{articleId} {
       allow read: if canAccessBrand(resource.data.brandId);
       allow create: if canAccessBrand(request.resource.data.brandId) && (
-        isAdmin() || isManager()
-        || (userDoc().role == 'brand_manager' && request.resource.data.status in ['draft', 'proposed'])
+        isBrandAdminOrManager(request.resource.data.brandId)
+        || (roleForBrand(request.resource.data.brandId) == 'brand_manager'
+            && request.resource.data.status in ['draft', 'proposed'])
       );
       allow update: if canAccessBrand(resource.data.brandId)
         && request.resource.data.brandId == resource.data.brandId
         && (
-          isAdmin() || isManager()
-          || (userDoc().role == 'brand_manager'
+          isBrandAdminOrManager(resource.data.brandId)
+          || (roleForBrand(resource.data.brandId) == 'brand_manager'
               && resource.data.status in ['draft', 'proposed']
               && request.resource.data.status in ['draft', 'proposed'])
         );
-      allow delete: if canAccessBrand(resource.data.brandId) && (isAdmin() || isManager());
+      allow delete: if isBrandAdminOrManager(resource.data.brandId);
     }
 
     match /reportSnapshots/{reportId} {

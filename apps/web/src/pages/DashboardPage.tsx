@@ -23,12 +23,12 @@ export default function DashboardPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
-            {activeBrand ? activeBrand.name : 'All Brands Overview'}
+            {activeBrand ? activeBrand.name : visibleBrands.length ? 'All Allowed Brands Overview' : 'No Brands Assigned'}
           </h1>
           <p className="text-xs text-slate-500">
             {activeBrand
               ? `${activeBrand.industryLabel} · CMS: ${activeBrand.websiteCms.type} · ${activeBrand.creative.interestSkill}`
-              : `Managing ${scopedBrands.length} brand workspace(s)`}
+              : `Access to ${scopedBrands.length} brand workspace(s)`}
           </p>
         </div>
         {can('propose_draft', activeBrand?.id) && (
@@ -103,67 +103,76 @@ export default function DashboardPage() {
 
       <div>
         <h2 className="mb-3 text-sm font-extrabold text-slate-800">Brand Workspaces</h2>
-        <div className="grid gap-4 md:grid-cols-2">
-          {scopedBrands.map((brand) => {
-            const brandConns = (connections[brand.id] ?? []).filter((c) => c.connected);
-            const brandPosts = posts.filter((p) => p.brandId === brand.id);
-            return (
-              <div
-                key={brand.id}
-                className="flex flex-col justify-between rounded-2xl border border-stone-200 bg-white p-5 transition hover:border-slate-300"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-3">
-                      <span
-                        className="flex h-10 w-10 items-center justify-center rounded-xl text-sm font-black text-white"
-                        style={{ backgroundColor: brand.creative.primaryColor }}
-                      >
-                        {brand.name.slice(0, 2).toUpperCase()}
-                      </span>
-                      <div>
-                        <h3 className="text-sm font-extrabold text-slate-900">{brand.name}</h3>
-                        <p className="text-xs text-slate-500">
-                          {brand.industryLabel} · Website: {brand.website || `None (${brand.websiteCms.type})`}
-                        </p>
+        {scopedBrands.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-8 text-center text-xs font-semibold text-slate-500">
+            No brands are assigned to your account. Ask an Admin or Manager to assign a brand role.
+          </div>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2">
+            {scopedBrands.map((brand) => {
+              const brandConns = (connections[brand.id] ?? []).filter((c) => c.connected);
+              const brandPosts = posts.filter((p) => p.brandId === brand.id);
+              const sched = brand.creative.rulebook.schedule;
+              return (
+                <div
+                  key={brand.id}
+                  className="flex flex-col justify-between rounded-2xl border border-stone-200 bg-white p-5 transition hover:border-slate-300"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <span
+                          className="flex h-10 w-10 items-center justify-center rounded-xl text-sm font-black text-white"
+                          style={{ backgroundColor: brand.creative.primaryColor }}
+                        >
+                          {brand.name.slice(0, 2).toUpperCase()}
+                        </span>
+                        <div>
+                          <h3 className="text-sm font-extrabold text-slate-900">{brand.name}</h3>
+                          <p className="text-xs text-slate-500">
+                            Handle: {brand.handle || 'Not set'} · CMS: {brand.websiteCms.type}
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                    <span className="rounded-full bg-stone-100 px-2.5 py-1 text-[11px] font-bold text-slate-700">
-                      {brand.creative.designTool}
-                    </span>
-                  </div>
-                  <p className="mt-3 text-xs text-slate-600">
-                    Schedule windows: {brand.creative.rulebook.schedule.preferredDays.join(', ')} ({brand.creative.rulebook.schedule.preferredWindows.join(', ')})
-                  </p>
-                  <div className="mt-3 flex flex-wrap gap-1.5">
-                    {brandConns.map((c) => (
-                      <span key={c.platform} className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                        {c.platform}: {c.accountLabel}
+                      <span className="rounded-full bg-stone-100 px-2.5 py-1 text-[11px] font-bold text-slate-700">
+                        {brand.creative.designTool}
                       </span>
-                    ))}
-                    {brandConns.length === 0 && (
-                      <span className="text-[11px] font-semibold text-slate-400">No social accounts connected yet</span>
-                    )}
+                    </div>
+                    <p className="mt-3 text-xs text-slate-600">
+                      Exact times: <strong>{sched.exactTimes.join(', ') || 'None'}</strong> · Max/day:{' '}
+                      <strong>{sched.maxPostsPerDay}</strong> (+{sched.festivalExtraSlots} festival)
+                      {sched.closedDays.length ? ` · Closed: ${sched.closedDays.join(', ')}` : ''}
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {brandConns.map((c) => (
+                        <span key={c.platform} className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                          {c.platform}: {c.accountLabel}
+                        </span>
+                      ))}
+                      {brandConns.length === 0 && (
+                        <span className="text-[11px] font-semibold text-slate-400">No social accounts connected yet</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-4 flex items-center justify-between border-t border-stone-100 pt-3 text-xs">
+                    <span className="font-semibold text-slate-500">{brandPosts.length} post(s) in queue</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveBrandId(brand.id);
+                        setActiveTab('calendar');
+                      }}
+                      className="font-bold text-slate-900 hover:underline"
+                    >
+                      Open Queue →
+                    </button>
                   </div>
                 </div>
-
-                <div className="mt-4 flex items-center justify-between border-t border-stone-100 pt-3 text-xs">
-                  <span className="font-semibold text-slate-500">{brandPosts.length} post(s) in queue</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveBrandId(brand.id);
-                      setActiveTab('calendar');
-                    }}
-                    className="font-bold text-slate-900 hover:underline"
-                  >
-                    Open Queue →
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

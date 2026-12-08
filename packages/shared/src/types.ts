@@ -1,4 +1,6 @@
-export type UserRole = 'admin' | 'manager' | 'brand_manager' | 'poster';
+export type GlobalRole = 'admin' | 'manager';
+export type BrandScopedRole = 'manager' | 'brand_manager' | 'poster';
+export type UserRole = GlobalRole | BrandScopedRole;
 
 export type UserStatus = 'active' | 'invited' | 'disabled';
 
@@ -6,15 +8,19 @@ export interface UserProfile {
   uid: string;
   email: string;
   displayName: string;
-  role: UserRole;
-  /** Empty for admin/manager with global access; explicit IDs for scoped roles. */
-  assignedBrandIds: string[];
+  /** Optional global role: 'admin' sees/manages everything; 'manager' manages all brands unless restricted. */
+  globalRole?: GlobalRole | null;
+  /** Per-brand role assignment: e.g. { 'akruti-sarees': 'brand_manager', 'shaurya-creation': 'poster' }. */
+  brandRoles: Record<string, BrandScopedRole>;
   status: UserStatus;
   createdAt: string;
 }
 
 export type SocialPlatform = 'instagram' | 'linkedin' | 'facebook' | 'pinterest' | 'youtube';
 export const SOCIAL_PLATFORMS: SocialPlatform[] = ['instagram', 'linkedin', 'facebook', 'pinterest', 'youtube'];
+
+export type DayOfWeek = 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat' | 'Sun';
+export const DAYS_OF_WEEK: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 export type SocialFormat = 'feed' | 'carousel' | 'story' | 'reel';
 export type SocialPostStatus =
@@ -48,31 +54,55 @@ export type ArticleSyndicationTarget =
   | 'tumblr'
   | 'quora';
 
+export type RuleSeverity = 'hard' | 'soft';
+
+export interface RuleItem {
+  text: string;
+  severity: RuleSeverity;
+}
+
+export interface PlatformRulebook {
+  enabled: boolean;
+  maxCaptionChars?: number;
+  exactTimes?: string[];
+  rules: RuleItem[];
+}
+
 export interface BrandRulebook {
   posts: {
     aspectRatio: '4:5' | '1:1';
     requireLogo: boolean;
     requireFooter: boolean;
     maxHashtags: number;
-    notes: string[];
+    rules: RuleItem[];
   };
   reels: {
     aspectRatio: '9:16';
     maxSeconds: number;
     audioMode: 'manual_instagram_music' | 'royalty_free_mux' | 'voiceover';
     hookWindowSeconds: number;
-    notes: string[];
+    rules: RuleItem[];
   };
   stories: {
     aspectRatio: '9:16';
     safeZoneNote: string;
     ctaLabel: string;
-    notes: string[];
+    rules: RuleItem[];
   };
+  articles: {
+    minWords: number;
+    maxWords: number;
+    requireSources: boolean;
+    requireCanonical: boolean;
+    rules: RuleItem[];
+  };
+  platforms: Partial<Record<SocialPlatform, PlatformRulebook>>;
   schedule: {
     timezone: string;
-    preferredDays: string[];
-    preferredWindows: string[];
+    exactTimes: string[];
+    maxPostsPerDay: number;
+    festivalExtraSlots: number;
+    closedDays: DayOfWeek[];
     minGapHours: number;
   };
 }
@@ -149,6 +179,7 @@ export interface SocialPost {
   manualMusicCue?: string;
   manualLiveUrl?: string;
   posterNote?: string;
+  isFestivalSlot?: boolean;
   instagramCaption: string;
   facebookText: string;
   linkedinText: string;
@@ -191,19 +222,4 @@ export interface BrandArticle {
   approvedBy?: string;
   createdAt: string;
   updatedAt: string;
-}
-
-export interface BrandReportMetrics {
-  brandId: string;
-  periodLabel: string;
-  isSamplePreview?: boolean;
-  totalPosts: number;
-  totalReach: number;
-  totalEngagement: number;
-  articleViews: number;
-  backlinksCount: number;
-  byFormat: { format: SocialFormat; posts: number; avgReach: number; engagementRate: number }[];
-  byPlatform: { platform: SocialPlatform; reach: number; clicks: number }[];
-  weeklyReach: { week: string; reach: number }[];
-  topPosts: { title: string; format: SocialFormat; reach: number; saves: number }[];
 }

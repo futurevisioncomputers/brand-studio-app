@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { toSlug, type ArticleSyndicationTarget } from '@brand-studio/shared';
+import { toSlug, validateArticleAgainstRulebook, type ArticleSyndicationTarget } from '@brand-studio/shared';
 import { Check, ExternalLink, Globe, Plus, Sparkles } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
@@ -16,9 +16,11 @@ export default function ArticlesPage() {
 
   if (!brand) return null;
 
+  const draftEval = validateArticleAgainstRulebook({ title, markdown, researchSources: [] }, brand);
+
   function submitDraft(e: React.FormEvent) {
     e.preventDefault();
-    if (!title.trim()) return;
+    if (!title.trim() || draftEval.hardErrors.length > 0) return;
     createArticle({
       brandId: brand.id,
       title: title.trim(),
@@ -46,7 +48,13 @@ export default function ArticlesPage() {
 
       {can('propose_draft', brand.id) && (
         <form onSubmit={submitDraft} className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3">
-          <h2 className="text-sm font-extrabold text-slate-900">Propose Article — {brand.name}</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-extrabold text-slate-900">Propose Article — {brand.name}</h2>
+            <span className="rounded-full bg-stone-100 px-3 py-1 text-[11px] font-bold text-slate-600">
+              Rulebook: {brand.creative.rulebook.articles.minWords}-{brand.creative.rulebook.articles.maxWords || '∞'} words
+              {brand.creative.rulebook.articles.requireSources ? ' · Sources required' : ''}
+            </span>
+          </div>
 
           <div className="grid gap-3 sm:grid-cols-3 text-xs">
             <input
@@ -82,6 +90,12 @@ export default function ArticlesPage() {
             onChange={(e) => setMarkdown(e.target.value)}
             className="w-full rounded-xl border border-stone-300 p-3 text-xs"
           />
+
+          {title && draftEval.softWarnings.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
+              {draftEval.softWarnings.join(' ')}
+            </div>
+          )}
 
           <button
             type="submit"

@@ -1,4 +1,4 @@
-import type { UserProfile, UserRole } from './types';
+import type { BrandScopedRole, GlobalRole, UserProfile, UserRole } from './types';
 
 export type BrandAction =
   | 'manage_users'
@@ -12,16 +12,7 @@ export type BrandAction =
   | 'publish_article'
   | 'view_reports';
 
-const GLOBAL_ROLES: readonly UserRole[] = ['admin', 'manager'];
-
-/**
- * Strict role rules:
- * - admin: everything across all brands
- * - manager: creates brands, edits rulebooks, approves & schedules or routes to poster queue, publishes articles
- * - brand_manager: ONLY proposes drafts (cannot approve, schedule, or publish live)
- * - poster: executes the manual posting queue (e.g., Instagram music Reels/Stories) and marks items posted
- */
-const ROLE_ACTIONS: Record<UserRole, readonly BrandAction[]> = {
+const GLOBAL_ACTIONS: Record<GlobalRole, readonly BrandAction[]> = {
   admin: [
     'manage_users',
     'create_brand',
@@ -45,6 +36,19 @@ const ROLE_ACTIONS: Record<UserRole, readonly BrandAction[]> = {
     'publish_article',
     'view_reports',
   ],
+};
+
+const BRAND_ROLE_ACTIONS: Record<BrandScopedRole, readonly BrandAction[]> = {
+  manager: [
+    'edit_brand_settings',
+    'manage_connections',
+    'propose_draft',
+    'approve_schedule',
+    'publish_now',
+    'manual_post',
+    'publish_article',
+    'view_reports',
+  ],
   brand_manager: ['propose_draft', 'view_reports'],
   poster: ['manual_post', 'view_reports'],
 };
@@ -56,27 +60,55 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   poster: 'Poster (Manual Queue)',
 };
 
-/** Whether the user is active and allowed to view/operate within `brandId`. */
-export function canAccessBrand(user: UserProfile | null | undefined, brandId: string): boolean {
-  if (!user || user.status !== 'active' || !brandId) return false;
-  if (user.role === 'admin') return true;
-  if ((user.role === 'manager' || user.role === 'poster') && user.assignedBrandIds.length === 0) return true;
-  return user.assignedBrandIds.includes(brandId);
+/**
+ * Resolves the effective role a user holds for a specific brand.
+ * - globalRole 'admin' -> 'admin'
+ * - explicit brandRoles[brandId] overrides or grants per-brand role (e.g. brand_manager on A, poster on B)
+ * - globalRole 'manager' (without explicit restriction) -> 'manager'
+ * - otherwise -> null (no access; an empty brandRoles map grants ZERO brands to non-global users!)
+ */
+export function getRoleForBrand(
+  user: UserProfile | null | undefined,
+  brandId: string,
+): UserRole | null {
+  if (!user || user.status !== 'active' || !brandId) return null;
+  if (user.globalRole === 'admin') return 'admin';
+  const scoped = user.brandRoles?.[brandId];
+  if (scoped) return scoped;
+  if (user.globalRole === 'manager') return 'manager';
+  return null;
 }
 
-/** Whether the user can run `action` (and optionally on a specific `brandId`). */
+/** Whether the user is active and allowed to view/operate within `brandId`. */
+export function canAccessBrand(user: UserProfile | null | undefined, brandId: string): boolean {
+  return getRoleForBrand(user, brandId) !== null;
+}
+
+/** Whether the user can run `action` (globally when brandId is omitted, or within `brandId`). */
 export function canPerformAction(
   user: UserProfile | null | undefined,
   action: BrandAction,
   brandId?: string,
 ): boolean {
   if (!user || user.status !== 'active') return false;
-  if (!ROLE_ACTIONS[user.role].includes(action)) return false;
-  if (brandId && !canAccessBrand(user, brandId)) return false;
-  if ((action === 'manage_users' || action === 'create_brand') && !GLOBAL_ROLES.includes(user.role)) {
-    return false;
+
+  if (action === 'manage_users' || action === 'create_brand') {
+    if (!user.globalRole) return false;
+    return GLOBAL_ACTIONS[user.globalRole].includes(action);
   }
-  return true;
+
+  if (brandId) {
+    const role = getRoleForBrand(user, brandId);
+    if (!role) return false;
+    if (role === 'admin') return GLOBAL_ACTIONS.admin.includes(action);
+    return BRAND_ROLE_ACTIONS[role].includes(action);
+  }
+
+  // No specific brandId (e.g. global sidebar check): allowed if global role OR any assigned brand role permits it.
+  if (user.globalRole && GLOBAL_ACTIONS[user.globalRole].includes(action)) {
+    return true;
+  }
+  return Object.values(user.brandRoles ?? {}).some((role) => BRAND_ROLE_ACTIONS[role].includes(action));
 }
 
 /** Filter a list of items down to those belonging to brands this user may access. */
@@ -89,4 +121,15 @@ export function filterByUserBrands<T extends { id?: string; brandId?: string }>(
     const id = item.brandId ?? item.id ?? '';
     return canAccessBrand(user, id);
   });
+}
+
+/** Readable summary of a user's roles across global & per-brand assignments. */
+export function describeUserRoles(user: UserProfile): string {
+  const parts: string[] = [];
+  if (user.globalRole) parts.push(`${ROLE_LABELS[user.globalRole]} (All Brands)`);
+  const entries = Object.entries(user.brandRoles ?? {});
+  if (entries.length) {
+    parts.push(entries.map(([b, r]) => `${b}: ${r}`).join(' · '));
+  }
+  return parts.join(' | ') || 'No brand access';
 }
