@@ -11,7 +11,8 @@ const firebaseConfig = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID,
 };
 
-export const isFirebaseConfigured = Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
+export const isFirebaseConfigured =
+  import.meta.env.MODE !== 'test' && Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
 export const functionsBaseUrl = (import.meta.env.VITE_FUNCTIONS_BASE_URL ?? '').replace(/\/+$/, '');
 
 export function getFirebaseClients() {

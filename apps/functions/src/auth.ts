@@ -1,4 +1,5 @@
-import * as admin from 'firebase-admin';
+import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
 import { canPerformAction, describeUserRoles, type BrandAction, type UserProfile } from '@brand-studio/shared';
 
 export interface AuthContext {
@@ -15,12 +16,12 @@ export class HttpError extends Error {
 }
 
 /** Verifies Firebase ID token from Authorization header without requiring an existing Firestore user doc. */
-export async function verifyBearerToken(authHeader: string | undefined): Promise<admin.auth.DecodedIdToken> {
+export async function verifyBearerToken(authHeader: string | undefined): Promise<DecodedIdToken> {
   if (!authHeader?.startsWith('Bearer ')) {
     throw new HttpError(401, 'Missing Authorization Bearer token.');
   }
   const token = authHeader.slice('Bearer '.length).trim();
-  return admin.auth().verifyIdToken(token);
+  return getAuth().verifyIdToken(token);
 }
 
 /** Extracts and verifies Firebase Bearer token and checks RBAC for the requested action & brand. */
@@ -30,7 +31,7 @@ export async function requireAction(
   brandId?: string,
 ): Promise<AuthContext> {
   const decoded = await verifyBearerToken(authHeader);
-  const snap = await admin.firestore().doc(`users/${decoded.uid}`).get();
+  const snap = await getFirestore().doc(`users/${decoded.uid}`).get();
   if (!snap.exists) {
     throw new HttpError(403, 'User profile is not provisioned in Brand Studio.');
   }

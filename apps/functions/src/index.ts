@@ -1,6 +1,9 @@
+import { setGlobalOptions } from 'firebase-functions/v2';
 import { onRequest } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import * as admin from 'firebase-admin';
+import { getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import {
   SEED_ARTICLES,
   SEED_BRANDS,
@@ -38,11 +41,13 @@ import {
 } from './phase2';
 import { processDuePosts, type PublishAdapter } from './scheduler';
 
-if (!admin.apps.length) {
-  admin.initializeApp();
+if (!getApps().length) {
+  initializeApp();
 }
 
-const db = () => admin.firestore();
+setGlobalOptions({ region: 'asia-south1' });
+
+const db = () => getFirestore();
 
 function sendError(res: { status: (code: number) => { json: (body: unknown) => void } }, err: unknown) {
   if (err instanceof HttpError) {
@@ -248,7 +253,7 @@ export const trackRedirect = onRequest(async (req, res) => {
     const dailyId = dailyClickDocId(code, nowIso);
     const date = dailyId.slice(code.length + 1);
     await Promise.all([
-      linkSnap.ref.update({ clicks: admin.firestore.FieldValue.increment(1) }),
+      linkSnap.ref.update({ clicks: FieldValue.increment(1) }),
       db()
         .doc(`dailyLinkClicks/${dailyId}`)
         .set(
@@ -258,7 +263,7 @@ export const trackRedirect = onRequest(async (req, res) => {
             date,
             ...(clickEvent.postId ? { postId: clickEvent.postId } : {}),
             ...(clickEvent.platform ? { platform: clickEvent.platform } : {}),
-            clicks: admin.firestore.FieldValue.increment(1),
+            clicks: FieldValue.increment(1),
             updatedAt: nowIso,
           },
           { merge: true },
@@ -388,10 +393,10 @@ export const teamApi = onRequest({ cors: true }, async (req, res) => {
       let targetUid = String(req.body?.uid || '').trim();
       if (!targetUid) {
         try {
-          const authUser = await admin.auth().getUserByEmail(email);
+          const authUser = await getAuth().getUserByEmail(email);
           targetUid = authUser.uid;
         } catch {
-          const created = await admin.auth().createUser({
+          const created = await getAuth().createUser({
             email,
             displayName: String(req.body?.displayName || email.split('@')[0]).trim().slice(0, 80),
           });

@@ -20,6 +20,8 @@
     {
       "source": "apps/functions",
       "codebase": "brand-studio",
+      "runtime": "nodejs22",
+      "predeploy": ["npm --workspace=@brand-studio/functions run build"],
       "ignore": ["node_modules", ".git", "tests"]
     }
   ],

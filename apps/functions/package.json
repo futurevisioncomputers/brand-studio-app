@@ -4,16 +4,17 @@
   "type": "module",
   "main": "./lib/index.js",
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc --noEmit && esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=lib/index.js --external:firebase-admin --external:firebase-admin/* --external:firebase-functions --external:firebase-functions/* --external:node:*",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
-    "@brand-studio/shared": "*",
     "firebase-admin": "^13.4.0",
     "firebase-functions": "^6.3.2"
   },
   "devDependencies": {
+    "@brand-studio/shared": "*",
+    "esbuild": "^0.25.0",
     "typescript": "^5.9.3",
     "vitest": "^4.0.18"
   }
