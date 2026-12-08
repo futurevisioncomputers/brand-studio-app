@@ -125,4 +125,12 @@ describe('Brand Studio Graphical App', () => {
     const downloadLink = screen.getByRole('link', { name: /Download Media Asset/i });
     expect(downloadLink).toHaveAttribute('href', 'https://firebasestorage.googleapis.com/v0/b/demo/o/reel.mp4');
   });
+
+  it('opens the Local LLM CLI Bridge config popover from TopBar', () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: /CLI Bridge: Offline/i }));
+    expect(screen.getByText(/Local LLM CLI Bridge/i)).toBeInTheDocument();
+    expect(screen.getByText(/npm run cli-bridge/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Save & Test/i })).toBeInTheDocument();
+  });
 });

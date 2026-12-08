@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { ROLE_LABELS, describeUserRoles } from '@brand-studio/shared';
-import { Building2, Database, LogOut, Plus, RotateCcw, Terminal, UserCheck } from 'lucide-react';
+import { Building2, Database, LogOut, Plus, RefreshCw, RotateCcw, Terminal, UserCheck } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
 export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void }) {
@@ -13,10 +14,17 @@ export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void 
     switchDemoUser,
     can,
     cliBridgeOnline,
+    cliBridgeUrl,
+    cliBridgeProvider,
+    setCliBridgeUrl,
+    checkCliBridge,
     firebaseReady,
     signOutCloud,
     resetLocalDemo,
   } = useStudio();
+  const [bridgePanelOpen, setBridgePanelOpen] = useState(false);
+  const [bridgeDraftUrl, setBridgeDraftUrl] = useState(cliBridgeUrl);
+  const [checkingBridge, setCheckingBridge] = useState(false);
 
   return (
     <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 bg-white/95 px-5 py-3 backdrop-blur">
@@ -98,17 +106,79 @@ export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void 
           </button>
         )}
 
-        <span
-          title="Checks VITE_CLI_BRIDGE_URL/health for a running local CLI bridge"
-          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold ${
-            cliBridgeOnline
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-              : 'border-stone-200 bg-stone-100 text-slate-600'
-          }`}
-        >
-          <Terminal className="h-3.5 w-3.5" />
-          {cliBridgeOnline ? 'CLI Bridge: Connected' : 'CLI Bridge: Offline'}
-        </span>
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => {
+              setBridgeDraftUrl(cliBridgeUrl);
+              setBridgePanelOpen((v) => !v);
+            }}
+            title="Configure or test your local LLM CLI Bridge (zero paid API keys)"
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold transition ${
+              cliBridgeOnline
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                : 'border-stone-200 bg-stone-100 text-slate-600 hover:bg-stone-200'
+            }`}
+          >
+            <Terminal className="h-3.5 w-3.5" />
+            {cliBridgeOnline
+              ? `CLI Bridge: Connected${cliBridgeProvider ? ` (${cliBridgeProvider})` : ''}`
+              : 'CLI Bridge: Offline'}
+          </button>
+
+          {bridgePanelOpen && (
+            <div className="absolute right-0 mt-2 w-80 rounded-2xl border border-stone-200 bg-white p-4 shadow-lg z-30 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <p className="font-extrabold text-slate-900">Local LLM CLI Bridge</p>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    cliBridgeOnline ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {cliBridgeOnline ? `Online (${cliBridgeProvider || 'CLI'})` : 'Offline'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600">
+                Runs Codex, Claude Code, or Gemini CLI locally on your computer with zero cloud API keys:
+              </p>
+              <code className="block rounded-lg bg-stone-100 px-2.5 py-1.5 font-mono text-[11px] text-slate-800">
+                npm run cli-bridge
+              </code>
+              <label className="block text-[11px] font-bold text-slate-700">
+                Local Bridge URL
+                <input
+                  value={bridgeDraftUrl}
+                  onChange={(e) => setBridgeDraftUrl(e.target.value)}
+                  placeholder="http://127.0.0.1:4319"
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-2.5 py-1.5 text-xs font-normal"
+                />
+              </label>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBridgePanelOpen(false)}
+                  className="rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-stone-100"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  disabled={checkingBridge}
+                  onClick={async () => {
+                    setCheckingBridge(true);
+                    setCliBridgeUrl(bridgeDraftUrl);
+                    await checkCliBridge(bridgeDraftUrl);
+                    setCheckingBridge(false);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${checkingBridge ? 'animate-spin' : ''}`} />
+                  {checkingBridge ? 'Checking…' : 'Save & Test'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
 
         {firebaseReady ? (
           <div className="flex items-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs">

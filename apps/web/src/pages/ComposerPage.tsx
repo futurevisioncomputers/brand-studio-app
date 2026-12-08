@@ -15,7 +15,7 @@ import { AlertCircle, AlertTriangle, BookOpen, FileCheck2, Sparkles, Terminal, U
 import { useStudio } from '../context/StudioContext';
 
 export default function ComposerPage() {
-  const { visibleBrands, activeBrand, posts, connections, trackedLinks, cliBridgeOnline, uploadMedia, createPost, setActiveTab } =
+  const { visibleBrands, activeBrand, posts, connections, trackedLinks, cliBridgeOnline, cliBridgeUrl, uploadMedia, createPost, setActiveTab } =
     useStudio();
   const targetBrand = activeBrand ?? visibleBrands[0];
 
@@ -161,12 +161,11 @@ export default function ComposerPage() {
   }
 
   async function runCliBridgeDraft() {
-    const bridgeUrl = import.meta.env.VITE_CLI_BRIDGE_URL;
-    if (!bridgeUrl || !cliBridgeOnline) return;
+    if (!cliBridgeUrl || !cliBridgeOnline) return;
     setCliBusy(true);
     setCliStatusMsg('');
     try {
-      const res = await fetch(`${String(bridgeUrl).replace(/\/$/, '')}/draft-post`, {
+      const res = await fetch(`${cliBridgeUrl.replace(/\/$/, '')}/draft-post`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -177,16 +176,25 @@ export default function ComposerPage() {
           format,
           title,
           cta: targetBrand.cta,
+          bannedPhrases: targetBrand.creative.bannedPhrases,
+          maxHashtags: targetBrand.creative.rulebook.posts.maxHashtags,
         }),
       });
-      const data = (await res.json()) as { ok?: boolean; instagramCaption?: string; facebookText?: string; linkedinText?: string; error?: string };
+      const data = (await res.json()) as {
+        ok?: boolean;
+        provider?: string;
+        instagramCaption?: string;
+        facebookText?: string;
+        linkedinText?: string;
+        error?: string;
+      };
       if (!res.ok || !data.ok) {
         setCliStatusMsg(data.error || 'CLI bridge returned an error.');
       } else {
         if (data.instagramCaption) setInstagramCaption(data.instagramCaption);
         if (data.facebookText) setFacebookText(data.facebookText);
         if (data.linkedinText) setLinkedinText(data.linkedinText);
-        setCliStatusMsg('Draft generated via Local CLI Bridge.');
+        setCliStatusMsg(`Draft generated via local ${data.provider || 'CLI'} bridge (zero API keys).`);
       }
     } catch (err) {
       setCliStatusMsg(err instanceof Error ? err.message : 'Failed to reach CLI bridge.');

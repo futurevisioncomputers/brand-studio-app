@@ -164,6 +164,10 @@ interface StudioContextValue {
   festivals: FestivalEvent[];
   activeTab: NavTab;
   cliBridgeOnline: boolean;
+  cliBridgeUrl: string;
+  cliBridgeProvider: string | null;
+  setCliBridgeUrl: (url: string) => void;
+  checkCliBridge: (urlOverride?: string) => Promise<boolean>;
   firebaseReady: boolean;
   authStatus: AuthStatus;
   cloudUserMeta: { email?: string; uid?: string };
@@ -218,7 +222,17 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [enquiries, setEnquiries] = useState<Enquiry[]>(initial.enquiries);
   const [festivals, setFestivals] = useState<FestivalEvent[]>(initial.festivals);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [cliBridgeUrl, setCliBridgeUrlState] = useState<string>(() => {
+    try {
+      const saved = window.localStorage.getItem('brand-studio:cli-bridge-url');
+      if (saved) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return String(import.meta.env.VITE_CLI_BRIDGE_URL || 'http://127.0.0.1:4319').replace(/\/+$/, '');
+  });
   const [cliBridgeOnline, setCliBridgeOnline] = useState(false);
+  const [cliBridgeProvider, setCliBridgeProvider] = useState<string | null>(null);
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(isFirebaseConfigured);
   const [cloudProfile, setCloudProfile] = useState<UserProfile | null>(null);
@@ -306,23 +320,56 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return subscribeToBrandConnections(ids, setConnections, (err) => setCloudError(err));
   }, [brandIdsKey, cloudProfile]);
 
+  async function checkCliBridge(urlOverride?: string): Promise<boolean> {
+    const target = (urlOverride ?? cliBridgeUrl).trim().replace(/\/+$/, '');
+    if (!target) {
+      setCliBridgeOnline(false);
+      setCliBridgeProvider(null);
+      return false;
+    }
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 1800);
+    try {
+      const res = await fetch(`${target}/health`, { signal: ctrl.signal });
+      if (!res.ok) {
+        setCliBridgeOnline(false);
+        setCliBridgeProvider(null);
+        return false;
+      }
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; provider?: string };
+      const ok = Boolean(data.ok ?? true);
+      setCliBridgeOnline(ok);
+      setCliBridgeProvider(ok && data.provider ? String(data.provider) : null);
+      return ok;
+    } catch {
+      setCliBridgeOnline(false);
+      setCliBridgeProvider(null);
+      return false;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  function setCliBridgeUrl(url: string) {
+    const clean = url.trim().replace(/\/+$/, '');
+    setCliBridgeUrlState(clean);
+    try {
+      if (clean) window.localStorage.setItem('brand-studio:cli-bridge-url', clean);
+      else window.localStorage.removeItem('brand-studio:cli-bridge-url');
+    } catch {
+      // ignore storage errors
+    }
+    void checkCliBridge(clean);
+  }
+
   useEffect(() => {
-    const bridgeUrl = import.meta.env.VITE_CLI_BRIDGE_URL;
-    if (!bridgeUrl) {
+    if (import.meta.env.MODE === 'test') {
       setCliBridgeOnline(false);
       return;
     }
-    const ctrl = new AbortController();
-    const timer = window.setTimeout(() => ctrl.abort(), 1200);
-    fetch(`${String(bridgeUrl).replace(/\/$/, '')}/health`, { signal: ctrl.signal })
-      .then((r) => setCliBridgeOnline(r.ok))
-      .catch(() => setCliBridgeOnline(false))
-      .finally(() => window.clearTimeout(timer));
-    return () => {
-      ctrl.abort();
-      window.clearTimeout(timer);
-    };
-  }, []);
+    void checkCliBridge(cliBridgeUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cliBridgeUrl]);
 
   const authStatus: AuthStatus = !isFirebaseConfigured
     ? 'local'
@@ -829,6 +876,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         festivals: visibleFestivals,
         activeTab,
         cliBridgeOnline,
+        cliBridgeUrl,
+        cliBridgeProvider,
+        setCliBridgeUrl,
+        checkCliBridge,
         firebaseReady: isFirebaseConfigured,
         authStatus,
         cloudUserMeta: { email: fbUser?.email ?? undefined, uid: fbUser?.uid ?? undefined },
