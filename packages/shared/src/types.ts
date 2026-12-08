@@ -8,9 +8,9 @@ export interface UserProfile {
   uid: string;
   email: string;
   displayName: string;
-  /** Optional global role: 'admin' sees/manages everything; 'manager' manages all brands unless restricted. */
+  /** Optional global role: 'admin' sees/manages everything; 'manager' manages all brands cleanly. */
   globalRole?: GlobalRole | null;
-  /** Per-brand role assignment: e.g. { 'akruti-sarees': 'brand_manager', 'shaurya-creation': 'poster' }. */
+  /** Per-brand role assignment used when globalRole is null (e.g. brand_manager on A, poster on B). */
   brandRoles: Record<string, BrandScopedRole>;
   status: UserStatus;
   createdAt: string;
@@ -56,45 +56,61 @@ export type ArticleSyndicationTarget =
 
 export type RuleSeverity = 'hard' | 'soft';
 
-export interface RuleItem {
+export interface ChecklistItem {
+  id: string;
   text: string;
   severity: RuleSeverity;
+}
+
+export interface AutoCheckRule {
+  id: string;
+  label: string;
+  severity: RuleSeverity;
+  enabled: boolean;
 }
 
 export interface PlatformRulebook {
   enabled: boolean;
   maxCaptionChars?: number;
   exactTimes?: string[];
-  rules: RuleItem[];
+  autoChecks: AutoCheckRule[];
+  manualChecklist: ChecklistItem[];
 }
 
 export interface BrandRulebook {
+  version: number;
+  updatedAt: string;
+  updatedBy?: string;
   posts: {
     aspectRatio: '4:5' | '1:1';
     requireLogo: boolean;
     requireFooter: boolean;
     maxHashtags: number;
-    rules: RuleItem[];
+    autoChecks: AutoCheckRule[];
+    manualChecklist: ChecklistItem[];
   };
   reels: {
     aspectRatio: '9:16';
     maxSeconds: number;
     audioMode: 'manual_instagram_music' | 'royalty_free_mux' | 'voiceover';
     hookWindowSeconds: number;
-    rules: RuleItem[];
+    autoChecks: AutoCheckRule[];
+    manualChecklist: ChecklistItem[];
   };
   stories: {
     aspectRatio: '9:16';
     safeZoneNote: string;
     ctaLabel: string;
-    rules: RuleItem[];
+    autoChecks: AutoCheckRule[];
+    manualChecklist: ChecklistItem[];
   };
   articles: {
     minWords: number;
     maxWords: number;
     requireSources: boolean;
     requireCanonical: boolean;
-    rules: RuleItem[];
+    autoChecks: AutoCheckRule[];
+    manualChecklist: ChecklistItem[];
   };
   platforms: Partial<Record<SocialPlatform, PlatformRulebook>>;
   schedule: {
@@ -180,6 +196,8 @@ export interface SocialPost {
   manualLiveUrl?: string;
   posterNote?: string;
   isFestivalSlot?: boolean;
+  rulebookVersion?: number;
+  checkedChecklistIds?: string[];
   instagramCaption: string;
   facebookText: string;
   linkedinText: string;
@@ -216,6 +234,7 @@ export interface BrandArticle {
   coverImageUrl?: string;
   canonicalUrl?: string;
   status: ArticleStatus;
+  rulebookVersion?: number;
   syndicationLinks: Partial<Record<ArticleSyndicationTarget, string>>;
   humanScore?: number;
   createdBy: string;

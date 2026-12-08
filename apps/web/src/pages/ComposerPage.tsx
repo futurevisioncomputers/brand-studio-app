@@ -5,10 +5,11 @@ import {
   canPostFormatToPlatform,
   countHashtags,
   evaluateSocialPostRules,
+  manualChecklistForPost,
   type SocialFormat,
   type SocialPlatform,
 } from '@brand-studio/shared';
-import { AlertCircle, AlertTriangle, BookOpen, Sparkles, Terminal } from 'lucide-react';
+import { AlertCircle, AlertTriangle, BookOpen, Sparkles, Terminal, Wand2 } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
 export default function ComposerPage() {
@@ -26,18 +27,27 @@ export default function ComposerPage() {
   const [isAiGeneratedImage, setIsAiGeneratedImage] = useState(false);
   const [requiresManualPost, setRequiresManualPost] = useState(false);
   const [manualMusicCue, setManualMusicCue] = useState('');
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [cliBusy, setCliBusy] = useState(false);
+  const [cliStatusMsg, setCliStatusMsg] = useState('');
 
   useEffect(() => {
     if (!targetBrand) return;
     if (format === 'reel' && targetBrand.creative.rulebook.reels.audioMode === 'manual_instagram_music') {
       setRequiresManualPost(true);
     }
+    setCheckedIds([]);
   }, [format, targetBrand]);
 
   const brandConns = connections[targetBrand?.id ?? ''] ?? [];
   const brandPosts = useMemo(
     () => (targetBrand ? posts.filter((p) => p.brandId === targetBrand.id) : []),
     [posts, targetBrand],
+  );
+
+  const checklist = useMemo(
+    () => (targetBrand ? manualChecklistForPost(targetBrand, format, platforms) : []),
+    [targetBrand, format, platforms],
   );
 
   const ruleEval = useMemo(() => {
@@ -56,6 +66,7 @@ export default function ComposerPage() {
         isAiGeneratedImage,
         requiresManualPost,
         manualMusicCue,
+        checkedChecklistIds: checkedIds,
       },
       targetBrand,
       brandPosts,
@@ -74,6 +85,7 @@ export default function ComposerPage() {
     isAiGeneratedImage,
     requiresManualPost,
     manualMusicCue,
+    checkedIds,
   ]);
 
   if (!targetBrand) {
@@ -82,6 +94,45 @@ export default function ComposerPage() {
 
   function togglePlatform(p: SocialPlatform) {
     setPlatforms((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]));
+  }
+
+  function toggleChecklist(id: string) {
+    setCheckedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  async function runCliBridgeDraft() {
+    const bridgeUrl = import.meta.env.VITE_CLI_BRIDGE_URL;
+    if (!bridgeUrl || !cliBridgeOnline) return;
+    setCliBusy(true);
+    setCliStatusMsg('');
+    try {
+      const res = await fetch(`${String(bridgeUrl).replace(/\/$/, '')}/draft-post`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          brandId: targetBrand.id,
+          brandName: targetBrand.name,
+          industry: targetBrand.industryLabel,
+          interestSkill: targetBrand.creative.interestSkill,
+          format,
+          title,
+          cta: targetBrand.cta,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; instagramCaption?: string; facebookText?: string; linkedinText?: string; error?: string };
+      if (!res.ok || !data.ok) {
+        setCliStatusMsg(data.error || 'CLI bridge returned an error.');
+      } else {
+        if (data.instagramCaption) setInstagramCaption(data.instagramCaption);
+        if (data.facebookText) setFacebookText(data.facebookText);
+        if (data.linkedinText) setLinkedinText(data.linkedinText);
+        setCliStatusMsg('Draft generated via Local CLI Bridge.');
+      }
+    } catch (err) {
+      setCliStatusMsg(err instanceof Error ? err.message : 'Failed to reach CLI bridge.');
+    } finally {
+      setCliBusy(false);
+    }
   }
 
   function saveProposal(e: React.FormEvent) {
@@ -96,6 +147,8 @@ export default function ComposerPage() {
       requiresManualPost,
       manualMusicCue: manualMusicCue.trim() || undefined,
       isFestivalSlot,
+      rulebookVersion: targetBrand.creative.rulebook.version,
+      checkedChecklistIds: checkedIds,
       instagramCaption,
       facebookText,
       linkedinText,
@@ -109,15 +162,15 @@ export default function ComposerPage() {
   const igFoldWarn = (instagramCaption.split('\n')[0]?.length ?? 0) > SOCIAL_LIMITS.instagramFold;
   const tagCount = countHashtags(instagramCaption);
   const maxTags = targetBrand.creative.rulebook.posts.maxHashtags;
-
-  const activeFormatRules =
-    format === 'reel'
-      ? targetBrand.creative.rulebook.reels.rules
-      : format === 'story'
-        ? targetBrand.creative.rulebook.stories.rules
-        : targetBrand.creative.rulebook.posts.rules;
-
   const sched = targetBrand.creative.rulebook.schedule;
+  const autoChecks = [
+    ...(format === 'reel'
+      ? targetBrand.creative.rulebook.reels.autoChecks
+      : format === 'story'
+        ? targetBrand.creative.rulebook.stories.autoChecks
+        : targetBrand.creative.rulebook.posts.autoChecks),
+    ...platforms.flatMap((p) => targetBrand.creative.rulebook.platforms?.[p]?.autoChecks ?? []),
+  ];
 
   return (
     <div className="grid gap-6 lg:grid-cols-5">
@@ -126,20 +179,26 @@ export default function ComposerPage() {
           <div>
             <h1 className="text-lg font-extrabold text-slate-900">Propose Post — {targetBrand.name}</h1>
             <p className="text-xs text-slate-500">
-              Brand Manager drafts go to <strong>Pending</strong> until a Manager approves.
+              Checked against Rulebook <strong>v{targetBrand.creative.rulebook.version}</strong> · Goes to <strong>Pending</strong> until Manager approves.
             </p>
           </div>
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold ${
-              cliBridgeOnline
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                : 'border-stone-200 bg-stone-50 text-slate-500'
-            }`}
-          >
-            <Terminal className="h-3.5 w-3.5" />
-            {cliBridgeOnline ? 'CLI Bridge Connected' : 'CLI Bridge Offline'}
-          </span>
+          {cliBridgeOnline ? (
+            <button
+              type="button"
+              disabled={cliBusy}
+              onClick={runCliBridgeDraft}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              <Wand2 className="h-3.5 w-3.5" /> {cliBusy ? 'Generating…' : 'Draft via CLI Bridge'}
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-bold text-slate-500">
+              <Terminal className="h-3.5 w-3.5" /> CLI Bridge Offline
+            </span>
+          )}
         </div>
+
+        {cliStatusMsg && <p className="rounded-xl bg-teal-50 px-3 py-2 text-xs font-semibold text-teal-900">{cliStatusMsg}</p>}
 
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-bold text-slate-700">
@@ -180,7 +239,6 @@ export default function ComposerPage() {
                   type="button"
                   disabled={!allowed || !platformEnabled}
                   onClick={() => togglePlatform(p)}
-                  title={!platformEnabled ? `${p} disabled in brand rulebook` : ''}
                   className={`rounded-xl border px-3 py-1.5 text-xs font-bold capitalize transition ${
                     checked
                       ? 'border-slate-900 bg-slate-900 text-white'
@@ -226,6 +284,30 @@ export default function ComposerPage() {
           </label>
         </div>
 
+        {checklist.length > 0 && (
+          <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs space-y-2">
+            <p className="font-extrabold text-slate-800">Manual Checklist Items (Before Approval)</p>
+            {checklist.map((item) => (
+              <label key={item.id} className="flex items-start gap-2 font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={checkedIds.includes(item.id)}
+                  onChange={() => toggleChecklist(item.id)}
+                  className="mt-0.5"
+                />
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${
+                    item.severity === 'hard' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {item.severity}
+                </span>
+                <span>{item.text}</span>
+              </label>
+            ))}
+          </div>
+        )}
+
         <div className="grid gap-3 rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs">
           <label className="flex items-center gap-2 font-bold text-slate-800">
             <input
@@ -233,11 +315,11 @@ export default function ComposerPage() {
               checked={requiresManualPost}
               onChange={(e) => setRequiresManualPost(e.target.checked)}
             />
-            Send to Poster Manual Queue after approval (for Instagram trending music / manual Story stickers)
+            Send to Poster Manual Queue after approval (Instagram trending music / manual Story stickers)
           </label>
           {requiresManualPost && (
             <input
-              placeholder="Music / Audio cue for Poster (e.g. Trending acoustic wedding song)"
+              placeholder="Music / Audio cue for Poster"
               value={manualMusicCue}
               onChange={(e) => setManualMusicCue(e.target.value)}
               className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
@@ -257,19 +339,11 @@ export default function ComposerPage() {
           </label>
           <div className="mt-4 space-y-2 text-xs font-semibold text-slate-700">
             <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={isFestivalSlot}
-                onChange={(e) => setIsFestivalSlot(e.target.checked)}
-              />
+              <input type="checkbox" checked={isFestivalSlot} onChange={(e) => setIsFestivalSlot(e.target.checked)} />
               Festival extra slot (+{sched.festivalExtraSlots} above max {sched.maxPostsPerDay}/day)
             </label>
             <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={isAiGeneratedImage}
-                onChange={(e) => setIsAiGeneratedImage(e.target.checked)}
-              />
+              <input type="checkbox" checked={isAiGeneratedImage} onChange={(e) => setIsAiGeneratedImage(e.target.checked)} />
               Media uses AI-generated product image
             </label>
           </div>
@@ -354,29 +428,31 @@ export default function ComposerPage() {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-stone-200 bg-white p-5 text-xs">
+        <div className="rounded-2xl border border-stone-200 bg-white p-5 text-xs space-y-2">
           <p className="flex items-center gap-1.5 font-extrabold uppercase tracking-wide text-slate-700">
-            <BookOpen className="h-4 w-4 text-teal-700" /> {targetBrand.name} Rulebook ({format})
+            <BookOpen className="h-4 w-4 text-teal-700" /> Rulebook v{targetBrand.creative.rulebook.version} ({format})
           </p>
-          <p className="mt-2 text-slate-600">
+          <p className="text-slate-600">
             <strong>Exact Times ({sched.timezone}):</strong> {sched.exactTimes.join(', ') || 'Any'} ·{' '}
-            <strong>Max/day:</strong> {sched.maxPostsPerDay} (+{sched.festivalExtraSlots} festival)
+            <strong>Max/day:</strong> {sched.maxPostsPerDay} (+{sched.festivalExtraSlots} festival) ·{' '}
+            <strong>Min gap:</strong> {sched.minGapHours}h
             {sched.closedDays.length > 0 && ` · Closed: ${sched.closedDays.join(', ')}`}
           </p>
-          <ul className="mt-2 space-y-1.5 text-slate-700">
-            {activeFormatRules.map((rule) => (
-              <li key={rule.text} className="flex items-start gap-2">
-                <span
-                  className={`mt-0.5 rounded px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${
-                    rule.severity === 'hard' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
-                  }`}
-                >
-                  {rule.severity}
-                </span>
-                <span>{rule.text}</span>
-              </li>
-            ))}
-          </ul>
+          {autoChecks.length > 0 && (
+            <div>
+              <p className="font-bold text-slate-800">Automatic Checks</p>
+              <ul className="mt-1 space-y-1 text-slate-700">
+                {autoChecks.map((rule) => (
+                  <li key={rule.id} className="flex items-start gap-2">
+                    <span className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${rule.severity === 'hard' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'}`}>
+                      {rule.severity}
+                    </span>
+                    <span>{rule.label}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       </div>
     </div>

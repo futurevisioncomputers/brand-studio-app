@@ -68,8 +68,8 @@ describe('Firestore security rules (per-brand RBAC)', () => {
   it('denies ALL brand reads/writes for a poster with empty brandRoles', async () => {
     const emptyPoster = testEnv.authenticatedContext('u-empty-poster').firestore();
     await assertFails(getDoc(doc(emptyPoster, 'brands/akruti-sarees')));
-    await assertFails(getDoc(emptyPoster, 'brands/nerdit')));
-    await assertFails(getDoc(emptyPoster, 'socialPosts/post-shaurya-manual'));
+    await assertFails(getDoc(doc(emptyPoster, 'brands/nerdit')));
+    await assertFails(getDoc(doc(emptyPoster, 'socialPosts/post-shaurya-manual')));
   });
 
   it('allows global manager to read all brands and approve posts, but blocks socialSecrets', async () => {

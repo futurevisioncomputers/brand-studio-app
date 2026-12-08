@@ -4,35 +4,39 @@ import {
   SOCIAL_PLATFORMS,
   type BrandCreativeProfile,
   type BrandRulebook,
+  type ChecklistItem,
   type DayOfWeek,
   type PlatformRulebook,
-  type RuleItem,
   type SocialPlatform,
   type WebsiteCmsType,
 } from '@brand-studio/shared';
 import { Save } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
-function formatRules(rules: readonly RuleItem[]): string {
-  return rules.map((r) => `[${r.severity.toUpperCase()}] ${r.text}`).join('\n');
+function formatChecklist(items: readonly ChecklistItem[]): string {
+  return items.map((r) => `[${r.severity.toUpperCase()}] ${r.text}`).join('\n');
 }
 
-function parseRules(text: string): RuleItem[] {
+function parseChecklist(text: string, prefix: string): ChecklistItem[] {
   return text
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
-    .map((line) => {
+    .map((line, idx) => {
       const m = /^\[(HARD|SOFT)\]\s*(.+)$/i.exec(line);
       if (m) {
-        return { severity: m[1].toLowerCase() === 'hard' ? 'hard' : 'soft', text: m[2].trim() };
+        return {
+          id: `${prefix}-${idx + 1}`,
+          severity: m[1].toLowerCase() === 'hard' ? 'hard' : 'soft',
+          text: m[2].trim(),
+        };
       }
-      return { severity: 'soft', text: line };
+      return { id: `${prefix}-${idx + 1}`, severity: 'soft', text: line };
     });
 }
 
 export default function BrandSettingsPage() {
-  const { visibleBrands, activeBrand, updateBrand } = useStudio();
+  const { visibleBrands, activeBrand, currentUser, updateBrand } = useStudio();
   const brand = activeBrand ?? visibleBrands[0];
 
   const [designTool, setDesignTool] = useState<BrandCreativeProfile['designTool']>('canva');
@@ -49,19 +53,18 @@ export default function BrandSettingsPage() {
   const [website, setWebsite] = useState('');
   const [handle, setHandle] = useState('');
 
-  // Complete rulebook state
   const [maxHashtags, setMaxHashtags] = useState(12);
-  const [postRulesText, setPostRulesText] = useState('');
+  const [postManualText, setPostManualText] = useState('');
   const [reelAudioMode, setReelAudioMode] = useState<BrandRulebook['reels']['audioMode']>('manual_instagram_music');
   const [reelMaxSec, setReelMaxSec] = useState(45);
-  const [reelRulesText, setReelRulesText] = useState('');
+  const [reelManualText, setReelManualText] = useState('');
   const [storySafeZone, setStorySafeZone] = useState('');
-  const [storyRulesText, setStoryRulesText] = useState('');
+  const [storyManualText, setStoryManualText] = useState('');
   const [artMinWords, setArtMinWords] = useState(500);
   const [artMaxWords, setArtMaxWords] = useState(2000);
   const [artRequireSources, setArtRequireSources] = useState(true);
   const [artRequireCanonical, setArtRequireCanonical] = useState(true);
-  const [artRulesText, setArtRulesText] = useState('');
+  const [artManualText, setArtManualText] = useState('');
 
   const [exactTimesText, setExactTimesText] = useState('');
   const [maxPostsPerDay, setMaxPostsPerDay] = useState(2);
@@ -70,7 +73,7 @@ export default function BrandSettingsPage() {
   const [minGapHours, setMinGapHours] = useState(6);
 
   const [platformRules, setPlatformRules] = useState<Partial<Record<SocialPlatform, PlatformRulebook>>>({});
-  const [savedNotice, setSavedNotice] = useState(false);
+  const [savedVersion, setSavedVersion] = useState<number | null>(null);
 
   useEffect(() => {
     if (!brand) return;
@@ -90,17 +93,17 @@ export default function BrandSettingsPage() {
 
     const rb = brand.creative.rulebook;
     setMaxHashtags(rb.posts.maxHashtags);
-    setPostRulesText(formatRules(rb.posts.rules));
+    setPostManualText(formatChecklist(rb.posts.manualChecklist));
     setReelAudioMode(rb.reels.audioMode);
     setReelMaxSec(rb.reels.maxSeconds);
-    setReelRulesText(formatRules(rb.reels.rules));
+    setReelManualText(formatChecklist(rb.reels.manualChecklist));
     setStorySafeZone(rb.stories.safeZoneNote);
-    setStoryRulesText(formatRules(rb.stories.rules));
+    setStoryManualText(formatChecklist(rb.stories.manualChecklist));
     setArtMinWords(rb.articles.minWords);
     setArtMaxWords(rb.articles.maxWords);
     setArtRequireSources(rb.articles.requireSources);
     setArtRequireCanonical(rb.articles.requireCanonical);
-    setArtRulesText(formatRules(rb.articles.rules));
+    setArtManualText(formatChecklist(rb.articles.manualChecklist));
 
     setExactTimesText(rb.schedule.exactTimes.join(', '));
     setMaxPostsPerDay(rb.schedule.maxPostsPerDay);
@@ -108,7 +111,7 @@ export default function BrandSettingsPage() {
     setClosedDays(rb.schedule.closedDays);
     setMinGapHours(rb.schedule.minGapHours);
     setPlatformRules(rb.platforms ?? {});
-    setSavedNotice(false);
+    setSavedVersion(null);
   }, [brand]);
 
   if (!brand) return null;
@@ -122,12 +125,14 @@ export default function BrandSettingsPage() {
   function updatePlatform(p: SocialPlatform, patch: Partial<PlatformRulebook>) {
     setPlatformRules((prev) => ({
       ...prev,
-      [p]: { enabled: true, rules: [], ...(prev[p] ?? {}), ...patch },
+      [p]: { enabled: true, autoChecks: [], manualChecklist: [], ...(prev[p] ?? {}), ...patch },
     }));
   }
 
   function save(e: React.FormEvent) {
     e.preventDefault();
+    const nextVersion = (brand.creative.rulebook.version ?? 1) + 1;
+    const now = new Date().toISOString();
     updateBrand(brand.id, {
       website: website.trim(),
       handle: handle.trim(),
@@ -143,28 +148,32 @@ export default function BrandSettingsPage() {
         allowAiProductImages,
         bannedPhrases: csv(bannedText),
         rulebook: {
+          version: nextVersion,
+          updatedAt: now,
+          updatedBy: currentUser.uid,
           posts: {
             ...brand.creative.rulebook.posts,
             maxHashtags: Number(maxHashtags) || 10,
-            rules: parseRules(postRulesText),
+            manualChecklist: parseChecklist(postManualText, `${brand.slug}-post-v${nextVersion}`),
           },
           reels: {
             ...brand.creative.rulebook.reels,
             audioMode: reelAudioMode,
             maxSeconds: Number(reelMaxSec) || 45,
-            rules: parseRules(reelRulesText),
+            manualChecklist: parseChecklist(reelManualText, `${brand.slug}-reel-v${nextVersion}`),
           },
           stories: {
             ...brand.creative.rulebook.stories,
             safeZoneNote: storySafeZone.trim(),
-            rules: parseRules(storyRulesText),
+            manualChecklist: parseChecklist(storyManualText, `${brand.slug}-story-v${nextVersion}`),
           },
           articles: {
+            ...brand.creative.rulebook.articles,
             minWords: Number(artMinWords) || 0,
             maxWords: Number(artMaxWords) || 0,
             requireSources: artRequireSources,
             requireCanonical: artRequireCanonical,
-            rules: parseRules(artRulesText),
+            manualChecklist: parseChecklist(artManualText, `${brand.slug}-art-v${nextVersion}`),
           },
           platforms: platformRules,
           schedule: {
@@ -183,16 +192,21 @@ export default function BrandSettingsPage() {
         endpointUrl: cmsUrl.trim() || undefined,
       },
     });
-    setSavedNotice(true);
+    setSavedVersion(nextVersion);
   }
 
   return (
     <form onSubmit={save} className="max-w-5xl space-y-6 rounded-2xl border border-stone-200 bg-white p-6">
-      <div>
-        <h1 className="text-xl font-extrabold text-slate-900">Creative Profile & Full Rulebook — {brand.name}</h1>
-        <p className="text-xs text-slate-500">
-          Prefix rules with <code>[HARD]</code> (blocks approval) or <code>[SOFT]</code> (advisory warning).
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-extrabold text-slate-900">Creative Profile & Full Rulebook — {brand.name}</h1>
+          <p className="text-xs text-slate-500">
+            Split into <strong>Automatic Checks</strong> (enforced by code) and <strong>Manual Checklist Items</strong> (<code>[HARD]</code> / <code>[SOFT]</code>).
+          </p>
+        </div>
+        <span className="rounded-full bg-slate-900 px-3 py-1 text-xs font-extrabold text-white">
+          Rulebook v{brand.creative.rulebook.version}
+        </span>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 text-xs">
@@ -238,22 +252,22 @@ export default function BrandSettingsPage() {
       {/* Format & Article Rulebooks */}
       <div className="grid gap-4 border-t border-stone-200 pt-5 sm:grid-cols-2 text-xs">
         <div className="space-y-2.5 rounded-xl bg-stone-50 p-4">
-          <h2 className="text-sm font-extrabold text-slate-900">Posts & Carousel Rules</h2>
+          <h2 className="text-sm font-extrabold text-slate-900">Posts & Carousel</h2>
           <label className="block font-bold text-slate-700">
-            Max Hashtags (Hard limit)
+            Auto Check: Max Hashtags (Hard)
             <input type="number" min={0} max={30} value={maxHashtags} onChange={(e) => setMaxHashtags(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2" />
           </label>
           <label className="block font-bold text-slate-700">
-            Rules ([HARD] / [SOFT] per line)
-            <textarea rows={3} value={postRulesText} onChange={(e) => setPostRulesText(e.target.value)} className="mt-1 w-full rounded-xl border border-stone-300 bg-white p-2.5 font-normal" />
+            Manual Checklist ([HARD] / [SOFT] per line)
+            <textarea rows={3} value={postManualText} onChange={(e) => setPostManualText(e.target.value)} className="mt-1 w-full rounded-xl border border-stone-300 bg-white p-2.5 font-normal" />
           </label>
         </div>
 
         <div className="space-y-2.5 rounded-xl bg-stone-50 p-4">
-          <h2 className="text-sm font-extrabold text-slate-900">Reels Rules & Audio Mode</h2>
+          <h2 className="text-sm font-extrabold text-slate-900">Reels</h2>
           <div className="grid grid-cols-2 gap-2">
             <label className="font-bold text-slate-700">
-              Audio Routing
+              Auto Route: Audio Mode
               <select value={reelAudioMode} onChange={(e) => setReelAudioMode(e.target.value as BrandRulebook['reels']['audioMode'])} className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-2 py-2">
                 <option value="manual_instagram_music">Manual IG Music (Poster Queue)</option>
                 <option value="royalty_free_mux">Auto Mux Track</option>
@@ -266,28 +280,28 @@ export default function BrandSettingsPage() {
             </label>
           </div>
           <label className="block font-bold text-slate-700">
-            Reel Rules ([HARD] / [SOFT] per line)
-            <textarea rows={3} value={reelRulesText} onChange={(e) => setReelRulesText(e.target.value)} className="mt-1 w-full rounded-xl border border-stone-300 bg-white p-2.5 font-normal" />
+            Manual Checklist ([HARD] / [SOFT] per line)
+            <textarea rows={3} value={reelManualText} onChange={(e) => setReelManualText(e.target.value)} className="mt-1 w-full rounded-xl border border-stone-300 bg-white p-2.5 font-normal" />
           </label>
         </div>
 
         <div className="space-y-2.5 rounded-xl bg-stone-50 p-4">
-          <h2 className="text-sm font-extrabold text-slate-900">Stories Rules</h2>
+          <h2 className="text-sm font-extrabold text-slate-900">Stories</h2>
           <label className="block font-bold text-slate-700">
             Safe Zone Rule
             <input value={storySafeZone} onChange={(e) => setStorySafeZone(e.target.value)} className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2 font-normal" />
           </label>
           <label className="block font-bold text-slate-700">
-            Story Rules ([HARD] / [SOFT] per line)
-            <textarea rows={3} value={storyRulesText} onChange={(e) => setStoryRulesText(e.target.value)} className="mt-1 w-full rounded-xl border border-stone-300 bg-white p-2.5 font-normal" />
+            Manual Checklist ([HARD] / [SOFT] per line)
+            <textarea rows={3} value={storyManualText} onChange={(e) => setStoryManualText(e.target.value)} className="mt-1 w-full rounded-xl border border-stone-300 bg-white p-2.5 font-normal" />
           </label>
         </div>
 
         <div className="space-y-2.5 rounded-xl bg-stone-50 p-4">
-          <h2 className="text-sm font-extrabold text-slate-900">Article Rules</h2>
+          <h2 className="text-sm font-extrabold text-slate-900">Articles</h2>
           <div className="grid grid-cols-2 gap-2">
             <label className="font-bold text-slate-700">
-              Min Words
+              Auto Check: Min Words
               <input type="number" min={0} value={artMinWords} onChange={(e) => setArtMinWords(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2" />
             </label>
             <label className="font-bold text-slate-700">
@@ -305,13 +319,13 @@ export default function BrandSettingsPage() {
               Require canonical URL
             </label>
           </div>
-          <textarea rows={2} value={artRulesText} onChange={(e) => setArtRulesText(e.target.value)} placeholder="[HARD] / [SOFT] article rules" className="w-full rounded-xl border border-stone-300 bg-white p-2.5 font-normal" />
+          <textarea rows={2} value={artManualText} onChange={(e) => setArtManualText(e.target.value)} placeholder="Manual article checklist" className="w-full rounded-xl border border-stone-300 bg-white p-2.5 font-normal" />
         </div>
       </div>
 
-      {/* Schedule Exact Times, Caps, Festivals & Closed Days */}
+      {/* Automatic Schedule Checks */}
       <div className="space-y-3 rounded-xl border border-stone-200 bg-stone-50 p-4 text-xs">
-        <h2 className="text-sm font-extrabold text-slate-900">Posting Schedule Rules (IST)</h2>
+        <h2 className="text-sm font-extrabold text-slate-900">Automatic Schedule Checks (IST)</h2>
         <div className="grid gap-3 sm:grid-cols-4">
           <label className="font-bold text-slate-700 sm:col-span-2">
             Exact Posting Times (HH:mm comma-separated)
@@ -327,24 +341,30 @@ export default function BrandSettingsPage() {
           </label>
         </div>
 
-        <div>
-          <p className="font-bold text-slate-700">Closed Days (hard block on scheduling):</p>
-          <div className="mt-1.5 flex flex-wrap gap-2">
-            {DAYS_OF_WEEK.map((d) => (
-              <button
-                key={d}
-                type="button"
-                onClick={() => toggleClosedDay(d)}
-                className={`rounded-xl border px-3 py-1 font-bold ${
-                  closedDays.includes(d)
-                    ? 'border-rose-700 bg-rose-700 text-white'
-                    : 'border-stone-300 bg-white text-slate-700'
-                }`}
-              >
-                {d}
-              </button>
-            ))}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <p className="font-bold text-slate-700">Closed Days (hard block on scheduling):</p>
+            <div className="mt-1.5 flex flex-wrap gap-2">
+              {DAYS_OF_WEEK.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => toggleClosedDay(d)}
+                  className={`rounded-xl border px-3 py-1 font-bold ${
+                    closedDays.includes(d)
+                      ? 'border-rose-700 bg-rose-700 text-white'
+                      : 'border-stone-300 bg-white text-slate-700'
+                  }`}
+                >
+                  {d}
+                </button>
+              ))}
+            </div>
           </div>
+          <label className="font-bold text-slate-700">
+            Minimum Gap Between Posts (hours, Hard Check)
+            <input type="number" min={0} max={168} value={minGapHours} onChange={(e) => setMinGapHours(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2" />
+          </label>
         </div>
       </div>
 
@@ -353,7 +373,7 @@ export default function BrandSettingsPage() {
         <h2 className="text-sm font-extrabold text-slate-900">Per-Platform Rules</h2>
         <div className="grid gap-3 md:grid-cols-2">
           {SOCIAL_PLATFORMS.map((p) => {
-            const pr = platformRules[p] ?? { enabled: true, exactTimes: [], rules: [] };
+            const pr = platformRules[p] ?? { enabled: true, exactTimes: [], autoChecks: [], manualChecklist: [] };
             return (
               <div key={p} className="rounded-xl border border-stone-200 bg-white p-3 space-y-2">
                 <div className="flex items-center justify-between">
@@ -375,9 +395,9 @@ export default function BrandSettingsPage() {
                 />
                 <textarea
                   rows={2}
-                  placeholder={`[HARD] / [SOFT] ${p} rules`}
-                  value={formatRules(pr.rules ?? [])}
-                  onChange={(e) => updatePlatform(p, { rules: parseRules(e.target.value) })}
+                  placeholder={`[HARD] / [SOFT] ${p} manual checklist`}
+                  value={formatChecklist(pr.manualChecklist ?? [])}
+                  onChange={(e) => updatePlatform(p, { manualChecklist: parseChecklist(e.target.value, `${brand.slug}-${p}`) })}
                   className="w-full rounded-lg border border-stone-300 p-2"
                 />
               </div>
@@ -387,20 +407,20 @@ export default function BrandSettingsPage() {
       </div>
 
       <label className="block text-xs font-bold text-slate-700">
-        Banned Phrases (comma-separated)
+        Auto Check: Banned Phrases (comma-separated, Hard)
         <input value={bannedText} onChange={(e) => setBannedText(e.target.value)} className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm font-normal" />
       </label>
 
       <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
         <input type="checkbox" checked={!allowAiProductImages} onChange={(e) => setAllowAiProductImages(!e.target.checked)} />
-        Strict Real-Photo-Only Guardrail (block AI-generated product photos)
+        Auto Check: Strict Real-Photo-Only Guardrail (Hard)
       </label>
 
       <div className="flex items-center gap-3">
         <button type="submit" className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-bold text-white hover:bg-slate-800">
-          <Save className="h-4 w-4" /> Save Complete Rulebook
+          <Save className="h-4 w-4" /> Save Rulebook (Bump to v{(brand.creative.rulebook.version ?? 1) + 1})
         </button>
-        {savedNotice && <span className="text-xs font-bold text-emerald-700">Saved locally!</span>}
+        {savedVersion !== null && <span className="text-xs font-bold text-emerald-700">Saved Rulebook v{savedVersion}!</span>}
       </div>
     </form>
   );

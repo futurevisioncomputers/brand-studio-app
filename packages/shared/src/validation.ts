@@ -1,6 +1,7 @@
 import type {
   BrandArticle,
   BrandProfile,
+  ChecklistItem,
   DayOfWeek,
   SocialConnectionSummary,
   SocialFormat,
@@ -53,7 +54,7 @@ export function countHashtags(text: string): number {
   return (text.match(/#[\p{L}\p{N}_]+/gu) ?? []).length;
 }
 
-/** Returns IST day of week and HH:mm for a timestamp. */
+/** Returns IST day of week, HH:mm, and YYYY-MM-DD for a timestamp. */
 export function istDayAndTime(iso: string): { day: DayOfWeek; hhmm: string; dateKey: string } | null {
   const ms = Date.parse(iso);
   if (Number.isNaN(ms)) return null;
@@ -67,14 +68,33 @@ export function istDayAndTime(iso: string): { day: DayOfWeek; hhmm: string; date
   };
 }
 
+/** Collects manual checklist items applicable to a post's format and platforms. */
+export function manualChecklistForPost(
+  brand: BrandProfile,
+  format: SocialFormat,
+  platforms: readonly SocialPlatform[] = [],
+): ChecklistItem[] {
+  const rb = brand.creative.rulebook;
+  const formatItems =
+    format === 'reel'
+      ? rb.reels.manualChecklist
+      : format === 'story'
+        ? rb.stories.manualChecklist
+        : rb.posts.manualChecklist;
+  const platformItems = platforms.flatMap((p) => rb.platforms?.[p]?.manualChecklist ?? []);
+  return [...formatItems, ...platformItems];
+}
+
 export interface ValidationOutcome {
   hardErrors: string[];
   softWarnings: string[];
 }
 
 /**
- * Validates a post against hard brand/platform rules and soft rulebook advisories,
- * including closed days, max posts/day (+ festival extra slots), and exact posting times.
+ * Evaluates a post against:
+ * 1) Automatic checks (limits, real photos, banned phrases, closed days, daily cap + festival extra slots,
+ *    minGapHours spacing, exactTimes, disabled platforms)
+ * 2) Manual checklist items (hard unchecked items block approval when checklist tracking is active).
  */
 export function evaluateSocialPostRules(
   post: Partial<SocialPost>,
@@ -138,19 +158,32 @@ export function evaluateSocialPostRules(
       hardErrors.push(`Banned brand phrase(s) found: ${hits.join(', ')}.`);
     }
 
+    // Check first-line Instagram fold soft check
+    const firstLineLen = ig.split('\n')[0]?.length ?? 0;
+    const igFoldCheck = rb.platforms?.instagram?.autoChecks.find((c) => c.id === 'ig-fold' && c.enabled);
+    if (igFoldCheck && firstLineLen > SOCIAL_LIMITS.instagramFold) {
+      const msg = `Instagram first line is ${firstLineLen} chars (exceeds 125-char mobile fold).`;
+      if (igFoldCheck.severity === 'hard') hardErrors.push(msg);
+      else softWarnings.push(msg);
+    }
+
     if (post.scheduledAt) {
       const slot = istDayAndTime(post.scheduledAt);
-      if (!slot) {
+      const postMs = Date.parse(post.scheduledAt);
+      if (!slot || Number.isNaN(postMs)) {
         hardErrors.push('Scheduled date/time is invalid.');
       } else {
         if (rb.schedule.closedDays.includes(slot.day)) {
           hardErrors.push(`${slot.day} is a closed day in ${brand.name}'s rulebook.`);
         }
 
-        const sameDayCount = existingBrandPosts.filter((other) => {
-          if (other.id === post.id || other.status === 'skipped' || !other.scheduledAt) return false;
-          return istDayAndTime(other.scheduledAt)?.dateKey === slot.dateKey;
-        }).length;
+        const activeOthers = existingBrandPosts.filter(
+          (other) => other.id !== post.id && other.status !== 'skipped' && Boolean(other.scheduledAt),
+        );
+
+        const sameDayCount = activeOthers.filter(
+          (other) => istDayAndTime(other.scheduledAt!)?.dateKey === slot.dateKey,
+        ).length;
 
         const dailyCap = rb.schedule.maxPostsPerDay + (post.isFestivalSlot ? rb.schedule.festivalExtraSlots : 0);
         if (sameDayCount >= dailyCap) {
@@ -159,10 +192,38 @@ export function evaluateSocialPostRules(
           );
         }
 
+        if (rb.schedule.minGapHours > 0) {
+          for (const other of activeOthers) {
+            const otherMs = Date.parse(other.scheduledAt!);
+            if (Number.isNaN(otherMs)) continue;
+            const diffHours = Math.abs(postMs - otherMs) / 3_600_000;
+            if (diffHours < rb.schedule.minGapHours) {
+              hardErrors.push(
+                `Minimum ${rb.schedule.minGapHours}h gap required (${diffHours.toFixed(1)}h from "${other.title}").`,
+              );
+              break;
+            }
+          }
+        }
+
         if (rb.schedule.exactTimes.length > 0 && !rb.schedule.exactTimes.includes(slot.hhmm)) {
           softWarnings.push(
             `Time ${slot.hhmm} IST is outside exact rulebook slot(s): ${rb.schedule.exactTimes.join(', ')}.`,
           );
+        }
+      }
+    }
+
+    // Manual checklist evaluation when checkedChecklistIds is tracked on a post
+    if (post.format && Array.isArray(post.checkedChecklistIds)) {
+      const checklist = manualChecklistForPost(brand, post.format, post.platforms ?? []);
+      for (const item of checklist) {
+        if (!post.checkedChecklistIds.includes(item.id)) {
+          if (item.severity === 'hard') {
+            hardErrors.push(`Required checklist item incomplete: ${item.text}`);
+          } else {
+            softWarnings.push(`Optional checklist item unchecked: ${item.text}`);
+          }
         }
       }
     }

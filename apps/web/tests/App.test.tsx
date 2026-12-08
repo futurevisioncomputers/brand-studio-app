@@ -62,6 +62,6 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(screen.getByRole('button', { name: /Create Brand/i }));
 
     expect(screen.getByRole('heading', { level: 1, name: /Kala Silk House/i })).toBeInTheDocument();
-    expect(window.localStorage.getItem('brand-studio:local-state:v3')).toContain('Kala Silk House');
+    expect(window.localStorage.getItem('brand-studio:local-state:v4')).toContain('Kala Silk House');
   });
 });

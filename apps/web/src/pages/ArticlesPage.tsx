@@ -31,6 +31,7 @@ export default function ArticlesPage() {
       researchSources: [],
       markdown: markdown.trim() || `# ${title.trim()}\n\nProposed draft for ${brand.name}.`,
       status: 'proposed',
+      rulebookVersion: brand.creative.rulebook.version,
     });
     setTitle('');
     setTargetKeyword('');

@@ -62,10 +62,9 @@ export const ROLE_LABELS: Record<UserRole, string> = {
 
 /**
  * Resolves the effective role a user holds for a specific brand.
- * - globalRole 'admin' -> 'admin'
- * - explicit brandRoles[brandId] overrides or grants per-brand role (e.g. brand_manager on A, poster on B)
- * - globalRole 'manager' (without explicit restriction) -> 'manager'
- * - otherwise -> null (no access; an empty brandRoles map grants ZERO brands to non-global users!)
+ * - Global 'admin' or 'manager' applies across all brands cleanly (never accidentally downgraded).
+ * - Users with globalRole == null receive per-brand roles from `brandRoles[brandId]`.
+ * - Empty `brandRoles` with no globalRole returns null (zero brands).
  */
 export function getRoleForBrand(
   user: UserProfile | null | undefined,
@@ -73,10 +72,8 @@ export function getRoleForBrand(
 ): UserRole | null {
   if (!user || user.status !== 'active' || !brandId) return null;
   if (user.globalRole === 'admin') return 'admin';
-  const scoped = user.brandRoles?.[brandId];
-  if (scoped) return scoped;
   if (user.globalRole === 'manager') return 'manager';
-  return null;
+  return user.brandRoles?.[brandId] ?? null;
 }
 
 /** Whether the user is active and allowed to view/operate within `brandId`. */
@@ -104,7 +101,6 @@ export function canPerformAction(
     return BRAND_ROLE_ACTIONS[role].includes(action);
   }
 
-  // No specific brandId (e.g. global sidebar check): allowed if global role OR any assigned brand role permits it.
   if (user.globalRole && GLOBAL_ACTIONS[user.globalRole].includes(action)) {
     return true;
   }
@@ -125,11 +121,10 @@ export function filterByUserBrands<T extends { id?: string; brandId?: string }>(
 
 /** Readable summary of a user's roles across global & per-brand assignments. */
 export function describeUserRoles(user: UserProfile): string {
-  const parts: string[] = [];
-  if (user.globalRole) parts.push(`${ROLE_LABELS[user.globalRole]} (All Brands)`);
+  if (user.globalRole) return `${ROLE_LABELS[user.globalRole]} (All Brands)`;
   const entries = Object.entries(user.brandRoles ?? {});
   if (entries.length) {
-    parts.push(entries.map(([b, r]) => `${b}: ${r}`).join(' · '));
+    return entries.map(([b, r]) => `${b}: ${r}`).join(' · ');
   }
-  return parts.join(' | ') || 'No brand access';
+  return 'No brand access';
 }

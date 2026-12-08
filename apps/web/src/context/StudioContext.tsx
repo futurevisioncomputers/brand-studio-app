@@ -34,7 +34,7 @@ export type NavTab =
   | 'settings'
   | 'team';
 
-const STORAGE_KEY = 'brand-studio:local-state:v3';
+const STORAGE_KEY = 'brand-studio:local-state:v4';
 
 interface PersistedState {
   users: UserProfile[];
@@ -251,16 +251,19 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         interestSkill: input.interestSkill,
         platformSkills: ['instagram-growth-craft', 'facebook-community-craft', 'linkedin-authority-craft'],
         rulebook: {
-          posts: { aspectRatio: '4:5', requireLogo: true, requireFooter: false, maxHashtags: 12, rules: [{ text: 'Follow brand colors and typography.', severity: 'hard' }] },
-          reels: { aspectRatio: '9:16', maxSeconds: 45, audioMode: 'manual_instagram_music', hookWindowSeconds: 3, rules: [{ text: 'Route IG-music Reels to Poster queue.', severity: 'hard' }] },
-          stories: { aspectRatio: '9:16', safeZoneNote: 'Keep text centered inside safe margins.', ctaLabel: input.cta.trim() || 'Learn More', rules: [] },
-          articles: { minWords: 500, maxWords: 1500, requireSources: false, requireCanonical: input.cmsType !== 'none', rules: [] },
+          version: 1,
+          updatedAt: now,
+          updatedBy: currentUser.uid,
+          posts: { aspectRatio: '4:5', requireLogo: true, requireFooter: false, maxHashtags: 12, autoChecks: [], manualChecklist: [{ id: 'custom-post-1', text: 'Follow brand colors and typography.', severity: 'hard' }] },
+          reels: { aspectRatio: '9:16', maxSeconds: 45, audioMode: 'manual_instagram_music', hookWindowSeconds: 3, autoChecks: [], manualChecklist: [{ id: 'custom-reel-1', text: 'Route IG-music Reels to Poster queue.', severity: 'hard' }] },
+          stories: { aspectRatio: '9:16', safeZoneNote: 'Keep text centered inside safe margins.', ctaLabel: input.cta.trim() || 'Learn More', autoChecks: [], manualChecklist: [] },
+          articles: { minWords: 500, maxWords: 1500, requireSources: false, requireCanonical: input.cmsType !== 'none', autoChecks: [], manualChecklist: [] },
           platforms: {
-            instagram: { enabled: true, exactTimes: ['19:00'], rules: [] },
-            facebook: { enabled: true, exactTimes: ['19:00'], rules: [] },
-            linkedin: { enabled: false, rules: [] },
-            pinterest: { enabled: false, rules: [] },
-            youtube: { enabled: false, rules: [] },
+            instagram: { enabled: true, exactTimes: ['19:00'], autoChecks: [], manualChecklist: [] },
+            facebook: { enabled: true, exactTimes: ['19:00'], autoChecks: [], manualChecklist: [] },
+            linkedin: { enabled: false, autoChecks: [], manualChecklist: [] },
+            pinterest: { enabled: false, autoChecks: [], manualChecklist: [] },
+            youtube: { enabled: false, autoChecks: [], manualChecklist: [] },
           },
           schedule: { timezone: 'Asia/Kolkata', exactTimes: ['19:00'], maxPostsPerDay: 2, festivalExtraSlots: 1, closedDays: [], minGapHours: 6 },
         },

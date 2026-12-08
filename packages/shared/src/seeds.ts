@@ -25,15 +25,21 @@ export const SEED_BRANDS: BrandProfile[] = [
       interestSkill: 'interest-edtech-career',
       platformSkills: ['instagram-growth-craft', 'facebook-community-craft', 'linkedin-authority-craft'],
       rulebook: {
+        version: 1,
+        updatedAt: '2026-12-08T10:00:00Z',
         posts: {
           aspectRatio: '4:5',
           requireLogo: true,
           requireFooter: true,
           maxHashtags: 12,
-          rules: [
-            { text: 'Use fresh Canva templates; rotate color style every post.', severity: 'hard' },
-            { text: 'Single Future Vision logo per frame; keep Surat centres + website stacked at bottom.', severity: 'hard' },
-            { text: 'Minimum 22px sublines and 28-34px card headlines; no cursive fonts.', severity: 'soft' },
+          autoChecks: [
+            { id: 'fv-hashtags', label: 'Hashtag cap <= 12', severity: 'hard', enabled: true },
+            { id: 'fv-banned', label: 'Block banned phrases (free certificate, 100% free)', severity: 'hard', enabled: true },
+          ],
+          manualChecklist: [
+            { id: 'fv-post-canva', text: 'Used fresh Canva template and rotated color style from previous post', severity: 'hard' },
+            { id: 'fv-post-logo', text: 'Single Future Vision logo + stacked Surat centres & website footer', severity: 'hard' },
+            { id: 'fv-post-font', text: 'Minimum 22px sublines and 28-34px headlines; no cursive fonts', severity: 'soft' },
           ],
         },
         reels: {
@@ -41,33 +47,58 @@ export const SEED_BRANDS: BrandProfile[] = [
           maxSeconds: 45,
           audioMode: 'manual_instagram_music',
           hookWindowSeconds: 3,
-          rules: [
-            { text: 'Animate inner banner cards/pills; omit top stage/counter bars.', severity: 'hard' },
-            { text: 'Route Reels needing trending Instagram music to Poster manual queue.', severity: 'hard' },
+          autoChecks: [
+            { id: 'fv-reel-route', label: 'Route IG-music Reels to Poster manual queue', severity: 'hard', enabled: true },
+          ],
+          manualChecklist: [
+            { id: 'fv-reel-anim', text: 'Animated inner cards/pills; omitted top stage counter bars', severity: 'hard' },
           ],
         },
         stories: {
           aspectRatio: '9:16',
           safeZoneNote: 'Keep key copy inside y 250-1590px safe zone.',
           ctaLabel: 'Visit futurevisioncomputers.com',
-          rules: [{ text: 'Include Surat centre names or course link sticker.', severity: 'soft' }],
+          autoChecks: [],
+          manualChecklist: [
+            { id: 'fv-story-sticker', text: 'Include Surat centre names or course link sticker', severity: 'soft' },
+          ],
         },
         articles: {
           minWords: 600,
           maxWords: 2000,
           requireSources: true,
           requireCanonical: true,
-          rules: [
-            { text: 'Publish static HTML/Markdown to GitHub Pages repository.', severity: 'hard' },
-            { text: 'Highlight Surat practical training & real projects.', severity: 'soft' },
+          autoChecks: [
+            { id: 'fv-art-words', label: 'Word count within 600-2000 words', severity: 'soft', enabled: true },
+            { id: 'fv-art-sources', label: 'Cite verified sources for external numbers', severity: 'soft', enabled: true },
+          ],
+          manualChecklist: [
+            { id: 'fv-art-ghpages', text: 'Exported static HTML/Markdown for GitHub Pages deploy', severity: 'hard' },
           ],
         },
         platforms: {
-          instagram: { enabled: true, maxCaptionChars: 2200, exactTimes: ['11:30', '19:00'], rules: [{ text: 'Hook within first 125 chars before fold.', severity: 'soft' }] },
-          facebook: { enabled: true, exactTimes: ['11:30', '19:00'], rules: [{ text: 'Include full URL without link-shorteners.', severity: 'soft' }] },
-          linkedin: { enabled: true, maxCaptionChars: 3000, exactTimes: ['10:00'], rules: [{ text: 'No Stories or Reels via API.', severity: 'hard' }] },
-          pinterest: { enabled: false, rules: [] },
-          youtube: { enabled: true, exactTimes: ['19:00'], rules: [{ text: 'Shorts only (9:16 <= 60s).', severity: 'hard' }] },
+          instagram: {
+            enabled: true,
+            maxCaptionChars: 2200,
+            exactTimes: ['11:30', '19:00'],
+            autoChecks: [{ id: 'ig-fold', label: 'Hook before 125-char mobile fold', severity: 'soft', enabled: true }],
+            manualChecklist: [],
+          },
+          facebook: {
+            enabled: true,
+            exactTimes: ['11:30', '19:00'],
+            autoChecks: [],
+            manualChecklist: [{ id: 'fb-url', text: 'Include full URL without link-shorteners', severity: 'soft' }],
+          },
+          linkedin: {
+            enabled: true,
+            maxCaptionChars: 3000,
+            exactTimes: ['10:00'],
+            autoChecks: [{ id: 'li-format', label: 'No Stories or Reels via API', severity: 'hard', enabled: true }],
+            manualChecklist: [],
+          },
+          pinterest: { enabled: false, autoChecks: [], manualChecklist: [] },
+          youtube: { enabled: true, exactTimes: ['19:00'], autoChecks: [], manualChecklist: [{ id: 'yt-short', text: '9:16 Short <= 60s', severity: 'hard' }] },
         },
         schedule: {
           timezone: 'Asia/Kolkata',
@@ -108,14 +139,20 @@ export const SEED_BRANDS: BrandProfile[] = [
       interestSkill: 'interest-edtech-career',
       platformSkills: ['instagram-growth-craft', 'facebook-community-craft', 'linkedin-authority-craft'],
       rulebook: {
+        version: 1,
+        updatedAt: '2026-12-08T10:00:00Z',
         posts: {
           aspectRatio: '4:5',
           requireLogo: true,
           requireFooter: true,
           maxHashtags: 10,
-          rules: [
-            { text: 'Light background only; lesson titles must match course JSON word for word.', severity: 'hard' },
-            { text: 'Never repeat the same color look on two consecutive posts.', severity: 'hard' },
+          autoChecks: [
+            { id: 'nd-hashtags', label: 'Hashtag cap <= 10', severity: 'hard', enabled: true },
+            { id: 'nd-banned', label: 'Block banned phrases', severity: 'hard', enabled: true },
+          ],
+          manualChecklist: [
+            { id: 'nd-light', text: 'Light background only; lesson titles match course JSON word for word', severity: 'hard' },
+            { id: 'nd-rotate', text: 'Different color look from previous post', severity: 'hard' },
           ],
         },
         reels: {
@@ -123,33 +160,44 @@ export const SEED_BRANDS: BrandProfile[] = [
           maxSeconds: 60,
           audioMode: 'royalty_free_mux',
           hookWindowSeconds: 3,
-          rules: [
-            { text: 'Never export silent Reels; mux audio at -14 LUFS or use Poster queue.', severity: 'hard' },
-            { text: '1-3s curiosity or predict-output hook.', severity: 'soft' },
+          autoChecks: [],
+          manualChecklist: [
+            { id: 'nd-audio', text: 'Audio muxed at -14 LUFS (never silent)', severity: 'hard' },
+            { id: 'nd-hook', text: '1-3s curiosity or predict-output hook', severity: 'soft' },
           ],
         },
         stories: {
           aspectRatio: '9:16',
           safeZoneNote: 'Keep content inside y 250-1590px.',
           ctaLabel: 'Learn on Nerdit.in',
-          rules: [{ text: 'Pair daily coding concepts with quiz/poll stickers.', severity: 'soft' }],
+          autoChecks: [],
+          manualChecklist: [{ id: 'nd-story-quiz', text: 'Pair daily coding concepts with quiz/poll stickers', severity: 'soft' }],
         },
         articles: {
           minWords: 800,
           maxWords: 2500,
           requireSources: true,
           requireCanonical: true,
-          rules: [
-            { text: 'Every external statistic/salary figure must cite a verified quote.', severity: 'hard' },
-            { text: 'Set canonical URL to nerdit.in/blog/<slug> on all external sites.', severity: 'hard' },
+          autoChecks: [
+            { id: 'nd-art-words', label: 'Word count within 800-2500 words', severity: 'soft', enabled: true },
+          ],
+          manualChecklist: [
+            { id: 'nd-art-quotes', text: 'Every external statistic cites a verbatim quote', severity: 'hard' },
+            { id: 'nd-art-canon', text: 'Canonical URL set to nerdit.in/blog/<slug>', severity: 'hard' },
           ],
         },
         platforms: {
-          instagram: { enabled: true, maxCaptionChars: 2200, exactTimes: ['19:00'], rules: [{ text: 'Max 10 hashtags.', severity: 'hard' }] },
-          facebook: { enabled: true, exactTimes: ['19:00'], rules: [] },
-          linkedin: { enabled: true, maxCaptionChars: 3000, exactTimes: ['09:30'], rules: [{ text: 'Run human-tone check before posting.', severity: 'soft' }] },
-          pinterest: { enabled: true, exactTimes: ['20:30'], rules: [{ text: 'Match course category to board.', severity: 'soft' }] },
-          youtube: { enabled: true, exactTimes: ['19:00'], rules: [{ text: 'Shorts <= 60s only.', severity: 'hard' }] },
+          instagram: {
+            enabled: true,
+            maxCaptionChars: 2200,
+            exactTimes: ['19:00'],
+            autoChecks: [{ id: 'ig-fold', label: 'Hook before 125-char mobile fold', severity: 'soft', enabled: true }],
+            manualChecklist: [],
+          },
+          facebook: { enabled: true, exactTimes: ['19:00'], autoChecks: [], manualChecklist: [] },
+          linkedin: { enabled: true, maxCaptionChars: 3000, exactTimes: ['09:30'], autoChecks: [], manualChecklist: [{ id: 'li-human', text: 'Passed humanscore >= 50', severity: 'soft' }] },
+          pinterest: { enabled: true, exactTimes: ['20:30'], autoChecks: [], manualChecklist: [{ id: 'pin-board', text: 'Matched course category to board', severity: 'soft' }] },
+          youtube: { enabled: true, exactTimes: ['19:00'], autoChecks: [], manualChecklist: [{ id: 'yt-short', text: 'Shorts <= 60s only', severity: 'hard' }] },
         },
         schedule: {
           timezone: 'Asia/Kolkata',
@@ -190,14 +238,20 @@ export const SEED_BRANDS: BrandProfile[] = [
       interestSkill: 'interest-fashion-ethnic',
       platformSkills: ['instagram-growth-craft', 'facebook-community-craft', 'linkedin-authority-craft'],
       rulebook: {
+        version: 1,
+        updatedAt: '2026-12-08T10:00:00Z',
         posts: {
           aspectRatio: '4:5',
           requireLogo: true,
           requireFooter: false,
           maxHashtags: 15,
-          rules: [
-            { text: 'Real saree photography ONLY (never AI-generated saree/garment images).', severity: 'hard' },
-            { text: 'Keep overlay text clear of saree border and pallu embroidery.', severity: 'soft' },
+          autoChecks: [
+            { id: 'ak-real-photo', label: 'Block AI-generated saree/product photos', severity: 'hard', enabled: true },
+            { id: 'ak-hashtags', label: 'Hashtag cap <= 15', severity: 'hard', enabled: true },
+          ],
+          manualChecklist: [
+            { id: 'ak-border', text: 'Keep overlay text clear of saree border and pallu embroidery', severity: 'soft' },
+            { id: 'ak-sku', text: 'Verify SKU & fabric match Shopify catalog', severity: 'hard' },
           ],
         },
         reels: {
@@ -205,33 +259,42 @@ export const SEED_BRANDS: BrandProfile[] = [
           maxSeconds: 30,
           audioMode: 'manual_instagram_music',
           hookWindowSeconds: 2,
-          rules: [
-            { text: 'Route Reels to Poster manual queue to attach trending wedding/festive Instagram music.', severity: 'hard' },
-            { text: 'Show full drape + close-up zari/fabric texture in first 3 seconds.', severity: 'soft' },
+          autoChecks: [
+            { id: 'ak-reel-route', label: 'Route IG-music Reels to Poster manual queue', severity: 'hard', enabled: true },
+          ],
+          manualChecklist: [
+            { id: 'ak-reel-drape', text: 'Show full drape + close-up zari/fabric texture in first 3 seconds', severity: 'soft' },
           ],
         },
         stories: {
           aspectRatio: '9:16',
           safeZoneNote: 'Leave top 15% and bottom 20% clear for Instagram UI.',
-          ctaLabel: 'DM SKU to Order',
-          rules: [{ text: 'Include SKU number and fabric name cleanly.', severity: 'soft' }],
+          ctaLabel: 'Shop akrutiwholesale.com',
+          autoChecks: [],
+          manualChecklist: [{ id: 'ak-story-sku', text: 'Include SKU number and fabric name cleanly', severity: 'soft' }],
         },
         articles: {
           minWords: 500,
           maxWords: 1500,
           requireSources: false,
           requireCanonical: true,
-          rules: [
-            { text: 'Link featured saree collections on Shopify blog.', severity: 'hard' },
-            { text: 'Include fabric care & occasion styling tips.', severity: 'soft' },
+          autoChecks: [],
+          manualChecklist: [
+            { id: 'ak-art-shopify', text: 'Link featured saree collections on Shopify blog', severity: 'hard' },
+            { id: 'ak-art-care', text: 'Include fabric care & occasion styling tips', severity: 'soft' },
           ],
         },
         platforms: {
-          instagram: { enabled: true, exactTimes: ['12:30', '20:00'], rules: [{ text: 'Tag collection & fabric in caption.', severity: 'soft' }] },
-          facebook: { enabled: true, exactTimes: ['20:00'], rules: [] },
-          pinterest: { enabled: true, exactTimes: ['14:00'], rules: [{ text: 'Vertical 2:3 or 4:5 lookbook image.', severity: 'soft' }] },
-          linkedin: { enabled: false, rules: [] },
-          youtube: { enabled: false, rules: [] },
+          instagram: {
+            enabled: true,
+            exactTimes: ['12:30', '20:00'],
+            autoChecks: [{ id: 'ig-fold', label: 'Hook before 125-char mobile fold', severity: 'soft', enabled: true }],
+            manualChecklist: [{ id: 'ak-ig-tag', text: 'Tag collection & fabric in caption', severity: 'soft' }],
+          },
+          facebook: { enabled: true, exactTimes: ['20:00'], autoChecks: [], manualChecklist: [] },
+          pinterest: { enabled: true, exactTimes: ['14:00'], autoChecks: [], manualChecklist: [{ id: 'ak-pin', text: 'Vertical 2:3 or 4:5 lookbook image', severity: 'soft' }] },
+          linkedin: { enabled: false, autoChecks: [], manualChecklist: [] },
+          youtube: { enabled: false, autoChecks: [], manualChecklist: [] },
         },
         schedule: {
           timezone: 'Asia/Kolkata',
@@ -243,7 +306,7 @@ export const SEED_BRANDS: BrandProfile[] = [
         },
       },
     },
-    websiteCms: { type: 'shopify_blog', autoCanonical: true },
+    websiteCms: { type: 'shopify_blog', endpointUrl: 'https://akrutiwholesale.com', autoCanonical: true },
     articleTargets: ['pinterest', 'medium', 'blogger', 'substack'],
     active: true,
     createdAt: '2026-12-05T09:00:00Z',
@@ -272,39 +335,51 @@ export const SEED_BRANDS: BrandProfile[] = [
       interestSkill: 'interest-fashion-ethnic',
       platformSkills: ['instagram-growth-craft', 'facebook-community-craft'],
       rulebook: {
+        version: 1,
+        updatedAt: '2026-12-08T10:00:00Z',
         posts: {
           aspectRatio: '4:5',
           requireLogo: true,
           requireFooter: false,
           maxHashtags: 15,
-          rules: [{ text: 'Real product photos only; no website URL (use DM/WhatsApp CTA).', severity: 'hard' }],
+          autoChecks: [
+            { id: 'sc-real-photo', label: 'Block AI-generated garment photos', severity: 'hard', enabled: true },
+          ],
+          manualChecklist: [
+            { id: 'sc-cta', text: 'Real product photos only; use DM/WhatsApp CTA (no website)', severity: 'hard' },
+          ],
         },
         reels: {
           aspectRatio: '9:16',
           maxSeconds: 30,
           audioMode: 'manual_instagram_music',
           hookWindowSeconds: 2,
-          rules: [{ text: 'Trending-music Reels go to Poster manual queue for in-app audio sync.', severity: 'hard' }],
+          autoChecks: [
+            { id: 'sc-reel-route', label: 'Route trending-music Reels to Poster manual queue', severity: 'hard', enabled: true },
+          ],
+          manualChecklist: [],
         },
         stories: {
           aspectRatio: '9:16',
           safeZoneNote: 'Keep SKU badge centered inside safe zone.',
           ctaLabel: 'WhatsApp to Book',
-          rules: [{ text: 'Pair new arrivals with colour-variant swipe frames.', severity: 'soft' }],
+          autoChecks: [],
+          manualChecklist: [{ id: 'sc-story-var', text: 'Pair new arrivals with colour-variant swipe frames', severity: 'soft' }],
         },
         articles: {
           minWords: 0,
           maxWords: 0,
           requireSources: false,
           requireCanonical: false,
-          rules: [{ text: 'No brand website; external Medium/LinkedIn features only if approved.', severity: 'soft' }],
+          autoChecks: [],
+          manualChecklist: [{ id: 'sc-art-none', text: 'No brand website yet; external features only if approved', severity: 'soft' }],
         },
         platforms: {
-          instagram: { enabled: true, exactTimes: ['13:00', '20:30'], rules: [] },
-          facebook: { enabled: true, exactTimes: ['20:30'], rules: [] },
-          linkedin: { enabled: false, rules: [] },
-          pinterest: { enabled: false, rules: [] },
-          youtube: { enabled: false, rules: [] },
+          instagram: { enabled: true, exactTimes: ['13:00', '20:30'], autoChecks: [], manualChecklist: [] },
+          facebook: { enabled: true, exactTimes: ['20:30'], autoChecks: [], manualChecklist: [] },
+          linkedin: { enabled: false, autoChecks: [], manualChecklist: [] },
+          pinterest: { enabled: false, autoChecks: [], manualChecklist: [] },
+          youtube: { enabled: false, autoChecks: [], manualChecklist: [] },
         },
         schedule: {
           timezone: 'Asia/Kolkata',
@@ -347,7 +422,6 @@ export const SEED_USERS: UserProfile[] = [
   },
 ];
 
-/** Honest default: no fake connected tokens until real OAuth / Firebase tokens are saved. */
 export const EMPTY_CONNECTIONS: Record<string, SocialConnectionSummary[]> = {
   futurevision: [
     { platform: 'instagram', connected: false },
@@ -387,6 +461,8 @@ export const SEED_POSTS: SocialPost[] = [
     format: 'carousel',
     status: 'pending',
     platforms: ['instagram', 'facebook', 'linkedin'],
+    rulebookVersion: 1,
+    checkedChecklistIds: ['fv-post-canva', 'fv-post-logo'],
     instagramCaption: 'Sample draft proposed by Brand Manager.\n\n3 SURAT CENTRES • VESU • CITYLIGHT • PAL\nEnrol at futurevisioncomputers.com',
     facebookText: 'Sample proposal awaiting Manager approval.',
     linkedinText: 'Sample LinkedIn proposal awaiting Manager approval.',
@@ -405,9 +481,10 @@ export const SEED_POSTS: SocialPost[] = [
     status: 'manual_queue',
     platforms: ['instagram', 'facebook'],
     requiresManualPost: true,
+    rulebookVersion: 1,
     manualMusicCue: 'Trending acoustic wedding instrumental (attach in Instagram Reels editor)',
-    instagramCaption: 'Pure Katan Silk drape crafted for evening pheras.\n\nDM or WhatsApp for bridal booking.',
-    facebookText: 'Bridal Katan Silk drape showcase — DM or WhatsApp for details.',
+    instagramCaption: 'Pure Katan Silk drape crafted for evening pheras.\n\nShop at akrutiwholesale.com',
+    facebookText: 'Bridal Katan Silk drape showcase — shop at akrutiwholesale.com.',
     linkedinText: '',
     mediaUrls: [],
     isAiGeneratedImage: false,
@@ -432,6 +509,7 @@ export const SEED_ARTICLES: BrandArticle[] = [
     researchSources: [],
     markdown: '# FastAPI Project Roadmap\n\nProposed draft awaiting Manager review.',
     status: 'proposed',
+    rulebookVersion: 1,
     syndicationLinks: {},
     createdBy: 'u-manager',
     createdAt: '2026-12-08T09:00:00Z',

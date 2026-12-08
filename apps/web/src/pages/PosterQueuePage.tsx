@@ -21,7 +21,7 @@ export default function PosterQueuePage() {
       <div>
         <h1 className="text-xl font-extrabold text-slate-900">Poster Manual Queue</h1>
         <p className="text-xs text-slate-500">
-          Approved posts that require manual upload (e.g., Instagram Reels needing trending in-app music or custom Story stickers).
+          Approved posts requiring manual upload (e.g., Instagram Reels needing trending in-app music or Story stickers).
         </p>
       </div>
 
@@ -34,12 +34,12 @@ export default function PosterQueuePage() {
           {queue.map((post) => {
             const brand = allBrands.find((b) => b.id === post.brandId);
             const caption = post.instagramCaption || post.facebookText || post.linkedinText;
-            const rules =
+            const checklist =
               post.format === 'reel'
-                ? brand?.creative.rulebook.reels.rules ?? []
+                ? brand?.creative.rulebook.reels.manualChecklist ?? []
                 : post.format === 'story'
-                  ? brand?.creative.rulebook.stories.rules ?? []
-                  : brand?.creative.rulebook.posts.rules ?? [];
+                  ? brand?.creative.rulebook.stories.manualChecklist ?? []
+                  : brand?.creative.rulebook.posts.manualChecklist ?? [];
 
             return (
               <div key={post.id} className="rounded-2xl border border-stone-200 bg-white p-5 space-y-4">
@@ -90,14 +90,14 @@ export default function PosterQueuePage() {
 
                 <p className="rounded-xl bg-stone-50 p-3 text-xs whitespace-pre-line text-slate-800">{caption}</p>
 
-                {rules.length > 0 && (
+                {checklist.length > 0 && (
                   <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs">
                     <p className="flex items-center gap-1.5 font-extrabold text-slate-800">
-                      <ShieldCheck className="h-4 w-4 text-teal-700" /> Brand Rulebook Checklist ({post.format})
+                      <ShieldCheck className="h-4 w-4 text-teal-700" /> Manual Checklist ({post.format})
                     </p>
                     <ul className="mt-1.5 space-y-1 text-slate-700">
-                      {rules.map((r) => (
-                        <li key={r.text} className="flex items-center gap-2">
+                      {checklist.map((r) => (
+                        <li key={r.id} className="flex items-center gap-2">
                           <span
                             className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${
                               r.severity === 'hard' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'

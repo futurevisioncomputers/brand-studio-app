@@ -23,15 +23,18 @@ service cloud.firestore {
       return isActiveUser() && userDoc().globalRole == 'manager';
     }
 
-    // Empty brandRoles grants ZERO brands unless user holds globalRole 'admin' or 'manager'.
+    // Global admin or global manager keeps full manager access across all brands (no accidental downgrade);
+    // users without a globalRole get per-brand access strictly from brandRoles (empty map = zero brands).
     function roleForBrand(brandId) {
       return !isActiveUser()
         ? null
         : (userDoc().globalRole == 'admin'
             ? 'admin'
-            : (('brandRoles' in userDoc() && brandId in userDoc().brandRoles)
-                ? userDoc().brandRoles[brandId]
-                : (userDoc().globalRole == 'manager' ? 'manager' : null)));
+            : (userDoc().globalRole == 'manager'
+                ? 'manager'
+                : (('brandRoles' in userDoc() && brandId in userDoc().brandRoles)
+                    ? userDoc().brandRoles[brandId]
+                    : null)));
     }
 
     function canAccessBrand(brandId) {

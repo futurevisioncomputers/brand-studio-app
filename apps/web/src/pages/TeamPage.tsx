@@ -18,14 +18,16 @@ export default function TeamPage() {
     e.preventDefault();
     if (!displayName.trim() || !email.trim()) return;
     const cleanBrandRoles: Record<string, BrandScopedRole> = {};
-    for (const [bId, r] of Object.entries(brandRoles)) {
-      if (r) cleanBrandRoles[bId] = r;
+    if (!globalRole) {
+      for (const [bId, r] of Object.entries(brandRoles)) {
+        if (r) cleanBrandRoles[bId] = r;
+      }
     }
     upsertUser({
       displayName: displayName.trim(),
       email: email.trim(),
       globalRole: globalRole || null,
-      brandRoles: globalRole === 'admin' ? {} : cleanBrandRoles,
+      brandRoles: cleanBrandRoles,
       status: 'active',
     });
     setDisplayName('');
@@ -39,7 +41,7 @@ export default function TeamPage() {
       <div>
         <h1 className="text-xl font-extrabold text-slate-900">Team & Per-Brand Roles</h1>
         <p className="text-xs text-slate-500">
-          One person can hold different roles per brand (e.g., Brand Manager for Akruti Sarees and Poster for Shaurya Creation). Empty assignments grant zero brands.
+          Choose a Global Role (Admin / Manager across all brands) OR choose &ldquo;No Global Role&rdquo; to assign different roles per brand. Empty assignments grant zero brands.
         </p>
       </div>
 
@@ -73,7 +75,7 @@ export default function TeamPage() {
           </select>
         </div>
 
-        {globalRole !== 'admin' && (
+        {!globalRole ? (
           <div className="space-y-2">
             <p className="font-bold text-slate-700">Per-Brand Role Matrix:</p>
             <div className="grid gap-2 sm:grid-cols-2">
@@ -95,6 +97,10 @@ export default function TeamPage() {
               ))}
             </div>
           </div>
+        ) : (
+          <p className="rounded-xl bg-stone-50 px-3 py-2 font-semibold text-slate-600">
+            Global <strong>{globalRole}</strong> automatically applies across all brands (no per-brand restriction).
+          </p>
         )}
 
         <button type="submit" className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 font-bold text-white hover:bg-teal-800">
