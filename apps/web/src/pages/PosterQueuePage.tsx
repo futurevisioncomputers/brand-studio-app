@@ -1,0 +1,134 @@
+import { useState } from 'react';
+import { CheckCircle2, Copy, Music, ShieldCheck } from 'lucide-react';
+import { useStudio } from '../context/StudioContext';
+
+export default function PosterQueuePage() {
+  const { allBrands, activeBrand, posts, markManualPosted } = useStudio();
+  const [liveUrls, setLiveUrls] = useState<Record<string, string>>({});
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const queue = posts.filter((p) => p.status === 'manual_queue' && (!activeBrand || p.brandId === activeBrand.id));
+
+  function copyCaption(id: string, text: string) {
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedId(id);
+    window.setTimeout(() => setCopiedId(null), 1500);
+  }
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-xl font-extrabold text-slate-900">Poster Manual Queue</h1>
+        <p className="text-xs text-slate-500">
+          Approved posts that require manual upload (e.g., Instagram Reels needing trending in-app music or custom Story stickers).
+        </p>
+      </div>
+
+      {queue.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-10 text-center text-xs font-semibold text-slate-500">
+          No items waiting in the Poster manual queue.
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {queue.map((post) => {
+            const brand = allBrands.find((b) => b.id === post.brandId);
+            const caption = post.instagramCaption || post.facebookText || post.linkedinText;
+            const rules =
+              post.format === 'reel'
+                ? brand?.creative.rulebook.reels.notes ?? []
+                : post.format === 'story'
+                  ? brand?.creative.rulebook.stories.notes ?? []
+                  : brand?.creative.rulebook.posts.notes ?? [];
+
+            return (
+              <div key={post.id} className="rounded-2xl border border-stone-200 bg-white p-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {brand && (
+                        <span
+                          className="rounded-full px-2.5 py-0.5 text-[11px] font-bold text-white"
+                          style={{ backgroundColor: brand.creative.primaryColor }}
+                        >
+                          {brand.name}
+                        </span>
+                      )}
+                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold uppercase text-amber-900">
+                        Manual {post.format}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-500">
+                        Target: {post.platforms.join(', ')}
+                      </span>
+                    </div>
+                    <h2 className="mt-2 text-sm font-extrabold text-slate-900">{post.title}</h2>
+                    {post.scheduledAt && (
+                      <p className="text-xs text-slate-500">
+                        Target time: <strong>{new Date(post.scheduledAt).toLocaleString('en-IN')}</strong>
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => copyCaption(post.id, caption)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-stone-50"
+                  >
+                    <Copy className="h-3.5 w-3.5" /> {copiedId === post.id ? 'Copied!' : 'Copy Caption'}
+                  </button>
+                </div>
+
+                {post.manualMusicCue && (
+                  <div className="flex items-start gap-2 rounded-xl border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-900">
+                    <Music className="mt-0.5 h-4 w-4 shrink-0" />
+                    <div>
+                      <p className="font-extrabold">Audio / Instagram Music Cue</p>
+                      <p>{post.manualMusicCue}</p>
+                    </div>
+                  </div>
+                )}
+
+                <p className="rounded-xl bg-stone-50 p-3 text-xs whitespace-pre-line text-slate-800">{caption}</p>
+
+                {rules.length > 0 && (
+                  <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs">
+                    <p className="flex items-center gap-1.5 font-extrabold text-slate-800">
+                      <ShieldCheck className="h-4 w-4 text-teal-700" /> Brand Rulebook Checklist ({post.format})
+                    </p>
+                    <ul className="mt-1 list-disc pl-5 text-slate-600">
+                      {rules.map((r) => (
+                        <li key={r}>{r}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 border-t border-stone-100 pt-3 text-xs">
+                  <input
+                    placeholder="Paste live post URL after uploading (optional)"
+                    value={liveUrls[post.id] ?? ''}
+                    onChange={(e) => setLiveUrls((p) => ({ ...p, [post.id]: e.target.value }))}
+                    className="min-w-60 flex-1 rounded-xl border border-stone-300 px-3 py-2"
+                  />
+                  <input
+                    placeholder="Poster note (e.g. music track attached)"
+                    value={notes[post.id] ?? ''}
+                    onChange={(e) => setNotes((p) => ({ ...p, [post.id]: e.target.value }))}
+                    className="min-w-48 flex-1 rounded-xl border border-stone-300 px-3 py-2"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => markManualPosted(post.id, liveUrls[post.id], notes[post.id])}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 font-bold text-white hover:bg-emerald-800"
+                  >
+                    <CheckCircle2 className="h-4 w-4" /> Mark Posted
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

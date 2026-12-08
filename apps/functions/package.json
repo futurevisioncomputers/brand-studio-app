@@ -1,0 +1,20 @@
+{
+  "name": "@brand-studio/functions",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./lib/index.js",
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@brand-studio/shared": "*",
+    "firebase-admin": "^13.4.0",
+    "firebase-functions": "^6.3.2"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  }
+}

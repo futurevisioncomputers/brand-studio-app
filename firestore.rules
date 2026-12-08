@@ -1,0 +1,106 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return signedIn() && userDoc().status == 'active';
+    }
+
+    function isAdmin() {
+      return isActiveUser() && userDoc().role == 'admin';
+    }
+
+    function isManager() {
+      return isActiveUser() && userDoc().role == 'manager';
+    }
+
+    function canAccessBrand(brandId) {
+      return isActiveUser() && (
+        isAdmin() ||
+        ((isManager() || userDoc().role == 'poster') && userDoc().assignedBrandIds.size() == 0) ||
+        brandId in userDoc().assignedBrandIds
+      );
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin() || isManager());
+      allow write: if isAdmin();
+    }
+
+    match /brands/{brandId} {
+      allow read: if canAccessBrand(brandId);
+      allow create: if isAdmin() || isManager();
+      allow update: if canAccessBrand(brandId) && (isAdmin() || isManager());
+      allow delete: if isAdmin();
+
+      // OAuth tokens & platform credentials are Admin-SDK only (never readable by browsers).
+      match /socialSecrets/{platform} {
+        allow read, write: if false;
+      }
+
+      // Public-safe token summary (masked lastFour, account label, expiry date).
+      match /socialConnectionStatus/{platform} {
+        allow read: if canAccessBrand(brandId);
+        allow write: if false;
+      }
+    }
+
+    match /socialOAuth/{state} {
+      allow read, write: if false;
+    }
+
+    match /socialPosts/{postId} {
+      allow read: if canAccessBrand(resource.data.brandId);
+
+      // Brand managers can only propose pending drafts; managers/admins can create any non-live state.
+      allow create: if canAccessBrand(request.resource.data.brandId) && (
+        (isAdmin() || isManager())
+        || (userDoc().role == 'brand_manager' && request.resource.data.status == 'pending')
+      );
+
+      allow update: if canAccessBrand(resource.data.brandId)
+        && request.resource.data.brandId == resource.data.brandId
+        && (
+          (isAdmin() || isManager())
+          || (userDoc().role == 'brand_manager'
+              && resource.data.status == 'pending'
+              && request.resource.data.status == 'pending')
+          || (userDoc().role == 'poster'
+              && resource.data.status == 'manual_queue'
+              && request.resource.data.status in ['posted', 'failed']
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'manualLiveUrl', 'posterNote', 'postedBy', 'updatedAt']))
+        );
+
+      allow delete: if canAccessBrand(resource.data.brandId) && (isAdmin() || isManager());
+    }
+
+    match /articles/{articleId} {
+      allow read: if canAccessBrand(resource.data.brandId);
+      allow create: if canAccessBrand(request.resource.data.brandId) && (
+        isAdmin() || isManager()
+        || (userDoc().role == 'brand_manager' && request.resource.data.status in ['draft', 'proposed'])
+      );
+      allow update: if canAccessBrand(resource.data.brandId)
+        && request.resource.data.brandId == resource.data.brandId
+        && (
+          isAdmin() || isManager()
+          || (userDoc().role == 'brand_manager'
+              && resource.data.status in ['draft', 'proposed']
+              && request.resource.data.status in ['draft', 'proposed'])
+        );
+      allow delete: if canAccessBrand(resource.data.brandId) && (isAdmin() || isManager());
+    }
+
+    match /reportSnapshots/{reportId} {
+      allow read: if canAccessBrand(resource.data.brandId);
+      allow write: if false;
+    }
+  }
+}

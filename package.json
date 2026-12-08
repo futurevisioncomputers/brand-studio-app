@@ -1,0 +1,16 @@
+{
+  "name": "brand-studio-app",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/shared",
+    "apps/web",
+    "apps/functions"
+  ],
+  "scripts": {
+    "dev": "npm --workspace=@brand-studio/web run dev",
+    "build": "npm --workspace=@brand-studio/shared run build && npm --workspace=@brand-studio/web run build && npm --workspace=@brand-studio/functions run build",
+    "test": "npm --workspace=@brand-studio/shared run test && npm --workspace=@brand-studio/web run test && npm --workspace=@brand-studio/functions run test",
+    "typecheck": "npm --workspace=@brand-studio/shared run typecheck && npm --workspace=@brand-studio/web run typecheck && npm --workspace=@brand-studio/functions run typecheck"
+  }
+}
