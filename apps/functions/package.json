@@ -1,7 +1,11 @@
 {
   "name": "@brand-studio/functions",
   "version": "0.1.0",
+  "private": true,
   "type": "module",
+  "engines": {
+    "node": "22"
+  },
   "main": "./lib/index.js",
   "scripts": {
     "build": "tsc --noEmit && esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=lib/index.js --external:firebase-admin --external:firebase-admin/* --external:firebase-functions --external:firebase-functions/* --external:node:*",
