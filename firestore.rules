@@ -56,8 +56,12 @@ service cloud.firestore {
       allow update: if isBrandAdminOrManager(brandId);
       allow delete: if isGlobalAdmin();
 
-      // OAuth tokens & platform credentials are Admin-SDK only (never readable by browsers).
+      // OAuth tokens & webhook secrets are Admin-SDK only (never readable by browsers).
       match /socialSecrets/{platform} {
+        allow read, write: if false;
+      }
+
+      match /integrationSecrets/{integration} {
         allow read, write: if false;
       }
 
@@ -123,14 +127,23 @@ service cloud.firestore {
 
     match /trackedLinks/{code} {
       allow read: if canAccessBrand(resource.data.brandId);
-      allow create, update: if canAccessBrand(request.resource.data.brandId)
-        && roleForBrand(request.resource.data.brandId) in ['admin', 'manager', 'brand_manager'];
+      allow create: if canAccessBrand(request.resource.data.brandId)
+        && roleForBrand(request.resource.data.brandId) in ['admin', 'manager', 'brand_manager']
+        && request.resource.data.clicks == 0;
+      allow update: if canAccessBrand(resource.data.brandId)
+        && roleForBrand(resource.data.brandId) in ['admin', 'manager', 'brand_manager']
+        && request.resource.data.brandId == resource.data.brandId
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['clicks', 'code']);
       allow delete: if isBrandAdminOrManager(resource.data.brandId);
     }
 
-    match /linkClicks/{clickId} {
+    match /dailyLinkClicks/{dayKey} {
       allow read: if canAccessBrand(resource.data.brandId);
       allow write: if false;
+    }
+
+    match /enquiryRateLimits/{key} {
+      allow read, write: if false;
     }
 
     match /enquiries/{enquiryId} {

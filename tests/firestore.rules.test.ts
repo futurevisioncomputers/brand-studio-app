@@ -11,7 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
 
 let testEnv: RulesTestEnvironment;
 
-describe('Firestore security rules (per-brand RBAC)', () => {
+describe('Firestore security rules (per-brand RBAC + Phase 2 collections)', () => {
   beforeAll(async () => {
     const rules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
     testEnv = await initializeTestEnvironment({
@@ -46,6 +46,7 @@ describe('Firestore security rules (per-brand RBAC)', () => {
       await setDoc(doc(db, 'brands/nerdit'), { name: 'NERDIT', active: true });
 
       await setDoc(doc(db, 'brands/akruti-sarees/socialSecrets/instagram'), { accessToken: 'SECRET_TOKEN' });
+      await setDoc(doc(db, 'brands/akruti-sarees/integrationSecrets/shopify'), { webhookSecret: 'SHOPIFY_SECRET' });
 
       await setDoc(doc(db, 'socialPosts/post-akruti-pending'), {
         brandId: 'akruti-sarees',
@@ -62,6 +63,45 @@ describe('Firestore security rules (per-brand RBAC)', () => {
         title: 'Pending Shaurya Post',
         status: 'pending',
       });
+
+      await setDoc(doc(db, 'trackedLinks/link-nerdit'), {
+        code: 'link-nerdit',
+        brandId: 'nerdit',
+        destinationUrl: 'https://nerdit.in',
+        clicks: 42,
+      });
+      await setDoc(doc(db, 'trackedLinks/link-akruti'), {
+        code: 'link-akruti',
+        brandId: 'akruti-sarees',
+        destinationUrl: 'https://akrutiwholesale.com',
+        clicks: 7,
+      });
+      await setDoc(doc(db, 'dailyLinkClicks/link-akruti_2026-12-08'), {
+        brandId: 'akruti-sarees',
+        code: 'link-akruti',
+        date: '2026-12-08',
+        clicks: 7,
+      });
+      await setDoc(doc(db, 'enquiries/enq-akruti'), {
+        brandId: 'akruti-sarees',
+        customerName: 'Kavita',
+        status: 'new',
+      });
+      await setDoc(doc(db, 'enquiries/enq-nerdit'), {
+        brandId: 'nerdit',
+        customerName: 'Rohan',
+        status: 'new',
+      });
+      await setDoc(doc(db, 'festivals/fest-akruti'), {
+        brandId: 'akruti-sarees',
+        name: 'Bridal Peak',
+        date: '2026-12-12',
+      });
+      await setDoc(doc(db, 'festivals/fest-shaurya'), {
+        brandId: 'shaurya-creation',
+        name: 'Winter Drop',
+        date: '2026-12-14',
+      });
     });
   });
 
@@ -72,27 +112,29 @@ describe('Firestore security rules (per-brand RBAC)', () => {
     await assertFails(getDoc(doc(emptyPoster, 'socialPosts/post-shaurya-manual')));
   });
 
-  it('allows global manager to read all brands and approve posts, but blocks socialSecrets', async () => {
+  it('allows global manager to read all brands and approve posts, but blocks secrets & rate limits', async () => {
     const manager = testEnv.authenticatedContext('u-manager').firestore();
     await assertSucceeds(getDoc(doc(manager, 'brands/nerdit')));
     await assertSucceeds(getDoc(doc(manager, 'brands/akruti-sarees')));
     await assertSucceeds(updateDoc(doc(manager, 'socialPosts/post-akruti-pending'), { status: 'scheduled' }));
+    await assertSucceeds(setDoc(doc(manager, 'festivals/fest-new'), { brandId: 'nerdit', name: 'Launch', date: '2026-12-20' }));
+
     await assertFails(getDoc(doc(manager, 'brands/akruti-sarees/socialSecrets/instagram')));
+    await assertFails(getDoc(doc(manager, 'brands/akruti-sarees/integrationSecrets/shopify')));
+    await assertFails(setDoc(doc(manager, 'dailyLinkClicks/fake'), { brandId: 'nerdit', clicks: 999 }));
+    await assertFails(getDoc(doc(manager, 'enquiryRateLimits/rl-1')));
   });
 
   it('enforces per-brand mixed roles (brand_manager on Akruti, poster on Shaurya)', async () => {
     const mixed = testEnv.authenticatedContext('u-mixed').firestore();
 
-    // Unassigned brand blocked
     await assertFails(getDoc(doc(mixed, 'brands/nerdit')));
 
-    // On Akruti Sarees (brand_manager): can propose pending, CANNOT approve/schedule
     await assertSucceeds(getDoc(doc(mixed, 'brands/akruti-sarees')));
     await assertSucceeds(setDoc(doc(mixed, 'socialPosts/new-akruti'), { brandId: 'akruti-sarees', status: 'pending' }));
     await assertFails(setDoc(doc(mixed, 'socialPosts/bad-akruti'), { brandId: 'akruti-sarees', status: 'scheduled' }));
     await assertFails(updateDoc(doc(mixed, 'socialPosts/post-akruti-pending'), { status: 'scheduled' }));
 
-    // On Shaurya Creation (poster): CANNOT propose or approve, CAN mark manual_queue -> posted
     await assertSucceeds(getDoc(doc(mixed, 'brands/shaurya-creation')));
     await assertFails(setDoc(doc(mixed, 'socialPosts/new-shaurya'), { brandId: 'shaurya-creation', status: 'pending' }));
     await assertFails(updateDoc(doc(mixed, 'socialPosts/post-shaurya-pending'), { status: 'posted' }));
@@ -108,5 +150,44 @@ describe('Firestore security rules (per-brand RBAC)', () => {
         updatedAt: '2026-12-08T14:00:00Z',
       }),
     );
+  });
+
+  it('prevents cross-brand trackedLinks hijack, click tampering, and protects enquiries & festivals', async () => {
+    const mixed = testEnv.authenticatedContext('u-mixed').firestore();
+
+    // Akruti brand_manager CANNOT take over NERDIT's tracked link or reset its clicks
+    await assertFails(
+      updateDoc(doc(mixed, 'trackedLinks/link-nerdit'), {
+        brandId: 'akruti-sarees',
+        destinationUrl: 'https://evil.example',
+        clicks: 0,
+      }),
+    );
+    await assertFails(updateDoc(doc(mixed, 'trackedLinks/link-akruti'), { clicks: 0 }));
+    await assertFails(setDoc(doc(mixed, 'trackedLinks/bad-clicks'), { code: 'bad-clicks', brandId: 'akruti-sarees', clicks: 50 }));
+
+    // Akruti brand_manager CAN create own link with clicks: 0 and update destinationUrl
+    await assertSucceeds(
+      setDoc(doc(mixed, 'trackedLinks/ak-new'), {
+        code: 'ak-new',
+        brandId: 'akruti-sarees',
+        destinationUrl: 'https://akrutiwholesale.com',
+        clicks: 0,
+      }),
+    );
+    await assertSucceeds(updateDoc(doc(mixed, 'trackedLinks/link-akruti'), { destinationUrl: 'https://akrutiwholesale.com/bridal' }));
+
+    // Enquiries & Festivals isolation
+    await assertSucceeds(getDoc(doc(mixed, 'enquiries/enq-akruti')));
+    await assertSucceeds(updateDoc(doc(mixed, 'enquiries/enq-akruti'), { status: 'contacted' }));
+    await assertFails(getDoc(doc(mixed, 'enquiries/enq-nerdit')));
+
+    // brand_manager & poster CANNOT mutate festivals; poster CANNOT read enquiries
+    await assertSucceeds(getDoc(doc(mixed, 'festivals/fest-akruti')));
+    await assertSucceeds(getDoc(doc(mixed, 'festivals/fest-shaurya')));
+    await assertFails(setDoc(doc(mixed, 'festivals/fest-new'), { brandId: 'akruti-sarees', name: 'Test', date: '2026-12-20' }));
+
+    const poster = testEnv.authenticatedContext('u-mixed').firestore();
+    await assertFails(setDoc(doc(poster, 'festivals/fest-shaurya-new'), { brandId: 'shaurya-creation', name: 'Test', date: '2026-12-20' }));
   });
 });

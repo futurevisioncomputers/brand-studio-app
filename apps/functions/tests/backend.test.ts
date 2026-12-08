@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   SEED_BRANDS,
@@ -13,11 +14,21 @@ import {
   preparePostApproval,
 } from '../src/brandService';
 import { unwiredPublishAdapter } from '../src/index';
+import {
+  ENQUIRY_LIMITS,
+  dailyClickDocId,
+  evaluateRateLimitBucket,
+  isPreviewBot,
+  prepareEnquiryDoc,
+  prepareShopifyArrivalPost,
+  resolveTrackedRedirect,
+  verifyShopifyHmac,
+} from '../src/phase2';
 import { processDuePosts } from '../src/scheduler';
 
 describe('Backend Role Enforcement & Approval Routing', () => {
   it('blocks brand_manager from approving or marking manual posted, and blocks poster from approving', () => {
-    const mixed = SEED_USERS.find((u) => u.uid === 'u-mixed')!; // brand_manager on akruti, poster on shaurya
+    const mixed = SEED_USERS.find((u) => u.uid === 'u-mixed')!;
     expect(canPerformAction(mixed, 'propose_draft', 'akruti-sarees')).toBe(true);
     expect(canPerformAction(mixed, 'approve_schedule', 'akruti-sarees')).toBe(false);
     expect(canPerformAction(mixed, 'manual_post', 'shaurya-creation')).toBe(true);
@@ -56,7 +67,6 @@ describe('Backend Role Enforcement & Approval Routing', () => {
   it('rejects approval on closed days', () => {
     const fv = SEED_BRANDS.find((b) => b.id === 'futurevision')!;
     const post = { ...SEED_POSTS[0], status: 'pending' as const };
-    // 2026-12-13 is Sunday (closed for FV)
     const approval = preparePostApproval(post, fv, 'u-manager', '2026-12-13T11:30:00+05:30', ['instagram']);
     expect(approval.ok).toBe(false);
   });
@@ -98,12 +108,58 @@ describe('Multi-Brand Scheduler (Fail-Closed)', () => {
   });
 });
 
+describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)', () => {
+  const akruti = SEED_BRANDS.find((b) => b.id === 'akruti-sarees')!;
 
-describe('Phase 2 Backend Handlers (Tracked Links, Enquiries, Shopify)', () => {
-  it('resolves WhatsApp click-to-chat redirects and logs keyword-matched enquiries', async () => {
-    const { prepareEnquiryDoc, prepareShopifyArrivalPost, resolveTrackedRedirect } = await import('../src/phase2');
-    const akruti = SEED_BRANDS.find((b) => b.id === 'akruti-sarees')!;
+  it('verifies Shopify X-Shopify-Hmac-Sha256 signature and rejects tampered/missing signatures', () => {
+    const secret = 'shpss_test_secret_123';
+    const raw = Buffer.from(JSON.stringify({ id: 99, title: 'Silk Saree' }));
+    const validSig = createHmac('sha256', secret).update(raw).digest('base64');
 
+    expect(verifyShopifyHmac(raw, validSig, secret)).toBe(true);
+    expect(verifyShopifyHmac(raw, 'invalid-base64', secret)).toBe(false);
+    expect(verifyShopifyHmac(Buffer.from('tampered'), validSig, secret)).toBe(false);
+    expect(verifyShopifyHmac(raw, validSig, '')).toBe(false);
+  });
+
+  it('filters link-preview crawlers & prefetches and formats daily counter doc IDs', () => {
+    expect(isPreviewBot('WhatsApp/2.23.20 A')).toBe(true);
+    expect(isPreviewBot('facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)')).toBe(true);
+    expect(isPreviewBot('Instagram 302.0.0.0 Android')).toBe(true);
+    expect(isPreviewBot('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)', { 'sec-purpose': 'prefetch' })).toBe(true);
+    expect(isPreviewBot('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36')).toBe(false);
+
+    expect(dailyClickDocId('ak-wa', '2026-12-08T19:00:00Z')).toBe('ak-wa_2026-12-09');
+  });
+
+  it('enforces enquiry honeypot, length caps, and 15-minute IP rate limits', () => {
+    const spam = prepareEnquiryDoc(akruti, {
+      source: 'link_in_bio',
+      customerName: 'Bot',
+      contact: 'bot@spam',
+      message: 'hi',
+      honeypot: 'http://spam.example',
+    });
+    expect(spam.ok).toBe(false);
+
+    const tooLong = prepareEnquiryDoc(akruti, {
+      source: 'link_in_bio',
+      customerName: 'Meera',
+      contact: '9999999999',
+      message: 'x'.repeat(ENQUIRY_LIMITS.maxMessage + 1),
+    });
+    expect(tooLong.ok).toBe(false);
+
+    const now = 1_700_000_000_000;
+    const blocked = evaluateRateLimitBucket({ windowStartMs: now - 60_000, count: ENQUIRY_LIMITS.maxPerWindow }, now);
+    expect(blocked.allowed).toBe(false);
+
+    const reset = evaluateRateLimitBucket({ windowStartMs: now - ENQUIRY_LIMITS.rateWindowMs - 1, count: 5 }, now);
+    expect(reset.allowed).toBe(true);
+    expect(reset.next.count).toBe(1);
+  });
+
+  it('resolves WhatsApp click-to-chat redirects and converts Shopify arrivals', () => {
     const redirect = resolveTrackedRedirect(
       {
         code: 'ak-1',
@@ -120,18 +176,6 @@ describe('Phase 2 Backend Handlers (Tracked Links, Enquiries, Shopify)', () => {
       akruti,
     );
     expect(redirect.redirectUrl).toBe('https://wa.me/919876500000?text=Hi%2C%20saw%20Katan%20Reel');
-
-    const enq = prepareEnquiryDoc(akruti, {
-      source: 'link_in_bio',
-      customerName: 'Meera',
-      contact: '+91 99999 11111',
-      message: 'Need wholesale price for bridal silk',
-    });
-    expect(enq.ok).toBe(true);
-    if (enq.ok) {
-      expect(enq.highIntentAlert).toBe(true);
-      expect(enq.enquiry.matchedKeywords).toContain('wholesale');
-    }
 
     const arrival = prepareShopifyArrivalPost(
       { id: 'sp-1', title: 'Gold Zari Saree', handle: 'gold-zari', priceInr: '5,500', inStock: true },

@@ -12,7 +12,16 @@ import {
 } from '@brand-studio/shared';
 import { HttpError, requireAction } from './auth';
 import { markManualPostComplete, maskSecretSummary, preparePostApproval, type SecretPayload } from './brandService';
-import { prepareEnquiryDoc, prepareShopifyArrivalPost, resolveTrackedRedirect } from './phase2';
+import {
+  dailyClickDocId,
+  evaluateRateLimitBucket,
+  hashClientIp,
+  isPreviewBot,
+  prepareEnquiryDoc,
+  prepareShopifyArrivalPost,
+  resolveTrackedRedirect,
+  verifyShopifyHmac,
+} from './phase2';
 import { processDuePosts, type PublishAdapter } from './scheduler';
 
 if (!admin.apps.length) {
@@ -27,6 +36,36 @@ function sendError(res: { status: (code: number) => { json: (body: unknown) => v
     return;
   }
   res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Internal server error' });
+}
+
+function applyAllowedEnquiryCors(
+  req: { headers: Record<string, unknown>; method: string },
+  res: { set: (k: string, v: string) => void; status: (n: number) => { send: (b: string) => void } },
+  brandWebsite?: string,
+): boolean {
+  const origin = String(req.headers.origin || '');
+  const envAllowed = String(process.env.ALLOWED_ENQUIRY_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allowed = new Set<string>(envAllowed);
+  if (brandWebsite) {
+    try {
+      allowed.add(new URL(brandWebsite).origin);
+    } catch {
+      // ignore invalid website URL
+    }
+  }
+  if (origin && (allowed.has(origin) || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
+    res.set('Access-Control-Allow-Origin', origin);
+  }
+  res.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.set('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') {
+    res.status(204).send('');
+    return true;
+  }
+  return false;
 }
 
 /** Brand CRUD + creative rulebook endpoint (multi-tenant by brandId). */
@@ -174,8 +213,7 @@ export const runScheduledSocialPosts = onSchedule('every 15 minutes', async () =
   );
 });
 
-
-/** Public tracked-link & WhatsApp click-to-chat redirector (`/l/:code`). */
+/** Public tracked-link redirector (`/l/:code`): ignores preview bots and aggregates one doc per link per day. */
 export const trackRedirect = onRequest(async (req, res) => {
   const code = String(req.query.code || req.path.split('/').pop() || '').trim();
   if (!code) {
@@ -190,24 +228,60 @@ export const trackRedirect = onRequest(async (req, res) => {
   const link = linkSnap.data() as TrackedLink;
   const brand = (await db().doc(`brands/${link.brandId}`).get()).data() as BrandProfile | undefined;
   const { redirectUrl, clickEvent } = resolveTrackedRedirect(link, brand);
-  const nowIso = new Date().toISOString();
 
-  await Promise.all([
-    linkSnap.ref.update({ clicks: admin.firestore.FieldValue.increment(1) }),
-    db().collection('linkClicks').add({ ...clickEvent, at: nowIso }),
-  ]);
+  if (!isPreviewBot(String(req.headers['user-agent'] || ''), req.headers)) {
+    const nowIso = new Date().toISOString();
+    const dailyId = dailyClickDocId(code, nowIso);
+    const date = dailyId.slice(code.length + 1);
+    await Promise.all([
+      linkSnap.ref.update({ clicks: admin.firestore.FieldValue.increment(1) }),
+      db()
+        .doc(`dailyLinkClicks/${dailyId}`)
+        .set(
+          {
+            brandId: clickEvent.brandId,
+            code: clickEvent.code,
+            date,
+            ...(clickEvent.postId ? { postId: clickEvent.postId } : {}),
+            ...(clickEvent.platform ? { platform: clickEvent.platform } : {}),
+            clicks: admin.firestore.FieldValue.increment(1),
+            updatedAt: nowIso,
+          },
+          { merge: true },
+        ),
+    ]);
+  }
 
   res.redirect(302, redirectUrl);
 });
 
-/** Public Link-in-Bio / website enquiry intake with Speed-to-Lead keyword matching. */
-export const submitEnquiry = onRequest({ cors: true }, async (req, res) => {
+/** Public Link-in-Bio / website enquiry intake with restricted CORS, honeypot, length caps & IP rate limit. */
+export const submitEnquiry = onRequest(async (req, res) => {
   try {
     const brandId = String(req.body?.brandId || '').trim();
+    const brandSnap = brandId ? await db().doc(`brands/${brandId}`).get() : null;
+    const brand = brandSnap?.exists ? (brandSnap.data() as BrandProfile) : undefined;
+
+    if (applyAllowedEnquiryCors(req, res, brand?.website)) return;
+    if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
     if (!brandId) throw new HttpError(400, 'brandId is required.');
-    const brandSnap = await db().doc(`brands/${brandId}`).get();
-    if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
-    const brand = brandSnap.data() as BrandProfile;
+    if (!brand) throw new HttpError(404, 'Brand not found.');
+
+    const clientIp = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+    const rateRef = db().doc(`enquiryRateLimits/${brandId}_${hashClientIp(clientIp)}`);
+    const nowMs = Date.now();
+    const allowed = await db().runTransaction(async (tx) => {
+      const snap = await tx.get(rateRef);
+      const resBucket = evaluateRateLimitBucket(
+        snap.data() as { windowStartMs: number; count: number } | undefined,
+        nowMs,
+      );
+      if (resBucket.allowed) {
+        tx.set(rateRef, resBucket.next);
+      }
+      return resBucket.allowed;
+    });
+    if (!allowed) throw new HttpError(429, 'Too many enquiry submissions. Please try again later.');
 
     const prepared = prepareEnquiryDoc(brand, {
       source: req.body?.source || 'link_in_bio',
@@ -216,6 +290,7 @@ export const submitEnquiry = onRequest({ cors: true }, async (req, res) => {
       customerName: String(req.body?.customerName || ''),
       contact: String(req.body?.contact || ''),
       message: String(req.body?.message || ''),
+      honeypot: typeof req.body?.website_hp === 'string' ? req.body.website_hp : undefined,
     });
     if (!prepared.ok) throw new HttpError(400, prepared.error);
 
@@ -231,20 +306,32 @@ export const submitEnquiry = onRequest({ cors: true }, async (req, res) => {
   }
 });
 
-/** Shopify new-arrival webhook -> creates pending draft post (or flags sold-out). */
+/** Shopify new-arrival webhook -> verifies X-Shopify-Hmac-Sha256 before creating an idempotent draft post. */
 export const shopifyWebhook = onRequest(async (req, res) => {
   try {
     const brandId = String(req.query.brandId || '').trim();
     if (!brandId) throw new HttpError(400, 'brandId is required.');
-    const brandSnap = await db().doc(`brands/${brandId}`).get();
+
+    const [brandSnap, secretSnap] = await Promise.all([
+      db().doc(`brands/${brandId}`).get(),
+      db().doc(`brands/${brandId}/integrationSecrets/shopify`).get(),
+    ]);
     if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+
+    const secret = String(secretSnap.data()?.webhookSecret || '');
+    const hmacHeader = String(req.headers['x-shopify-hmac-sha256'] || '');
+    const rawBody = req.rawBody ?? JSON.stringify(req.body || {});
+    if (!verifyShopifyHmac(rawBody, hmacHeader, secret)) {
+      throw new HttpError(401, 'Invalid Shopify webhook signature.');
+    }
 
     const product = req.body as ShopifyProductInput;
     if (!product?.id || !product?.title) throw new HttpError(400, 'Invalid Shopify product payload.');
 
     const draft = prepareShopifyArrivalPost(product, brandSnap.data() as BrandProfile);
-    const ref = await db().collection('socialPosts').add(draft);
-    res.status(200).json({ ok: true, postId: ref.id, status: draft.status });
+    const postId = `shopify-${brandId}-${toSlug(String(product.id)) || Date.now()}`;
+    await db().doc(`socialPosts/${postId}`).set(draft, { merge: true });
+    res.status(200).json({ ok: true, postId, status: draft.status });
   } catch (err) {
     sendError(res, err);
   }
