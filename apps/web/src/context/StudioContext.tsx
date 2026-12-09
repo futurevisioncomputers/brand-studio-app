@@ -984,16 +984,18 @@ export function StudioProvider({ children }: { children: ReactNode }) {
             platform: input.platform,
           })
         : input.destinationUrl;
+    const phoneVal = input.whatsappPhone?.trim() || brand?.whatsappNumber?.trim();
+    const prefillVal = input.prefillMessage?.trim();
     const link: TrackedLink = {
       code,
       brandId: input.brandId,
       label: input.label.trim(),
-      postId: input.postId,
-      platform: input.platform,
+      ...(input.postId ? { postId: input.postId } : {}),
+      ...(input.platform ? { platform: input.platform } : {}),
       targetType: input.targetType,
       destinationUrl: dest,
-      whatsappPhone: input.whatsappPhone?.trim() || brand?.whatsappNumber,
-      prefillMessage: input.prefillMessage?.trim(),
+      ...(phoneVal ? { whatsappPhone: phoneVal } : {}),
+      ...(prefillVal ? { prefillMessage: prefillVal } : {}),
       utmCampaign,
       showInBio: Boolean(input.showInBio),
       clicks: 0,

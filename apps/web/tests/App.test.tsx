@@ -4,7 +4,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import LoginScreen from '../src/components/LoginScreen';
-import { buildBrandMediaStoragePath, resolveQueryMode } from '../src/services/cloudStore';
+import { buildBrandMediaStoragePath, resolveQueryMode, stripUndefined } from '../src/services/cloudStore';
 
 describe('Brand Studio Graphical App', () => {
   beforeEach(() => {
@@ -220,5 +220,21 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getByText(/Future Vision Computers Institute — Vesu/i)).toBeInTheDocument();
     expect(screen.getByText(/Future Vision Computers Institute — Citylight/i)).toBeInTheDocument();
     expect(screen.getByText(/Future Vision Computers Institute — Pal/i)).toBeInTheDocument();
+  });
+
+  it('strips nested and top-level undefined keys before Firestore writes', () => {
+    const cleaned = stripUndefined({
+      code: 'sc-123',
+      postId: undefined,
+      whatsappPhone: undefined,
+      nested: { a: 1, b: undefined },
+      arr: [{ x: 'ok', y: undefined }],
+    });
+    expect(cleaned).toEqual({
+      code: 'sc-123',
+      nested: { a: 1 },
+      arr: [{ x: 'ok' }],
+    });
+    expect('postId' in cleaned).toBe(false);
   });
 });

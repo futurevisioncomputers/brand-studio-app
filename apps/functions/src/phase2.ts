@@ -139,8 +139,8 @@ export function prepareEnquiryDoc(
     enquiry: {
       brandId: brand.id,
       source: input.source,
-      sourcePostId: input.sourcePostId,
-      platform: input.platform,
+      ...(input.sourcePostId ? { sourcePostId: input.sourcePostId } : {}),
+      ...(input.platform ? { platform: input.platform } : {}),
       customerName,
       contact,
       message,

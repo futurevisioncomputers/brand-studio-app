@@ -70,6 +70,23 @@ export function resolveQueryMode(profile: UserProfile): {
   };
 }
 
+/** Recursively removes `undefined` properties so Firestore setDoc/updateDoc never throw. */
+export function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefined(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
 /** Sanitizes a filename before writing to `brands/{brandId}/media/...` in Cloud Storage. */
 export function buildBrandMediaStoragePath(brandId: string, filename: string, nowMs = Date.now()): string {
   const cleanBrand = brandId.replace(/[^a-z0-9-_]/gi, '') || 'brand';
@@ -324,17 +341,17 @@ export async function cloudCreateBrand(brand: BrandProfile): Promise<void> {
   }
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
-  await setDoc(doc(clients.db, 'brands', brand.id), brand);
+  await setDoc(doc(clients.db, 'brands', brand.id), stripUndefined(brand));
 }
 
 export async function cloudUpdateBrand(brandId: string, patch: Partial<BrandProfile>): Promise<void> {
   if (functionsBaseUrl) {
-    await callCloudFunction('brandApi', { brandId, patch });
+    await callCloudFunction('brandApi', { brandId, patch: stripUndefined(patch) });
     return;
   }
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
-  await updateDoc(doc(clients.db, 'brands', brandId), { ...patch, updatedAt: new Date().toISOString() });
+  await updateDoc(doc(clients.db, 'brands', brandId), stripUndefined({ ...patch, updatedAt: new Date().toISOString() }));
 }
 
 export async function cloudConnectSocial(
@@ -401,7 +418,7 @@ export async function cloudSyncPublicBio(brandId: string): Promise<void> {
 export async function cloudCreatePost(post: SocialPost): Promise<void> {
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
-  await setDoc(doc(clients.db, 'socialPosts', post.id), post);
+  await setDoc(doc(clients.db, 'socialPosts', post.id), stripUndefined(post));
 }
 
 export async function cloudApprovePost(
@@ -447,31 +464,31 @@ export async function cloudMarkManualPosted(
   }
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
-  await updateDoc(doc(clients.db, 'socialPosts', postId), patch);
+  await updateDoc(doc(clients.db, 'socialPosts', postId), stripUndefined(patch));
 }
 
 export async function cloudUpdatePost(postId: string, patch: Partial<SocialPost>): Promise<void> {
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
-  await updateDoc(doc(clients.db, 'socialPosts', postId), patch);
+  await updateDoc(doc(clients.db, 'socialPosts', postId), stripUndefined(patch));
 }
 
 export async function cloudSaveArticle(article: BrandArticle): Promise<void> {
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
-  await setDoc(doc(clients.db, 'articles', article.id), article);
+  await setDoc(doc(clients.db, 'articles', article.id), stripUndefined(article));
 }
 
 export async function cloudUpdateArticle(articleId: string, patch: Partial<BrandArticle>): Promise<void> {
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
-  await updateDoc(doc(clients.db, 'articles', articleId), patch);
+  await updateDoc(doc(clients.db, 'articles', articleId), stripUndefined(patch));
 }
 
 export async function cloudCreateTrackedLink(link: TrackedLink): Promise<void> {
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
-  await setDoc(doc(clients.db, 'trackedLinks', link.code), link);
+  await setDoc(doc(clients.db, 'trackedLinks', link.code), stripUndefined(link));
   if (link.showInBio && functionsBaseUrl) {
     await cloudSyncPublicBio(link.brandId);
   }
@@ -493,7 +510,7 @@ export async function cloudUpdateTrackedLinkShowInBio(
 export async function cloudCreateEnquiry(enquiry: Enquiry): Promise<void> {
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
-  await setDoc(doc(clients.db, 'enquiries', enquiry.id), enquiry);
+  await setDoc(doc(clients.db, 'enquiries', enquiry.id), stripUndefined(enquiry));
 }
 
 export async function cloudUpdateEnquiryStatus(enquiryId: string, status: EnquiryStatus): Promise<void> {
@@ -505,7 +522,7 @@ export async function cloudUpdateEnquiryStatus(enquiryId: string, status: Enquir
 export async function cloudAddFestival(festival: FestivalEvent): Promise<void> {
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
-  await setDoc(doc(clients.db, 'festivals', festival.id), festival);
+  await setDoc(doc(clients.db, 'festivals', festival.id), stripUndefined(festival));
 }
 
 export async function cloudSaveShopifyWebhook(
