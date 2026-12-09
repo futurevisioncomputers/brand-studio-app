@@ -372,6 +372,31 @@ export async function cloudPublishPostNow(brandId: string, postId: string): Prom
   });
 }
 
+export async function cloudResolveStartedPlatform(
+  brandId: string,
+  postId: string,
+  platform: SocialPlatform,
+  resolution: 'not_posted' | 'mark_posted',
+  livePostId?: string,
+): Promise<{ patch: Partial<SocialPost> }> {
+  return callCloudFunction<{ patch: Partial<SocialPost> }>('socialApi', {
+    action: 'resolve-started-platform',
+    brandId,
+    postId,
+    platform,
+    resolution,
+    ...(livePostId?.trim() ? { livePostId: livePostId.trim() } : {}),
+  });
+}
+
+export async function cloudSyncPublicBio(brandId: string): Promise<void> {
+  if (!functionsBaseUrl) return;
+  await callCloudFunction('brandApi', {
+    action: 'sync-public-bio',
+    brandId,
+  });
+}
+
 export async function cloudCreatePost(post: SocialPost): Promise<void> {
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
@@ -446,6 +471,22 @@ export async function cloudCreateTrackedLink(link: TrackedLink): Promise<void> {
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
   await setDoc(doc(clients.db, 'trackedLinks', link.code), link);
+  if (link.showInBio && functionsBaseUrl) {
+    await cloudSyncPublicBio(link.brandId);
+  }
+}
+
+export async function cloudUpdateTrackedLinkShowInBio(
+  code: string,
+  brandId: string,
+  showInBio: boolean,
+): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await updateDoc(doc(clients.db, 'trackedLinks', code), { showInBio });
+  if (functionsBaseUrl) {
+    await cloudSyncPublicBio(brandId);
+  }
 }
 
 export async function cloudCreateEnquiry(enquiry: Enquiry): Promise<void> {

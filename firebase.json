@@ -25,6 +25,13 @@
         }
       },
       {
+        "source": "/api/publicBio/**",
+        "function": {
+          "functionId": "publicBio",
+          "region": "asia-south1"
+        }
+      },
+      {
         "source": "/api/submitEnquiry",
         "function": {
           "functionId": "submitEnquiry",

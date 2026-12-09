@@ -156,6 +156,7 @@ export interface LinkInBioItem {
 }
 
 export interface LinkInBioConfig {
+  published?: boolean;
   headline: string;
   bio: string;
   whatsappCtaLabel: string;
@@ -221,6 +222,7 @@ export interface PostInsightsMetrics {
   saves?: number;
   views?: number;
   syncedAt?: string;
+  warning?: string;
 }
 
 export interface PlatformResult {
@@ -318,6 +320,7 @@ export interface TrackedLink {
   whatsappPhone?: string;
   prefillMessage?: string;
   utmCampaign: string;
+  showInBio?: boolean;
   clicks: number;
   createdAt: string;
 }
@@ -396,6 +399,7 @@ export interface PublicBioData {
   id: string;
   name: string;
   slug: string;
+  published: boolean;
   industryLabel: string;
   website: string;
   handle: string;

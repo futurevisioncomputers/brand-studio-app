@@ -51,6 +51,7 @@ import {
   cloudGenerateMonthlyReport,
   cloudMarkManualPosted,
   cloudPublishPostNow,
+  cloudResolveStartedPlatform,
   cloudSaveArticle,
   cloudSaveReportEmailConfig,
   cloudSaveShopifyWebhook,
@@ -60,6 +61,7 @@ import {
   cloudUpdateBrand,
   cloudUpdateEnquiryStatus,
   cloudUpdatePost,
+  cloudUpdateTrackedLinkShowInBio,
   cloudUpsertUser,
   emptyCloudWorkspaceData,
   subscribeToBrandConnections,
@@ -212,6 +214,12 @@ interface StudioContextValue {
   createPost: (draft: Omit<SocialPost, 'id' | 'createdBy' | 'createdAt' | 'updatedAt' | 'results'>) => SocialPost;
   approvePost: (postId: string, scheduledAt?: string, forceManualQueue?: boolean) => void;
   publishPostNow: (postId: string) => Promise<void>;
+  resolveStartedPlatform: (
+    postId: string,
+    platform: SocialPlatform,
+    resolution: 'not_posted' | 'mark_posted',
+    livePostId?: string,
+  ) => Promise<void>;
   markManualPosted: (postId: string, liveUrl?: string, note?: string) => void;
   skipPost: (postId: string) => void;
   recycleWinnerPost: (postId: string) => void;
@@ -219,7 +227,8 @@ interface StudioContextValue {
   approveArticle: (articleId: string) => void;
   publishArticleToSite: (articleId: string) => void;
   addSyndicationLink: (articleId: string, target: ArticleSyndicationTarget, url: string) => void;
-  createTrackedLink: (input: { brandId: string; label: string; targetType: 'url' | 'whatsapp'; destinationUrl: string; whatsappPhone?: string; prefillMessage?: string; platform?: SocialPlatform; postId?: string }) => TrackedLink;
+  createTrackedLink: (input: { brandId: string; label: string; targetType: 'url' | 'whatsapp'; destinationUrl: string; whatsappPhone?: string; prefillMessage?: string; platform?: SocialPlatform; postId?: string; showInBio?: boolean }) => TrackedLink;
+  toggleTrackedLinkInBio: (code: string, showInBio: boolean) => void;
   recordTrackedClick: (code: string) => void;
   addEnquiry: (input: { brandId: string; source: EnquirySource; customerName: string; contact: string; message: string; platform?: SocialPlatform; sourcePostId?: string }) => Enquiry;
   updateEnquiryStatus: (id: string, status: EnquiryStatus) => void;
@@ -555,6 +564,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       leadKeywords: ['price', 'enquiry', 'details'],
       monthlyPackage: { postsTarget: 12, reelsTarget: 8, articlesTarget: 2 },
       linkInBio: {
+        published: false,
         headline: input.name.trim(),
         bio: input.industryLabel.trim() || 'Official links & catalogue',
         whatsappCtaLabel: 'Message on WhatsApp',
@@ -742,6 +752,47 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     );
   }
 
+  async function resolveStartedPlatform(
+    postId: string,
+    platform: SocialPlatform,
+    resolution: 'not_posted' | 'mark_posted',
+    livePostId?: string,
+  ): Promise<void> {
+    const target = posts.find((p) => p.id === postId);
+    if (!target) return;
+    if (isFirebaseConfigured) {
+      const res = await cloudResolveStartedPlatform(target.brandId, postId, platform, resolution, livePostId);
+      setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, ...res.patch } : p)));
+      return;
+    }
+    const now = new Date().toISOString();
+    const nextResults: SocialPost['results'] = { ...target.results };
+    if (resolution === 'not_posted') {
+      nextResults[platform] = {
+        status: 'failed',
+        error: 'Verified not posted by manager — ready to retry.',
+        at: now,
+      };
+    } else {
+      nextResults[platform] = {
+        status: 'posted',
+        postId: livePostId?.trim() || 'verified-manual',
+        at: now,
+      };
+    }
+    const targets = target.scheduledPlatforms?.length ? target.scheduledPlatforms : target.platforms;
+    const postedCount = targets.filter((p) => nextResults[p]?.status === 'posted').length;
+    const nextStatus: SocialPost['status'] =
+      postedCount === targets.length ? 'posted' : postedCount > 0 ? 'partial' : 'failed';
+    setPosts((prev) =>
+      prev.map((p) =>
+        p.id === postId
+          ? { ...p, status: nextStatus, results: nextResults, postingStartedAt: '', errorAlert: '', updatedAt: now }
+          : p,
+      ),
+    );
+  }
+
   function markManualPosted(postId: string, liveUrl?: string, note?: string) {
     const now = new Date().toISOString();
     const target = posts.find((p) => p.id === postId);
@@ -840,6 +891,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     prefillMessage?: string;
     platform?: SocialPlatform;
     postId?: string;
+    showInBio?: boolean;
   }): TrackedLink {
     const brand = brands.find((b) => b.id === input.brandId);
     const code = `${toSlug(brand?.slug || 'bs').slice(0, 4)}-${Date.now().toString(36).slice(-5)}`;
@@ -863,12 +915,21 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       whatsappPhone: input.whatsappPhone?.trim() || brand?.whatsappNumber,
       prefillMessage: input.prefillMessage?.trim(),
       utmCampaign,
+      showInBio: Boolean(input.showInBio),
       clicks: 0,
       createdAt: new Date().toISOString(),
     };
     setTrackedLinks((prev) => [link, ...prev]);
     runCloud(() => cloudCreateTrackedLink(link));
     return link;
+  }
+
+  function toggleTrackedLinkInBio(code: string, showInBio: boolean) {
+    const existing = trackedLinks.find((l) => l.code === code);
+    setTrackedLinks((prev) => prev.map((l) => (l.code === code ? { ...l, showInBio } : l)));
+    if (existing) {
+      runCloud(() => cloudUpdateTrackedLinkShowInBio(code, existing.brandId, showInBio));
+    }
   }
 
   function recordTrackedClick(code: string) {
@@ -1096,6 +1157,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         createPost,
         approvePost,
         publishPostNow,
+        resolveStartedPlatform,
         markManualPosted,
         skipPost,
         recycleWinnerPost,
@@ -1104,6 +1166,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         publishArticleToSite,
         addSyndicationLink,
         createTrackedLink,
+        toggleTrackedLinkInBio,
         recordTrackedClick,
         addEnquiry,
         updateEnquiryStatus,

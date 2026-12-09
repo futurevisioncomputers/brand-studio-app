@@ -4,7 +4,7 @@ import { Check, Copy, ExternalLink, MessageCircle, MousePointerClick, Plus, Tras
 import { useStudio } from '../context/StudioContext';
 
 export default function LinkInBioPage() {
-  const { visibleBrands, activeBrand, trackedLinks, can, updateBrand, createTrackedLink, recordTrackedClick } =
+  const { visibleBrands, activeBrand, trackedLinks, can, updateBrand, createTrackedLink, toggleTrackedLinkInBio, recordTrackedClick } =
     useStudio();
   const brand = activeBrand ?? visibleBrands[0];
 
@@ -14,7 +14,9 @@ export default function LinkInBioPage() {
   const [phone, setPhone] = useState('');
   const [prefill, setPrefill] = useState('');
   const [platform, setPlatform] = useState<SocialPlatform>('instagram');
+  const [showInBio, setShowInBio] = useState(false);
 
+  const [published, setPublished] = useState(false);
   const [whatsappNumber, setWhatsappNumber] = useState('');
   const [headline, setHeadline] = useState('');
   const [bioText, setBioText] = useState('');
@@ -29,6 +31,7 @@ export default function LinkInBioPage() {
 
   useEffect(() => {
     if (!brand) return;
+    setPublished(Boolean(brand.linkInBio.published));
     setWhatsappNumber(brand.whatsappNumber ?? '');
     setHeadline(brand.linkInBio.headline);
     setBioText(brand.linkInBio.bio);
@@ -55,10 +58,12 @@ export default function LinkInBioPage() {
       whatsappPhone: phone || whatsappNumber,
       prefillMessage: prefill,
       platform,
+      showInBio,
     });
     setLabel('');
     setDestUrl('');
     setPrefill('');
+    setShowInBio(false);
   }
 
   function handleAddShowcaseItem() {
@@ -85,13 +90,18 @@ export default function LinkInBioPage() {
     updateBrand(brand.id, {
       whatsappNumber: whatsappNumber.trim() || undefined,
       linkInBio: {
+        published,
         headline: headline.trim() || brand.name,
         bio: bioText.trim(),
         whatsappCtaLabel: ctaLabel.trim() || 'Message on WhatsApp',
         items,
       },
     });
-    setSavedMsg(`Saved live mini-site changes for ${publicPath}`);
+    setSavedMsg(
+      published
+        ? `Published live mini-site at ${publicPath} (10-min cache refreshed).`
+        : `Saved mini-site as unpublished/private (${publicPath} returns Not Found).`,
+    );
   }
 
   function copyPublicUrl() {
@@ -112,7 +122,18 @@ export default function LinkInBioPage() {
 
         {canEditMiniSite && (
           <form onSubmit={saveMiniSite} className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3 text-xs">
-            <h2 className="text-sm font-extrabold text-slate-900">Edit Hosted Mini-Site ({publicPath})</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-extrabold text-slate-900">Edit Hosted Mini-Site ({publicPath})</h2>
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-stone-300 bg-stone-50 px-3 py-1.5 font-bold text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={published}
+                  onChange={(e) => setPublished(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-stone-300"
+                />
+                <span>Publish page publicly ({published ? 'ON' : 'OFF'})</span>
+              </label>
+            </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block font-bold text-slate-700">
                 Mini-Site Headline
@@ -268,6 +289,16 @@ export default function LinkInBioPage() {
             />
           )}
 
+          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+            <input
+              type="checkbox"
+              checked={showInBio}
+              onChange={(e) => setShowInBio(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-stone-300"
+            />
+            Feature this link on public Link-in-Bio page (leave unchecked for single-post links)
+          </label>
+
           <button type="submit" className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 font-bold text-white">
             <Plus className="h-3.5 w-3.5" /> Create Tracked Link
           </button>
@@ -289,7 +320,18 @@ export default function LinkInBioPage() {
                     : link.destinationUrl}
                 </p>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => toggleTrackedLinkInBio(link.code, !link.showInBio)}
+                  className={`rounded-xl border px-2.5 py-1.5 font-bold ${
+                    link.showInBio
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                      : 'border-stone-300 bg-stone-50 text-slate-600'
+                  }`}
+                >
+                  {link.showInBio ? 'On Bio' : 'Single-Post Only'}
+                </button>
                 <span className="font-extrabold text-slate-900">{link.clicks} clicks</span>
                 <button
                   type="button"

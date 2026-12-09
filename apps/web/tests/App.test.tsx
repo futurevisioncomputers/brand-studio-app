@@ -198,4 +198,9 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.submit(screen.getByPlaceholderText(/Your Name/i).closest('form')!);
     expect(await screen.findByText(/Thanks Kavita Shah! Your enquiry has been sent to Shaurya Creation/i)).toBeInTheDocument();
   });
+
+  it('blocks unpublished brand bio pages like /b/nerdit when Publish page is OFF', () => {
+    render(<App initialPathname="/b/nerdit" />);
+    expect(screen.getByRole('heading', { name: /Page Not Found/i })).toBeInTheDocument();
+  });
 });

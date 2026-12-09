@@ -39,10 +39,12 @@ import {
   markManualPostComplete,
   maskSecretSummary,
   preparePostApproval,
+  resolveStartedPlatformResult,
   validatePublishNowCandidate,
   type SecretPayload,
 } from './brandService';
 import {
+  createPublicBioCache,
   deliverReportEmail,
   evaluatePeriodicSchedulerTasks,
   syncInsightsForPosts,
@@ -146,6 +148,42 @@ function applyAllowedEnquiryCors(
   return false;
 }
 
+const publicBioCache = createPublicBioCache(10 * 60_000, 500);
+
+async function syncPublicBioDoc(brandId: string): Promise<{ slug: string; published: boolean } | null> {
+  const brandSnap = await db().doc(`brands/${brandId}`).get();
+  if (!brandSnap.exists) return null;
+  const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+  const slug = brand.slug || brand.id;
+  const nowIso = new Date().toISOString();
+  const isPublished = Boolean(brand.active && brand.linkInBio?.published === true);
+
+  if (!isPublished) {
+    await db().doc(`publicBios/${slug}`).set({ published: false, updatedAt: nowIso });
+    publicBioCache.invalidate(slug);
+    return { slug, published: false };
+  }
+
+  const linksSnap = await db()
+    .collection('trackedLinks')
+    .where('brandId', '==', brand.id)
+    .limit(50)
+    .get();
+  const links = linksSnap.docs
+    .map((d) => ({ code: d.id, ...(d.data() as Omit<TrackedLink, 'code'>) }))
+    .filter((l) => l.showInBio === true);
+
+  await db()
+    .doc(`publicBios/${slug}`)
+    .set({
+      published: true,
+      bio: projectPublicBioData(brand, links),
+      updatedAt: nowIso,
+    });
+  publicBioCache.invalidate(slug);
+  return { slug, published: true };
+}
+
 /** Brand CRUD + creative rulebook endpoint (multi-tenant by brandId). */
 export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req, res) => {
   try {
@@ -165,12 +203,21 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
         updatedAt: now,
       };
       await db().doc(`brands/${id}`).set(profile);
+      await syncPublicBioDoc(id);
       res.status(200).json({ ok: true, brand: profile });
       return;
     }
 
     const brandId = String(req.body?.brandId || '');
     if (!brandId) throw new HttpError(400, 'brandId is required.');
+
+    if (req.body?.action === 'sync-public-bio') {
+      await requireAction(req.headers.authorization, 'edit_brand_settings', brandId);
+      const synced = await syncPublicBioDoc(brandId);
+      if (!synced) throw new HttpError(404, 'Brand not found.');
+      res.status(200).json({ ok: true, ...synced });
+      return;
+    }
 
     if (req.body?.action === 'set-shopify-webhook') {
       const { user } = await requireAction(req.headers.authorization, 'manage_connections', brandId);
@@ -202,6 +249,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
 
     await requireAction(req.headers.authorization, 'edit_brand_settings', brandId);
     await db().doc(`brands/${brandId}`).set({ ...req.body.patch, updatedAt: new Date().toISOString() }, { merge: true });
+    await syncPublicBioDoc(brandId);
     res.status(200).json({ ok: true });
   } catch (err) {
     sendError(res, err);
@@ -333,6 +381,34 @@ export const socialApi = onRequest(
       if (post.brandId !== brandId) throw new HttpError(403, 'Post does not belong to this brand.');
 
       const outcome = markManualPostComplete(post, user.uid, req.body?.liveUrl, req.body?.note);
+      if (!outcome.ok) throw new HttpError(400, outcome.error);
+      await postSnap.ref.update(outcome.patch);
+      res.status(200).json({ ok: true, patch: outcome.patch });
+      return;
+    }
+
+    if (action === 'resolve-started-platform') {
+      await requireAction(req.headers.authorization, 'publish_now', brandId);
+      const postId = String(req.body?.postId || '');
+      const platform = String(req.body?.platform || '') as SocialPlatform;
+      const resolution = req.body?.resolution === 'not_posted' || req.body?.resolution === 'mark_posted'
+        ? req.body.resolution
+        : null;
+      if (!SOCIAL_PLATFORMS.includes(platform) || !resolution) {
+        throw new HttpError(400, 'Valid platform and resolution (not_posted | mark_posted) are required.');
+      }
+
+      const postSnap = await db().doc(`socialPosts/${postId}`).get();
+      if (!postSnap.exists) throw new HttpError(404, 'Post not found.');
+      const post = { id: postSnap.id, ...(postSnap.data() as Omit<SocialPost, 'id'>) };
+      if (post.brandId !== brandId) throw new HttpError(403, 'Post does not belong to this brand.');
+
+      const outcome = resolveStartedPlatformResult(
+        post,
+        platform,
+        resolution,
+        req.body?.livePostId ? String(req.body.livePostId) : undefined,
+      );
       if (!outcome.ok) throw new HttpError(400, outcome.error);
       await postSnap.ref.update(outcome.patch);
       res.status(200).json({ ok: true, patch: outcome.patch });
@@ -522,28 +598,45 @@ export const trackRedirect = onRequest({ invoker: 'public' }, async (req, res) =
   res.redirect(302, redirectUrl);
 });
 
-/** Public read-only Link-in-Bio projection (`/api/publicBio?slug=shaurya-creation`). Zero secrets exposed. */
+/**
+ * Public read-only Link-in-Bio endpoint (`/api/publicBio/:slug` or `?slug=...`):
+ * - Serves from 10-minute instance cache (keyed only by normalized slug; ignores `?x=` cache busters)
+ * - Misses read a single pre-built `publicBios/{slug}` doc (1 Firestore read max)
+ * - Sets `Cache-Control: public, max-age=600, s-maxage=600` on BOTH 200 and 404 responses.
+ */
 export const publicBio = onRequest({ cors: true, invoker: 'public' }, async (req, res) => {
   try {
-    const rawSlug = String(req.query.slug || req.body?.slug || req.path.split('/').pop() || '').trim();
+    const cleanPath = String(req.path || '').replace(/^\/api\/publicBio\/?/i, '').replace(/^\/+/, '');
+    const rawSlug = String(cleanPath || req.query.slug || req.body?.slug || '').trim();
     const slug = toSlug(rawSlug);
-    if (!slug) throw new HttpError(400, 'Brand slug is required.');
-
-    let brandSnap = await db().doc(`brands/${slug}`).get();
-    if (!brandSnap.exists) {
-      const bySlug = await db().collection('brands').where('slug', '==', slug).limit(1).get();
-      if (!bySlug.empty) brandSnap = bySlug.docs[0];
+    if (!slug) {
+      res.set('Cache-Control', 'public, max-age=600, s-maxage=600');
+      res.status(400).json({ ok: false, error: 'Brand slug is required.' });
+      return;
     }
-    if (!brandSnap.exists) throw new HttpError(404, 'Brand mini-site not found.');
 
-    const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
-    if (!brand.active) throw new HttpError(404, 'Brand mini-site is inactive.');
+    const cached = publicBioCache.get(slug);
+    if (cached) {
+      res.set('Cache-Control', 'public, max-age=600, s-maxage=600');
+      res.status(cached.status).json(cached.body);
+      return;
+    }
 
-    const linksSnap = await db().collection('trackedLinks').where('brandId', '==', brand.id).limit(20).get();
-    const links = linksSnap.docs.map((d) => ({ code: d.id, ...(d.data() as Omit<TrackedLink, 'code'>) }));
+    const bioSnap = await db().doc(`publicBios/${slug}`).get();
+    const docData = bioSnap.exists ? (bioSnap.data() as { published?: boolean; bio?: unknown }) : null;
 
-    res.set('Cache-Control', 'public, max-age=60, s-maxage=120');
-    res.status(200).json({ ok: true, bio: projectPublicBioData(brand, links) });
+    if (!docData || docData.published !== true || !docData.bio) {
+      const notFoundBody = { ok: false, error: 'Brand mini-site not found or not published.' };
+      publicBioCache.set(slug, 404, notFoundBody);
+      res.set('Cache-Control', 'public, max-age=600, s-maxage=600');
+      res.status(404).json(notFoundBody);
+      return;
+    }
+
+    const okBody = { ok: true, bio: docData.bio };
+    publicBioCache.set(slug, 200, okBody);
+    res.set('Cache-Control', 'public, max-age=600, s-maxage=600');
+    res.status(200).json(okBody);
   } catch (err) {
     sendError(res, err);
   }
@@ -748,7 +841,19 @@ export const teamApi = onRequest({ cors: true, invoker: 'public' }, async (req, 
       }
 
       const batch = db().batch();
-      for (const brand of SEED_BRANDS) batch.set(db().doc(`brands/${brand.id}`), brand);
+      for (const brand of SEED_BRANDS) {
+        batch.set(db().doc(`brands/${brand.id}`), brand);
+        if (brand.linkInBio?.published) {
+          batch.set(db().doc(`publicBios/${brand.slug}`), {
+            published: true,
+            bio: projectPublicBioData(
+              brand,
+              SEED_TRACKED_LINKS.filter((l) => l.brandId === brand.id && l.showInBio === true),
+            ),
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
       for (const post of SEED_POSTS) batch.set(db().doc(`socialPosts/${post.id}`), post);
       for (const article of SEED_ARTICLES) batch.set(db().doc(`articles/${article.id}`), article);
       for (const link of SEED_TRACKED_LINKS) batch.set(db().doc(`trackedLinks/${link.code}`), link);

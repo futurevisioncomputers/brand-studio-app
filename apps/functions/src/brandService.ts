@@ -184,3 +184,49 @@ export function markManualPostComplete(
     },
   };
 }
+
+/**
+ * Lets a Manager resolve an in-flight `'started'` platform after checking the live social account:
+ * - `'not_posted'` resets that platform to `'failed'` so the post can be retried cleanly.
+ * - `'mark_posted'` marks that platform `'posted'` with the verified post ID and recomputes post status.
+ */
+export function resolveStartedPlatformResult(
+  post: SocialPost,
+  platform: SocialPlatform,
+  resolution: 'not_posted' | 'mark_posted',
+  livePostId?: string,
+  nowIso: string = new Date().toISOString(),
+): { ok: true; patch: Partial<SocialPost> } | { ok: false; error: string } {
+  if (post.results?.[platform]?.status !== 'started') {
+    return { ok: false, error: `${platform} does not have an unconfirmed "started" upload mark.` };
+  }
+
+  const nextResults: Partial<Record<SocialPlatform, PlatformResult>> = { ...post.results };
+  if (resolution === 'not_posted') {
+    nextResults[platform] = {
+      status: 'failed',
+      error: 'Verified not posted by manager — ready to retry.',
+      at: nowIso,
+    };
+  } else {
+    nextResults[platform] = {
+      status: 'posted',
+      postId: livePostId?.trim() || 'verified-manual',
+      at: nowIso,
+    };
+  }
+
+  const allTargets = post.scheduledPlatforms?.length ? post.scheduledPlatforms : post.platforms;
+  const nextStatus = computePostStatus(allTargets, nextResults);
+
+  return {
+    ok: true,
+    patch: {
+      status: nextStatus,
+      results: nextResults,
+      postingStartedAt: '',
+      errorAlert: '',
+      updatedAt: nowIso,
+    },
+  };
+}

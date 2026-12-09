@@ -26,10 +26,12 @@ const STATUS_LABEL: Record<SocialPostStatus, string> = {
 };
 
 export default function CalendarQueuePage() {
-  const { allBrands, activeBrand, posts, can, approvePost, publishPostNow, skipPost, setActiveTab } = useStudio();
+  const { allBrands, activeBrand, posts, can, approvePost, publishPostNow, resolveStartedPlatform, skipPost, setActiveTab } = useStudio();
   const [platformFilter, setPlatformFilter] = useState<'all' | SocialPlatform>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | SocialPostStatus>('all');
   const [publishingId, setPublishingId] = useState<string | null>(null);
+  const [resolvingKey, setResolvingKey] = useState<string | null>(null);
+  const [manualPostIds, setManualPostIds] = useState<Record<string, string>>({});
   const [publishErr, setPublishErr] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
@@ -218,26 +220,92 @@ export default function CalendarQueuePage() {
               )}
 
               {Object.keys(post.results ?? {}).length > 0 && (
-                <div className="mt-2.5 flex flex-wrap gap-2 text-[11px]">
-                  {Object.entries(post.results).map(([plat, res]) => (
-                    <span
-                      key={plat}
-                      className={`rounded-lg px-2.5 py-1 font-bold ${
-                        res?.status === 'posted'
-                          ? 'bg-emerald-50 text-emerald-800'
+                <div className="mt-2.5 space-y-2 text-[11px]">
+                  <div className="flex flex-wrap gap-2">
+                    {Object.entries(post.results).map(([plat, res]) => (
+                      <span
+                        key={plat}
+                        className={`rounded-lg px-2.5 py-1 font-bold ${
+                          res?.status === 'posted'
+                            ? 'bg-emerald-50 text-emerald-800'
+                            : res?.status === 'started'
+                              ? 'bg-amber-50 text-amber-800'
+                              : 'bg-rose-50 text-rose-800'
+                        }`}
+                      >
+                        {plat}:{' '}
+                        {res?.status === 'posted'
+                          ? `posted (${res.postId})`
                           : res?.status === 'started'
-                            ? 'bg-amber-50 text-amber-800'
-                            : 'bg-rose-50 text-rose-800'
-                      }`}
-                    >
-                      {plat}:{' '}
-                      {res?.status === 'posted'
-                        ? `posted (${res.postId})`
-                        : res?.status === 'started'
-                          ? 'upload started — verify on platform before retry'
-                          : res?.error || 'failed'}
-                    </span>
-                  ))}
+                            ? 'upload started — verify on platform before retry'
+                            : res?.error || 'failed'}
+                      </span>
+                    ))}
+                  </div>
+
+                  {can('publish_now', post.brandId) &&
+                    Object.entries(post.results)
+                      .filter(([, res]) => res?.status === 'started')
+                      .map(([plat]) => {
+                        const key = `${post.id}:${plat}`;
+                        const busy = resolvingKey === key;
+                        return (
+                          <div
+                            key={key}
+                            className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 p-2.5"
+                          >
+                            <span className="font-extrabold capitalize text-amber-900">{plat} check:</span>
+                            <input
+                              type="text"
+                              placeholder="Live Post ID (optional)"
+                              value={manualPostIds[key] ?? ''}
+                              onChange={(e) => setManualPostIds((p) => ({ ...p, [key]: e.target.value }))}
+                              className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] text-slate-900"
+                            />
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setPublishErr(null);
+                                setResolvingKey(key);
+                                try {
+                                  await resolveStartedPlatform(post.id, plat as SocialPlatform, 'not_posted');
+                                } catch (err) {
+                                  setPublishErr(err instanceof Error ? err.message : 'Failed to clear started mark.');
+                                } finally {
+                                  setResolvingKey(null);
+                                }
+                              }}
+                              className="rounded-lg border border-rose-300 bg-white px-2.5 py-1 font-bold text-rose-800 hover:bg-rose-50 disabled:opacity-50"
+                            >
+                              Not posted, allow retry
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setPublishErr(null);
+                                setResolvingKey(key);
+                                try {
+                                  await resolveStartedPlatform(
+                                    post.id,
+                                    plat as SocialPlatform,
+                                    'mark_posted',
+                                    manualPostIds[key],
+                                  );
+                                } catch (err) {
+                                  setPublishErr(err instanceof Error ? err.message : 'Failed to mark platform posted.');
+                                } finally {
+                                  setResolvingKey(null);
+                                }
+                              }}
+                              className="rounded-lg bg-emerald-700 px-2.5 py-1 font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                            >
+                              Mark as posted
+                            </button>
+                          </div>
+                        );
+                      })}
                 </div>
               )}
             </div>

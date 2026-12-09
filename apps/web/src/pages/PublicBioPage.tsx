@@ -24,13 +24,18 @@ function loadLocalFallbackBio(slug: string): PublicBioData | null {
     if (raw) {
       const parsed = JSON.parse(raw) as { brands?: BrandProfile[]; trackedLinks?: TrackedLink[] };
       const localBrand = parsed.brands?.find((b) => (b.slug === slug || b.id === slug) && b.active);
-      if (localBrand) return projectPublicBioData(localBrand, parsed.trackedLinks ?? []);
+      if (localBrand) {
+        const projected = projectPublicBioData(localBrand, parsed.trackedLinks ?? []);
+        return projected.published ? projected : null;
+      }
     }
   } catch {
     // ignore storage read issues
   }
   const seedBrand = SEED_BRANDS.find((b) => (b.slug === slug || b.id === slug) && b.active);
-  return seedBrand ? projectPublicBioData(seedBrand, SEED_TRACKED_LINKS) : null;
+  if (!seedBrand) return null;
+  const projected = projectPublicBioData(seedBrand, SEED_TRACKED_LINKS);
+  return projected.published ? projected : null;
 }
 
 export default function PublicBioPage({ slug }: { slug: string }) {
@@ -64,16 +69,16 @@ export default function PublicBioPage({ slug }: { slug: string }) {
     setLoadError(null);
 
     async function fetchBio() {
-      const primaryUrl = `/api/publicBio?slug=${encodeURIComponent(slug)}`;
-      const fallbackUrl = functionsBaseUrl ? `${functionsBaseUrl}/publicBio?slug=${encodeURIComponent(slug)}` : '';
+      const primaryUrl = `/api/publicBio/${encodeURIComponent(slug)}`;
+      const fallbackUrl = functionsBaseUrl ? `${functionsBaseUrl}/publicBio/${encodeURIComponent(slug)}` : '';
       try {
         let res = await fetch(primaryUrl);
         if ((!res.ok || !res.headers.get('content-type')?.includes('application/json')) && fallbackUrl) {
           res = await fetch(fallbackUrl);
         }
         const data = (await res.json().catch(() => ({}))) as { ok?: boolean; bio?: PublicBioData; error?: string };
-        if (!res.ok || !data.ok || !data.bio) {
-          throw new Error(data.error || 'Mini-site not found.');
+        if (!res.ok || !data.ok || !data.bio || !data.bio.published) {
+          throw new Error(data.error || 'Mini-site not found or not published.');
         }
         if (!cancelled) {
           setBio(data.bio);

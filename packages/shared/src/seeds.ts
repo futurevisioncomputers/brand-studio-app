@@ -23,6 +23,7 @@ export const SEED_BRANDS: BrandProfile[] = [
     leadKeywords: ['fees', 'batch', 'admission', 'address', 'demo', 'python', 'placement'],
     monthlyPackage: { postsTarget: 12, reelsTarget: 8, articlesTarget: 2 },
     linkInBio: {
+      published: false,
       headline: 'Future Vision Computers — Surat',
       bio: 'Practical coding & career courses across Vesu, Citylight & Pal.',
       whatsappCtaLabel: 'Enquire About Batches on WhatsApp',
@@ -149,6 +150,7 @@ export const SEED_BRANDS: BrandProfile[] = [
     leadKeywords: ['course', 'certificate', 'login', 'roadmap', 'pricing'],
     monthlyPackage: { postsTarget: 15, reelsTarget: 10, articlesTarget: 4 },
     linkInBio: {
+      published: false,
       headline: 'NerdIT — Build Real Tech Projects',
       bio: 'Structured Python, FastAPI, SQL & AI courses with verified projects.',
       whatsappCtaLabel: 'Ask Course Team',
@@ -259,6 +261,7 @@ export const SEED_BRANDS: BrandProfile[] = [
     leadKeywords: ['price', 'wholesale', 'bridal', 'catalogue', 'silk', 'order', 'shipping'],
     monthlyPackage: { postsTarget: 12, reelsTarget: 8, articlesTarget: 2 },
     linkInBio: {
+      published: false,
       headline: 'Akruti Sarees — Bridal & Festive Wholesale',
       bio: 'Pure Katan Silk, Organza & Designer Sarees. Tap below to browse or chat.',
       whatsappCtaLabel: 'Request Bridal Catalogue on WhatsApp',
@@ -367,6 +370,7 @@ export const SEED_BRANDS: BrandProfile[] = [
     leadKeywords: ['price', 'size', 'fabric', 'haldi', 'order', 'available', 'whatsapp'],
     monthlyPackage: { postsTarget: 10, reelsTarget: 6, articlesTarget: 0 },
     linkInBio: {
+      published: true,
       headline: 'Shaurya Creation — Designer Ethnic Wear',
       bio: 'Festive & wedding ethnic collections. Message us directly with your SKU.',
       whatsappCtaLabel: 'Order via WhatsApp',
@@ -603,6 +607,7 @@ export const SEED_TRACKED_LINKS: TrackedLink[] = [
     destinationUrl: 'https://akrutiwholesale.com',
     prefillMessage: 'Hi, I saw the Katan Silk Bridal Drape Reel',
     utmCampaign: 'akruti-demo-post-akruti-reel',
+    showInBio: false,
     clicks: 0,
     createdAt: '2026-12-08T10:00:00Z',
   },

@@ -328,10 +328,40 @@ describe('Phase 2 ROI & Growth Engine Helpers', () => {
     expect(snapshot.totalEnquiries).toBeGreaterThan(0);
 
     const shaurya = SEED_BRANDS.find((b) => b.id === 'shaurya-creation')!;
-    const bio = projectPublicBioData(shaurya, testLinks);
+    const nerditBioBrand = SEED_BRANDS.find((b) => b.id === 'nerdit')!;
+    const bioLinks = [
+      ...testLinks,
+      {
+        code: 'sc-bio-1',
+        brandId: shaurya.id,
+        label: 'Featured Catalogue',
+        targetType: 'whatsapp' as const,
+        destinationUrl: '',
+        utmCampaign: 'sc-bio',
+        showInBio: true,
+        clicks: 5,
+        createdAt: '2026-12-08T10:00:00Z',
+      },
+      {
+        code: 'sc-single-post',
+        brandId: shaurya.id,
+        label: 'Single Post Link',
+        targetType: 'whatsapp' as const,
+        destinationUrl: '',
+        utmCampaign: 'sc-single',
+        showInBio: false,
+        clicks: 3,
+        createdAt: '2026-12-08T10:00:00Z',
+      },
+    ];
+    const bio = projectPublicBioData(shaurya, bioLinks);
     expect(bio.slug).toBe('shaurya-creation');
+    expect(bio.published).toBe(true);
+    expect(bio.trackedLinks.map((l) => l.code)).toEqual(['sc-bio-1']);
     expect(bio.linkInBio.items.length).toBeGreaterThan(0);
     expect((bio as unknown as Record<string, unknown>).shopifyIntegration).toBeUndefined();
     expect((bio as unknown as Record<string, unknown>).reportRecipients).toBeUndefined();
+
+    expect(projectPublicBioData(nerditBioBrand, bioLinks).published).toBe(false);
   });
 });

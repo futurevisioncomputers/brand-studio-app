@@ -14,10 +14,17 @@ import {
   maskSecretSummary,
   platformsToPublish,
   preparePostApproval,
+  resolveStartedPlatformResult,
   validatePublishNowCandidate,
 } from '../src/brandService';
 import { unwiredPublishAdapter } from '../src/index';
-import { deliverReportEmail, evaluatePeriodicSchedulerTasks, syncInsightsForPosts } from '../src/insights';
+import {
+  createPublicBioCache,
+  deliverReportEmail,
+  evaluatePeriodicSchedulerTasks,
+  fetchFacebookPostInsights,
+  syncInsightsForPosts,
+} from '../src/insights';
 import {
   createLivePublishAdapter,
   escapeLinkedInText,
@@ -665,6 +672,67 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
         janFirstMorning,
       ),
     ).toMatchObject({ runDailyInsights: false, runMonthlyReports: false });
+
+    // Manager resolves 'started' platform marks ("Not posted, allow retry" vs "Mark as posted")
+    const startedPost = {
+      ...livePost,
+      status: 'failed' as const,
+      results: {
+        instagram: { status: 'started' as const, at: '2026-12-09T10:00:00Z' },
+        facebook: { status: 'posted' as const, postId: 'fb_ok', at: '2026-12-09T10:00:00Z' },
+      },
+    };
+    const resetRes = resolveStartedPlatformResult(startedPost, 'instagram', 'not_posted');
+    expect(resetRes.ok).toBe(true);
+    if (resetRes.ok) {
+      expect(resetRes.patch.results?.instagram?.status).toBe('failed');
+      expect(resetRes.patch.status).toBe('partial');
+      expect(platformsToPublish({ ...startedPost, ...resetRes.patch })).toContain('instagram');
+    }
+
+    const markRes = resolveStartedPlatformResult(startedPost, 'instagram', 'mark_posted', 'ig_live_999');
+    expect(markRes.ok).toBe(true);
+    if (markRes.ok) {
+      expect(markRes.patch.results?.instagram).toMatchObject({ status: 'posted', postId: 'ig_live_999' });
+      expect(markRes.patch.status).toBe('posted');
+    }
+
+    // PublicBioCache caches both 200 and 404 for 10 min regardless of query string
+    const bioCache = createPublicBioCache(600_000, 10);
+    bioCache.set('shaurya-creation', 200, { ok: true }, 1000);
+    bioCache.set('unknown-brand', 404, { ok: false }, 1000);
+    expect(bioCache.get('shaurya-creation', 300_000)?.status).toBe(200);
+    expect(bioCache.get('unknown-brand', 300_000)?.status).toBe(404);
+    expect(bioCache.get('shaurya-creation', 602_000)).toBeNull();
+
+    // Facebook fallback when legacy/retired metrics reject first candidate, plus empty/warning capture
+    const fbFallbackFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('post_media_view%2Cpost_impressions_unique')) {
+        return new Response(JSON.stringify({ error: { message: 'Unsupported metric' } }), { status: 400 });
+      }
+      if (url.includes('metric=post_media_view')) {
+        return new Response(
+          JSON.stringify({ data: [{ name: 'post_media_view', values: [{ value: 540 }] }] }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          reactions: { summary: { total_count: 19 } },
+          comments: { summary: { total_count: 3 } },
+          shares: { count: 2 },
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+
+    const fbMetrics = await fetchFacebookPostInsights(
+      'fb_999',
+      { accessToken: 'EAAG_TOK', accountId: 'pg1', updatedAt: '2026-12-09T00:00:00Z' },
+      fbFallbackFetch,
+    );
+    expect(fbMetrics).toMatchObject({ views: 540, reach: 540, impressions: 540, likes: 19, comments: 3, shares: 2 });
 
     const delivery = await deliverReportEmail(
       akruti,

@@ -351,7 +351,7 @@ export function buildMonthlyReportSnapshot(
   };
 }
 
-/** Projects only public-safe brand fields and active tracked links for the unauthenticated `/b/:slug` mini-site. */
+/** Projects only public-safe brand fields and explicitly opted-in bio links for `/b/:slug`. */
 export function projectPublicBioData(
   brand: BrandProfile,
   trackedLinks: readonly TrackedLink[] = [],
@@ -360,6 +360,7 @@ export function projectPublicBioData(
     id: brand.id,
     name: brand.name,
     slug: brand.slug,
+    published: Boolean(brand.linkInBio.published),
     industryLabel: brand.industryLabel,
     website: brand.website,
     handle: brand.handle,
@@ -369,6 +370,7 @@ export function projectPublicBioData(
     ...(brand.logoLightUrl ? { logoLightUrl: brand.logoLightUrl } : {}),
     ...(brand.logoDarkUrl ? { logoDarkUrl: brand.logoDarkUrl } : {}),
     linkInBio: {
+      published: Boolean(brand.linkInBio.published),
       headline: brand.linkInBio.headline,
       bio: brand.linkInBio.bio,
       whatsappCtaLabel: brand.linkInBio.whatsappCtaLabel,
@@ -382,7 +384,7 @@ export function projectPublicBioData(
       bodyFont: brand.creative.bodyFont,
     },
     trackedLinks: trackedLinks
-      .filter((l) => l.brandId === brand.id)
+      .filter((l) => l.brandId === brand.id && l.showInBio === true)
       .slice(0, 12)
       .map((l) => ({
         code: l.code,

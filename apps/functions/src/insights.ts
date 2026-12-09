@@ -134,13 +134,36 @@ export async function fetchFacebookPostInsights(
 
   let reach = 0;
   let impressions = 0;
-  const insRes = await f(
-    `${FACEBOOK_GRAPH}/${encId}/insights?metric=post_impressions_unique,post_impressions&access_token=${encToken}`,
-  );
-  if (insRes.ok) {
-    const insBody = await readJsonSafe(insRes);
-    reach = extractGraphMetric(insBody.data, 'post_impressions_unique') ?? 0;
-    impressions = extractGraphMetric(insBody.data, 'post_impressions') ?? 0;
+  let views: number | undefined;
+  let warning: string | undefined;
+
+  const metricCandidates = [
+    'post_media_view,post_impressions_unique',
+    'post_media_view',
+    'post_impressions_unique',
+  ];
+
+  let insData: unknown = null;
+  for (const metrics of metricCandidates) {
+    const insRes = await f(
+      `${FACEBOOK_GRAPH}/${encId}/insights?metric=${encodeURIComponent(metrics)}&access_token=${encToken}`,
+    );
+    if (insRes.ok) {
+      const insBody = await readJsonSafe(insRes);
+      insData = insBody.data;
+      break;
+    }
+  }
+
+  if (insData) {
+    const uniqueReach = extractGraphMetric(insData, 'post_impressions_unique');
+    const mediaViews = extractGraphMetric(insData, 'post_media_view');
+    const legacyImpressions = extractGraphMetric(insData, 'post_impressions');
+    views = mediaViews;
+    impressions = mediaViews ?? legacyImpressions ?? 0;
+    reach = uniqueReach ?? mediaViews ?? 0;
+  } else {
+    warning = 'Meta Graph /insights metrics unavailable (retired impressions metric or missing permission); reactions/comments/shares saved.';
   }
 
   const reactionsSummary = (postBody.reactions as { summary?: { total_count?: number } } | undefined)?.summary;
@@ -150,9 +173,11 @@ export async function fetchFacebookPostInsights(
   return {
     reach,
     impressions,
+    ...(typeof views === 'number' ? { views } : {}),
     likes: typeof reactionsSummary?.total_count === 'number' ? reactionsSummary.total_count : 0,
     comments: typeof commentsSummary?.total_count === 'number' ? commentsSummary.total_count : 0,
     shares: typeof sharesCount === 'number' ? sharesCount : 0,
+    ...(warning ? { warning } : {}),
     syncedAt: nowIso,
   };
 }
@@ -466,5 +491,40 @@ export function evaluatePeriodicSchedulerTasks(
     prevMonthKey,
     runDailyInsights: state?.lastDailyInsightsDate !== istDateKey,
     runMonthlyReports: (day > 1 || hour >= 9) && state?.lastMonthlyReportMonth !== prevMonthKey,
+  };
+}
+
+export interface CachedBioResponse {
+  status: 200 | 404;
+  body: Record<string, unknown>;
+  expiresAtMs: number;
+}
+
+/** In-memory 10-minute TTL cache keyed ONLY by slug so query-string noise (`?x=123`) never bypasses cache. */
+export function createPublicBioCache(ttlMs = 10 * 60_000, maxEntries = 500) {
+  const store = new Map<string, CachedBioResponse>();
+  return {
+    get(slug: string, nowMs = Date.now()): CachedBioResponse | null {
+      const hit = store.get(slug);
+      if (!hit) return null;
+      if (nowMs >= hit.expiresAtMs) {
+        store.delete(slug);
+        return null;
+      }
+      return hit;
+    },
+    set(slug: string, status: 200 | 404, body: Record<string, unknown>, nowMs = Date.now()) {
+      if (store.size >= maxEntries) {
+        const oldestKey = store.keys().next().value;
+        if (oldestKey) store.delete(oldestKey);
+      }
+      store.set(slug, { status, body, expiresAtMs: nowMs + ttlMs });
+    },
+    invalidate(slug: string) {
+      store.delete(slug);
+    },
+    clear() {
+      store.clear();
+    },
   };
 }
