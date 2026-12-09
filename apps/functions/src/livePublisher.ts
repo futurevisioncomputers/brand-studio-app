@@ -1,0 +1,547 @@
+import type { BrandProfile, SocialPlatform, SocialPost } from '@brand-studio/shared';
+import type { SecretPayload } from './brandService';
+import type { PublishAdapter } from './scheduler';
+
+export const INSTAGRAM_GRAPH = 'https://graph.instagram.com/v23.0';
+export const FACEBOOK_GRAPH = 'https://graph.facebook.com/v23.0';
+export const LINKEDIN_VERSION = '202610';
+
+export type FetchLike = typeof fetch;
+
+export interface PublisherDeps {
+  fetch?: FetchLike;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export function instagramApiBase(token: string): string {
+  return token.startsWith('IG') ? INSTAGRAM_GRAPH : FACEBOOK_GRAPH;
+}
+
+export function linkedInVersions(now: Date = new Date()): string[] {
+  const out = [LINKEDIN_VERSION];
+  for (let i = 1; i <= 12; i++) {
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+    const v = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    if (!out.includes(v)) out.push(v);
+  }
+  return out;
+}
+
+export function escapeLinkedInText(s: string): string {
+  const esc = (t: string) => t.replace(/[|{}@[\]()<>#\\*_~]/g, (ch) => `\\${ch}`);
+  return s
+    .split(/(#[A-Za-z0-9]+)/g)
+    .map((part) => (/^#[A-Za-z0-9]+$/.test(part) ? `{hashtag|\\#|${part.slice(1)}}` : esc(part)))
+    .join('');
+}
+
+function maskSecrets(text: string, secret: Partial<SecretPayload>): string {
+  let out = text;
+  for (const val of [secret.accessToken, secret.refreshToken, secret.clientSecret]) {
+    if (val) out = out.split(val).join('***');
+  }
+  return out;
+}
+
+async function readJson(res: Response): Promise<Record<string, unknown>> {
+  const raw = await res.text();
+  try {
+    return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  } catch {
+    return { message: raw.slice(0, 240) };
+  }
+}
+
+function apiError(platform: string, res: Response, body: Record<string, unknown>, secret: SecretPayload): Error {
+  const err = body.error as { message?: string } | undefined;
+  const msg = err?.message || (typeof body.error === 'string' ? body.error : undefined) || (body.message as string | undefined) || res.statusText;
+  return new Error(`${platform} ${res.status}: ${maskSecrets(String(msg || 'request failed'), secret)}`);
+}
+
+function isVideoUrl(url?: string, post?: SocialPost): boolean {
+  if (!url) return false;
+  if (post?.mediaMeta?.kind === 'video') return true;
+  return /\.(mp4|mov|m4v|webm)(\?|$)/i.test(url);
+}
+
+async function downloadBuffer(url: string, f: FetchLike): Promise<Uint8Array> {
+  const res = await f(url);
+  if (!res.ok) throw new Error(`Failed to fetch media asset (HTTP ${res.status}).`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+/** Publishes to Instagram (Feed photo, Carousel, Reel, or Story) via Meta Graph API. */
+export async function publishToInstagram(
+  post: SocialPost,
+  secret: SecretPayload,
+  deps: PublisherDeps = {},
+): Promise<{ postId: string }> {
+  const f = deps.fetch ?? fetch;
+  const sleep = deps.sleep ?? defaultSleep;
+  const api = instagramApiBase(secret.accessToken);
+  const igUser = encodeURIComponent(secret.accountId);
+  const caption = post.instagramCaption || post.facebookText || post.title;
+  const mediaUrls = post.mediaUrls ?? [];
+
+  if (mediaUrls.length === 0) {
+    throw new Error('Instagram requires at least one public image or video URL in mediaUrls.');
+  }
+
+  async function waitAndPublish(containerId: string, video: boolean): Promise<{ postId: string }> {
+    let finished = false;
+    for (let i = 0; i < (video ? 30 : 10); i++) {
+      const st = await f(`${api}/${containerId}?fields=status_code&access_token=${encodeURIComponent(secret.accessToken)}`);
+      const body = await readJson(st);
+      if (body.status_code === 'FINISHED') {
+        finished = true;
+        break;
+      }
+      if (body.status_code === 'ERROR' || body.status_code === 'EXPIRED') {
+        throw new Error(`Instagram container ${String(body.status_code)}`);
+      }
+      await sleep(video ? 5000 : 2500);
+    }
+    if (video && !finished) {
+      throw new Error('Instagram is still processing the video. Retry Publish Now in a few minutes.');
+    }
+    const pub = await f(`${api}/${igUser}/media_publish`, {
+      method: 'POST',
+      body: new URLSearchParams({ creation_id: containerId, access_token: secret.accessToken }),
+    });
+    const pubBody = await readJson(pub);
+    if (!pub.ok || !pubBody.id) throw apiError('Instagram', pub, pubBody, secret);
+    return { postId: String(pubBody.id) };
+  }
+
+  if (post.format === 'carousel' && mediaUrls.length >= 2) {
+    const children: string[] = [];
+    for (const url of mediaUrls) {
+      const childRes = await f(`${api}/${igUser}/media`, {
+        method: 'POST',
+        body: new URLSearchParams({
+          image_url: url,
+          is_carousel_item: 'true',
+          access_token: secret.accessToken,
+        }),
+      });
+      const childBody = await readJson(childRes);
+      if (!childRes.ok || !childBody.id) throw apiError('Instagram', childRes, childBody, secret);
+      children.push(String(childBody.id));
+    }
+    const parentRes = await f(`${api}/${igUser}/media`, {
+      method: 'POST',
+      body: new URLSearchParams({
+        media_type: 'CAROUSEL',
+        children: children.join(','),
+        caption,
+        access_token: secret.accessToken,
+      }),
+    });
+    const parentBody = await readJson(parentRes);
+    if (!parentRes.ok || !parentBody.id) throw apiError('Instagram', parentRes, parentBody, secret);
+    return waitAndPublish(String(parentBody.id), false);
+  }
+
+  const primaryUrl = mediaUrls[0];
+  const isVideo = post.format === 'reel' || isVideoUrl(primaryUrl, post);
+  const params: Record<string, string> =
+    post.format === 'story'
+      ? {
+          media_type: 'STORIES',
+          ...(isVideo ? { video_url: primaryUrl } : { image_url: primaryUrl }),
+          access_token: secret.accessToken,
+        }
+      : isVideo
+        ? {
+            media_type: 'REELS',
+            video_url: primaryUrl,
+            caption,
+            share_to_feed: 'true',
+            ...(post.coverUrl ? { cover_url: post.coverUrl } : {}),
+            access_token: secret.accessToken,
+          }
+        : {
+            image_url: primaryUrl,
+            caption,
+            access_token: secret.accessToken,
+          };
+
+  const createRes = await f(`${api}/${igUser}/media`, {
+    method: 'POST',
+    body: new URLSearchParams(params),
+  });
+  const created = await readJson(createRes);
+  if (!createRes.ok || !created.id) throw apiError('Instagram', createRes, created, secret);
+  return waitAndPublish(String(created.id), isVideo);
+}
+
+/** Publishes to Facebook Page (Photo, Multi-Photo Album, Video/Reel, Story, or Text/Link post). */
+export async function publishToFacebook(
+  post: SocialPost,
+  secret: SecretPayload,
+  deps: PublisherDeps = {},
+): Promise<{ postId: string }> {
+  const f = deps.fetch ?? fetch;
+  const page = encodeURIComponent(secret.accountId);
+  const message = post.facebookText || post.instagramCaption || post.title;
+  const mediaUrls = post.mediaUrls ?? [];
+
+  if (post.format === 'story') {
+    if (mediaUrls.length === 0) throw new Error('Facebook Story requires an image or video URL.');
+    const mediaUrl = mediaUrls[0];
+    if (isVideoUrl(mediaUrl, post)) {
+      const storiesUrl = `${FACEBOOK_GRAPH}/${page}/video_stories`;
+      const start = await f(storiesUrl, {
+        method: 'POST',
+        body: new URLSearchParams({ upload_phase: 'start', access_token: secret.accessToken }),
+      });
+      const started = await readJson(start);
+      if (!start.ok || !started.video_id || !started.upload_url) throw apiError('Facebook', start, started, secret);
+      const up = await f(String(started.upload_url), {
+        method: 'POST',
+        headers: { Authorization: `OAuth ${secret.accessToken}`, file_url: mediaUrl },
+      });
+      const sent = await readJson(up);
+      if (!up.ok || sent.success === false) throw apiError('Facebook', up, sent, secret);
+      const finish = await f(storiesUrl, {
+        method: 'POST',
+        body: new URLSearchParams({ upload_phase: 'finish', video_id: String(started.video_id), access_token: secret.accessToken }),
+      });
+      const done = await readJson(finish);
+      if (!finish.ok || !(done.post_id || done.success)) throw apiError('Facebook', finish, done, secret);
+      return { postId: String(done.post_id || started.video_id) };
+    }
+    const up = await f(`${FACEBOOK_GRAPH}/${page}/photos`, {
+      method: 'POST',
+      body: new URLSearchParams({ url: mediaUrl, published: 'false', access_token: secret.accessToken }),
+    });
+    const photo = await readJson(up);
+    if (!up.ok || !photo.id) throw apiError('Facebook', up, photo, secret);
+    const st = await f(`${FACEBOOK_GRAPH}/${page}/photo_stories`, {
+      method: 'POST',
+      body: new URLSearchParams({ photo_id: String(photo.id), access_token: secret.accessToken }),
+    });
+    const stBody = await readJson(st);
+    if (!st.ok || !(stBody.post_id || stBody.success)) throw apiError('Facebook', st, stBody, secret);
+    return { postId: String(stBody.post_id || photo.id) };
+  }
+
+  if (mediaUrls.length >= 2 && post.format === 'carousel') {
+    const ids: string[] = [];
+    for (const url of mediaUrls) {
+      const up = await f(`${FACEBOOK_GRAPH}/${page}/photos`, {
+        method: 'POST',
+        body: new URLSearchParams({ url, published: 'false', access_token: secret.accessToken }),
+      });
+      const photo = await readJson(up);
+      if (!up.ok || !photo.id) throw apiError('Facebook', up, photo, secret);
+      ids.push(String(photo.id));
+    }
+    const params = new URLSearchParams({ message, access_token: secret.accessToken });
+    ids.forEach((id, idx) => params.set(`attached_media[${idx}]`, JSON.stringify({ media_fbid: id })));
+    const res = await f(`${FACEBOOK_GRAPH}/${page}/feed`, { method: 'POST', body: params });
+    const body = await readJson(res);
+    if (!res.ok || !body.id) throw apiError('Facebook', res, body, secret);
+    return { postId: String(body.id) };
+  }
+
+  const primary = mediaUrls[0];
+  if (!primary) {
+    const params = new URLSearchParams({
+      message,
+      ...(post.url ? { link: post.url } : {}),
+      access_token: secret.accessToken,
+    });
+    const res = await f(`${FACEBOOK_GRAPH}/${page}/feed`, { method: 'POST', body: params });
+    const body = await readJson(res);
+    if (!res.ok || !body.id) throw apiError('Facebook', res, body, secret);
+    return { postId: String(body.id) };
+  }
+
+  const isVid = post.format === 'reel' || isVideoUrl(primary, post);
+  const res = isVid
+    ? await f(`https://graph-video.facebook.com/v23.0/${page}/videos`, {
+        method: 'POST',
+        body: new URLSearchParams({ file_url: primary, description: message, access_token: secret.accessToken }),
+      })
+    : await f(`${FACEBOOK_GRAPH}/${page}/photos`, {
+        method: 'POST',
+        body: new URLSearchParams({ url: primary, message, published: 'true', access_token: secret.accessToken }),
+      });
+  const body = await readJson(res);
+  if (!res.ok || !(body.post_id || body.id)) throw apiError('Facebook', res, body, secret);
+  return { postId: String(body.post_id || body.id) };
+}
+
+/** Publishes to LinkedIn Posts API (single image, multi-image carousel, or text/article post). */
+export async function publishToLinkedIn(
+  post: SocialPost,
+  secret: SecretPayload,
+  deps: PublisherDeps = {},
+): Promise<{ postId: string }> {
+  const f = deps.fetch ?? fetch;
+  const author = secret.accountId.startsWith('urn:li:')
+    ? secret.accountId
+    : `urn:li:organization:${secret.accountId}`;
+  const text = post.linkedinText || post.facebookText || post.instagramCaption || post.title;
+  const headers = (version: string) => ({
+    Authorization: `Bearer ${secret.accessToken}`,
+    'LinkedIn-Version': version,
+    'X-Restli-Protocol-Version': '2.0.0',
+    'Content-Type': 'application/json',
+  });
+
+  async function uploadImage(url: string, fixedVersion?: string): Promise<{ image: string; version: string }> {
+    const bytes = await downloadBuffer(url, f);
+    let used = fixedVersion ?? LINKEDIN_VERSION;
+    let initRes!: Response;
+    let initBody: Record<string, unknown> = {};
+    for (const v of fixedVersion ? [fixedVersion] : linkedInVersions()) {
+      used = v;
+      initRes = await f('https://api.linkedin.com/rest/images?action=initializeUpload', {
+        method: 'POST',
+        headers: headers(used),
+        body: JSON.stringify({ initializeUploadRequest: { owner: author } }),
+      });
+      initBody = await readJson(initRes);
+      if (initRes.status !== 426) break;
+    }
+    const value = initBody.value as { uploadUrl?: string; image?: string } | undefined;
+    if (!initRes.ok || !value?.uploadUrl || !value.image) throw apiError('LinkedIn', initRes, initBody, secret);
+
+    const put = await f(value.uploadUrl, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${secret.accessToken}`, 'Content-Type': 'image/jpeg' },
+      body: bytes as unknown as BodyInit,
+    });
+    if (!put.ok) throw new Error(`LinkedIn image upload ${put.status}: ${put.statusText}`);
+    return { image: value.image, version: used };
+  }
+
+  let version = LINKEDIN_VERSION;
+  let content: Record<string, unknown> | undefined;
+  const imageUrls = (post.mediaUrls ?? []).filter((u) => !isVideoUrl(u, post));
+  if (imageUrls.length >= 2) {
+    const first = await uploadImage(imageUrls[0]);
+    version = first.version;
+    const ids = [first.image];
+    for (const u of imageUrls.slice(1, 20)) {
+      ids.push((await uploadImage(u, version)).image);
+    }
+    content = { multiImage: { images: ids.map((id) => ({ id, altText: '' })) } };
+  } else if (imageUrls.length === 1) {
+    const uploaded = await uploadImage(imageUrls[0]);
+    version = uploaded.version;
+    content = { media: { title: post.title.slice(0, 200), id: uploaded.image } };
+  }
+
+  let postRes!: Response;
+  for (const v of content ? [version] : linkedInVersions()) {
+    postRes = await f('https://api.linkedin.com/rest/posts', {
+      method: 'POST',
+      headers: headers(v),
+      body: JSON.stringify({
+        author,
+        commentary: escapeLinkedInText(text),
+        visibility: 'PUBLIC',
+        distribution: { feedDistribution: 'MAIN_FEED', targetEntities: [], thirdPartyDistributionChannels: [] },
+        ...(content ? { content } : {}),
+        lifecycleState: 'PUBLISHED',
+        isReshareDisabledByAuthor: false,
+      }),
+    });
+    if (postRes.status !== 426) break;
+  }
+  if (postRes.status !== 201) throw apiError('LinkedIn', postRes, await readJson(postRes), secret);
+  return { postId: postRes.headers.get('x-restli-id') || 'posted' };
+}
+
+/** Publishes a Pin (image, carousel, or video) via Pinterest v5 API (`standard` or `trial` sandbox). */
+export async function publishToPinterest(
+  brand: BrandProfile,
+  post: SocialPost,
+  secret: SecretPayload,
+  deps: PublisherDeps = {},
+): Promise<{ postId: string }> {
+  const f = deps.fetch ?? fetch;
+  const sleep = deps.sleep ?? defaultSleep;
+  const base = secret.mode === 'standard' ? 'https://api.pinterest.com/v5' : 'https://api-sandbox.pinterest.com/v5';
+  const authHeaders = { Authorization: `Bearer ${secret.accessToken}`, 'Content-Type': 'application/json' };
+  const mediaUrls = post.mediaUrls ?? [];
+  if (mediaUrls.length === 0) throw new Error('Pinterest requires at least one image or video URL in mediaUrls.');
+
+  let boardId = secret.boardId;
+  if (!boardId) {
+    const boardsRes = await f(`${base}/boards?page_size=50`, { headers: { Authorization: `Bearer ${secret.accessToken}` } });
+    const boardsBody = await readJson(boardsRes);
+    if (!boardsRes.ok) throw apiError('Pinterest', boardsRes, boardsBody, secret);
+    const items = (boardsBody.items as { id?: string; name?: string }[] | undefined) ?? [];
+    const hit = items.find((b) => b.name?.toLowerCase() === brand.name.toLowerCase()) ?? items[0];
+    if (hit?.id) {
+      boardId = String(hit.id);
+    } else {
+      const created = await f(`${base}/boards`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ name: brand.name.slice(0, 50), description: brand.industryLabel, privacy: 'PUBLIC' }),
+      });
+      const createdBody = await readJson(created);
+      if (!created.ok || !createdBody.id) throw apiError('Pinterest', created, createdBody, secret);
+      boardId = String(createdBody.id);
+    }
+  }
+
+  const title = (post.pinterestTitle || post.title).slice(0, 100);
+  const description = (post.pinterestText || post.instagramCaption || post.title).slice(0, 500);
+  const link = post.url || brand.website || undefined;
+
+  let mediaSource: Record<string, unknown>;
+  if (post.format === 'reel' || isVideoUrl(mediaUrls[0], post)) {
+    const videoBytes = await downloadBuffer(mediaUrls[0], f);
+    const regRes = await f(`${base}/media`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ media_type: 'video' }),
+    });
+    const regBody = await readJson(regRes);
+    if (!regRes.ok || !regBody.media_id || !regBody.upload_url) throw apiError('Pinterest', regRes, regBody, secret);
+    const form = new FormData();
+    for (const [k, v] of Object.entries((regBody.upload_parameters as Record<string, unknown>) || {})) {
+      form.append(k, String(v));
+    }
+    form.append('file', new Blob([videoBytes as unknown as BlobPart], { type: 'video/mp4' }), 'video.mp4');
+    const upRes = await f(String(regBody.upload_url), { method: 'POST', body: form });
+    if (!upRes.ok) throw new Error(`Pinterest video upload failed (HTTP ${upRes.status}).`);
+    const mediaId = String(regBody.media_id);
+    let ready = false;
+    for (let i = 0; i < 20; i++) {
+      const stRes = await f(`${base}/media/${encodeURIComponent(mediaId)}`, {
+        headers: { Authorization: `Bearer ${secret.accessToken}` },
+      });
+      const stBody = await readJson(stRes);
+      if (stBody.status === 'succeeded') {
+        ready = true;
+        break;
+      }
+      if (stBody.status === 'failed') throw new Error('Pinterest could not process the uploaded video.');
+      await sleep(5000);
+    }
+    if (!ready) throw new Error('Pinterest video is still processing. Retry Publish Now shortly.');
+    mediaSource = {
+      source_type: 'video_id',
+      media_id: mediaId,
+      ...(post.coverUrl ? { cover_image_url: post.coverUrl } : {}),
+    };
+  } else if (mediaUrls.length >= 2) {
+    mediaSource = {
+      source_type: 'multiple_image_urls',
+      items: mediaUrls.slice(0, 5).map((url) => ({ url, title })),
+    };
+  } else {
+    mediaSource = { source_type: 'image_url', url: mediaUrls[0] };
+  }
+
+  const pinRes = await f(`${base}/pins`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({
+      board_id: boardId,
+      title,
+      description,
+      alt_text: title,
+      ...(link ? { link } : {}),
+      media_source: mediaSource,
+    }),
+  });
+  const pinBody = await readJson(pinRes);
+  if (!pinRes.ok || !pinBody.id) throw apiError('Pinterest', pinRes, pinBody, secret);
+  return { postId: String(pinBody.id) };
+}
+
+/** Publishes a YouTube Short via Data API v3 resumable upload. */
+export async function publishToYouTube(
+  post: SocialPost,
+  secret: SecretPayload,
+  deps: PublisherDeps = {},
+): Promise<{ postId: string }> {
+  const f = deps.fetch ?? fetch;
+  const videoUrl = (post.mediaUrls ?? []).find((u) => isVideoUrl(u, post)) || post.mediaUrls?.[0];
+  if (!videoUrl) throw new Error('YouTube Short requires an uploaded video URL in mediaUrls.');
+
+  let accessToken = secret.accessToken;
+  if (secret.refreshToken && secret.clientId && secret.clientSecret) {
+    const expired = secret.expiresAt ? Date.parse(secret.expiresAt) - Date.now() < 5 * 60_000 : false;
+    if (expired) {
+      const tokRes = await f('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: secret.clientId,
+          client_secret: secret.clientSecret,
+          refresh_token: secret.refreshToken,
+          grant_type: 'refresh_token',
+        }).toString(),
+      });
+      const tokBody = await readJson(tokRes);
+      if (tokRes.ok && tokBody.access_token) accessToken = String(tokBody.access_token);
+    }
+  }
+
+  const videoBytes = await downloadBuffer(videoUrl, f);
+  const title = (post.youtubeTitle || post.title).slice(0, 100);
+  const description = (post.youtubeText || post.instagramCaption || post.title).slice(0, 4500);
+  const metadata = {
+    snippet: { title, description, categoryId: '27', defaultLanguage: 'en' },
+    status: { privacyStatus: 'public', selfDeclaredMadeForKids: false, embeddable: true },
+  };
+
+  const start = await f(
+    'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': 'video/mp4',
+        'X-Upload-Content-Length': String(videoBytes.length),
+      },
+      body: JSON.stringify(metadata),
+    },
+  );
+  if (!start.ok) throw apiError('YouTube', start, await readJson(start), secret);
+  const uploadSession = start.headers.get('location');
+  if (!uploadSession) throw new Error('YouTube did not return an upload session URL.');
+
+  const put = await f(uploadSession, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'video/mp4' },
+    body: videoBytes as unknown as BodyInit,
+  });
+  const body = await readJson(put);
+  if (!put.ok || !body.id) throw apiError('YouTube', put, body, secret);
+  return { postId: String(body.id) };
+}
+
+/** Creates a live multi-platform PublishAdapter wired to Meta, LinkedIn, Pinterest, and YouTube. */
+export function createLivePublishAdapter(deps: PublisherDeps = {}): PublishAdapter {
+  return {
+    async publish(brand: BrandProfile, post: SocialPost, platform: SocialPlatform, secret: SecretPayload) {
+      switch (platform) {
+        case 'instagram':
+          return publishToInstagram(post, secret, deps);
+        case 'facebook':
+          return publishToFacebook(post, secret, deps);
+        case 'linkedin':
+          return publishToLinkedIn(post, secret, deps);
+        case 'pinterest':
+          return publishToPinterest(brand, post, secret, deps);
+        case 'youtube':
+          return publishToYouTube(post, secret, deps);
+      }
+    },
+  };
+}
+
+export const livePublishAdapter = createLivePublishAdapter();

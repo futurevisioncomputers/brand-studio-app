@@ -191,6 +191,8 @@ export interface BrandProfile {
     updatedAt?: string;
   };
   articleTargets: ArticleSyndicationTarget[];
+  /** When true, both 15-min auto-scheduler and Publish Now refuse to post for this brand. */
+  publishingPaused?: boolean;
   active: boolean;
   createdAt: string;
   updatedAt: string;

@@ -163,5 +163,9 @@ describe('Brand Studio Graphical App', () => {
     });
     fireEvent.submit(screen.getByRole('button', { name: /Save Webhook Signing Secret/i }).closest('form')!);
     expect(await screen.findByText(/Secret Active \(••••9876\)/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'nerdit' } });
+    fireEvent.click(screen.getByRole('button', { name: /Social Accounts/i }));
+    expect(screen.getByRole('button', { name: /Auto-Publishing: PAUSED/i })).toBeInTheDocument();
   });
 });

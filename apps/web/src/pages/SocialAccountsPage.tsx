@@ -1,15 +1,16 @@
 import { useState } from 'react';
 import { SOCIAL_PLATFORMS, type SocialPlatform } from '@brand-studio/shared';
-import { Link2, Unlink } from 'lucide-react';
+import { Link2, PauseCircle, PlayCircle, Unlink } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
 export default function SocialAccountsPage() {
-  const { visibleBrands, activeBrand, connections, connectSocial, disconnectSocial } = useStudio();
+  const { visibleBrands, activeBrand, connections, can, updateBrand, connectSocial, disconnectSocial } = useStudio();
   const brand = activeBrand ?? visibleBrands[0];
   const [inputs, setInputs] = useState<Record<string, { label: string; accountId: string; token: string }>>({});
 
   if (!brand) return null;
   const brandConns = connections[brand.id] ?? [];
+  const paused = Boolean(brand.publishingPaused);
 
   function save(platform: SocialPlatform) {
     const entry = inputs[platform] ?? { label: '', accountId: '', token: '' };
@@ -20,12 +21,35 @@ export default function SocialAccountsPage() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-xl font-extrabold text-slate-900">Social Accounts — {brand.name}</h1>
-        <p className="text-xs text-slate-500">
-          Each brand stores isolated OAuth tokens inside <code>brands/{brand.id}/socialSecrets</code>.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-extrabold text-slate-900">Social Accounts — {brand.name}</h1>
+          <p className="text-xs text-slate-500">
+            Each brand stores isolated OAuth tokens inside <code>brands/{brand.id}/socialSecrets</code>.
+          </p>
+        </div>
+
+        {can('manage_connections', brand.id) && (
+          <button
+            type="button"
+            onClick={() => updateBrand(brand.id, { publishingPaused: !paused })}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-extrabold transition ${
+              paused
+                ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                : 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+            }`}
+          >
+            {paused ? <PauseCircle className="h-4 w-4 text-amber-700" /> : <PlayCircle className="h-4 w-4 text-emerald-700" />}
+            {paused ? 'Auto-Publishing: PAUSED (Safe Mode)' : 'Auto-Publishing: ACTIVE'}
+          </button>
+        )}
       </div>
+
+      {paused && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950">
+          <strong>Safe Lock Active for {brand.name}:</strong> You can connect OAuth tokens below without any risk of double-posting—both the 15-minute scheduler and <strong>Publish Now</strong> are blocked until you switch Auto-Publishing back to <strong>ACTIVE</strong>.
+        </div>
+      )}
 
       <div className="grid gap-4 md:grid-cols-2">
         {SOCIAL_PLATFORMS.map((platform) => {

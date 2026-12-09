@@ -21,16 +21,22 @@ export async function processDuePosts(
   savePostResult: (postId: string, patch: Partial<SocialPost>) => Promise<void>,
   adapter: PublishAdapter,
   nowIso: string = new Date().toISOString(),
-): Promise<{ processed: number; posted: number; partial: number; failed: number }> {
+): Promise<{ processed: number; posted: number; partial: number; failed: number; skippedPaused: number }> {
   let posted = 0;
   let partial = 0;
   let failed = 0;
+  let skippedPaused = 0;
 
   for (const post of duePosts) {
     const brand = await loadBrand(post.brandId);
     if (!brand || !brand.active) {
       await savePostResult(post.id, { status: 'failed', updatedAt: nowIso });
       failed += 1;
+      continue;
+    }
+
+    if (brand.publishingPaused) {
+      skippedPaused += 1;
       continue;
     }
 
@@ -73,5 +79,5 @@ export async function processDuePosts(
     });
   }
 
-  return { processed: duePosts.length, posted, partial, failed };
+  return { processed: duePosts.length, posted, partial, failed, skippedPaused };
 }

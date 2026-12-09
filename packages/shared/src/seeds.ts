@@ -145,6 +145,7 @@ export const SEED_BRANDS: BrandProfile[] = [
     website: 'https://nerdit.in',
     handle: 'Nerdit.in',
     cta: 'Start the course on NerdIT',
+    publishingPaused: true,
     leadKeywords: ['course', 'certificate', 'login', 'roadmap', 'pricing'],
     monthlyPackage: { postsTarget: 15, reelsTarget: 10, articlesTarget: 4 },
     linkInBio: {

@@ -16,7 +16,6 @@ import {
   type BrandProfile,
   type BrandScopedRole,
   type GlobalRole,
-  type ShopifyProductInput,
   type SocialPlatform,
   type SocialPost,
   type TrackedLink,
@@ -29,6 +28,7 @@ import {
   buildUserProfileDoc,
 } from './team';
 import { markManualPostComplete, maskSecretSummary, preparePostApproval, type SecretPayload } from './brandService';
+import { livePublishAdapter } from './livePublisher';
 import {
   dailyClickDocId,
   evaluateRateLimitBucket,
@@ -173,11 +173,58 @@ export const socialApi = onRequest({ cors: true, invoker: 'public' }, async (req
         accountLabel: String(req.body?.accountLabel || accountId),
         expiresAt: req.body?.expiresAt ? String(req.body.expiresAt) : undefined,
         mode: req.body?.mode,
+        ...(req.body?.boardId ? { boardId: String(req.body.boardId) } : {}),
+        ...(req.body?.refreshToken ? { refreshToken: String(req.body.refreshToken) } : {}),
+        ...(req.body?.clientId ? { clientId: String(req.body.clientId) } : {}),
+        ...(req.body?.clientSecret ? { clientSecret: String(req.body.clientSecret) } : {}),
+        ...(req.body?.uploadsPlaylist ? { uploadsPlaylist: String(req.body.uploadsPlaylist) } : {}),
         updatedAt: new Date().toISOString(),
       };
       await db().doc(`brands/${brandId}/socialSecrets/${platform}`).set({ ...secret, updatedBy: user.uid });
       await db().doc(`brands/${brandId}/socialConnectionStatus/${platform}`).set(maskSecretSummary(platform, secret));
       res.status(200).json({ ok: true, summary: maskSecretSummary(platform, secret) });
+      return;
+    }
+
+    if (action === 'disconnect') {
+      await requireAction(req.headers.authorization, 'manage_connections', brandId);
+      const platform = String(req.body?.platform || '') as SocialPlatform;
+      if (!SOCIAL_PLATFORMS.includes(platform)) throw new HttpError(400, 'Invalid social platform.');
+      await Promise.all([
+        db().doc(`brands/${brandId}/socialSecrets/${platform}`).delete(),
+        db().doc(`brands/${brandId}/socialConnectionStatus/${platform}`).set({ platform, connected: false }),
+      ]);
+      res.status(200).json({ ok: true });
+      return;
+    }
+
+    if (action === 'publish-now') {
+      await requireAction(req.headers.authorization, 'publish_now', brandId);
+      const postId = String(req.body?.postId || '');
+      const [brandSnap, postSnap] = await Promise.all([
+        db().doc(`brands/${brandId}`).get(),
+        db().doc(`socialPosts/${postId}`).get(),
+      ]);
+      if (!brandSnap.exists || !postSnap.exists) throw new HttpError(404, 'Brand or post not found.');
+      const brand = brandSnap.data() as BrandProfile;
+      if (brand.publishingPaused) {
+        throw new HttpError(409, `Auto-publishing is paused for ${brand.name}. Unpause it in Social Accounts first.`);
+      }
+      const post = { id: postSnap.id, ...(postSnap.data() as Omit<SocialPost, 'id'>) };
+      if (post.brandId !== brandId) throw new HttpError(403, 'Post does not belong to this brand.');
+      if (post.requiresManualPost || post.status === 'manual_queue') {
+        throw new HttpError(400, 'Manual-audio Reels and Stories must be published through Poster Manual Queue.');
+      }
+      const summary = await processDuePosts(
+        [post],
+        async () => brand,
+        async (bId, platform) => (await db().doc(`brands/${bId}/socialSecrets/${platform}`).get()).data() as SecretPayload | undefined,
+        async (id, patch) => {
+          await db().doc(`socialPosts/${id}`).update(patch);
+        },
+        livePublishAdapter,
+      );
+      res.status(200).json({ ok: true, summary });
       return;
     }
 
@@ -257,7 +304,7 @@ export const runScheduledSocialPosts = onSchedule('every 15 minutes', async () =
     async (postId, patch) => {
       await db().doc(`socialPosts/${postId}`).update(patch);
     },
-    unwiredPublishAdapter,
+    livePublishAdapter,
     nowIso,
   );
 });

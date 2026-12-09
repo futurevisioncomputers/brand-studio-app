@@ -15,6 +15,11 @@ export interface SecretPayload {
   accountLabel?: string;
   expiresAt?: string;
   mode?: 'trial' | 'standard' | 'test' | 'live';
+  refreshToken?: string;
+  clientId?: string;
+  clientSecret?: string;
+  boardId?: string;
+  uploadsPlaylist?: string;
   updatedAt: string;
 }
 

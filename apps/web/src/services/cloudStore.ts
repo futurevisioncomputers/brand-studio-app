@@ -322,13 +322,29 @@ export async function cloudUpdateBrand(brandId: string, patch: Partial<BrandProf
 export async function cloudConnectSocial(
   brandId: string,
   platform: SocialPlatform,
-  payload: { accessToken: string; accountId: string; accountLabel: string; expiresAt?: string },
+  payload: { accessToken: string; accountId: string; accountLabel: string; expiresAt?: string; mode?: string },
 ): Promise<void> {
   await callCloudFunction('socialApi', {
     action: 'set-connection',
     brandId,
     platform,
     ...payload,
+  });
+}
+
+export async function cloudDisconnectSocial(brandId: string, platform: SocialPlatform): Promise<void> {
+  await callCloudFunction('socialApi', {
+    action: 'disconnect',
+    brandId,
+    platform,
+  });
+}
+
+export async function cloudPublishPostNow(brandId: string, postId: string): Promise<void> {
+  await callCloudFunction('socialApi', {
+    action: 'publish-now',
+    brandId,
+    postId,
   });
 }
 

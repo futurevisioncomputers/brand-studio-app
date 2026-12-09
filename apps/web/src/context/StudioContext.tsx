@@ -44,8 +44,10 @@ import {
   cloudCreateEnquiry,
   cloudCreatePost,
   cloudCreateTrackedLink,
+  cloudDisconnectSocial,
   cloudGenerateInviteLink,
   cloudMarkManualPosted,
+  cloudPublishPostNow,
   cloudSaveArticle,
   cloudSaveShopifyWebhook,
   cloudSeedStarterWorkspace,
@@ -192,6 +194,7 @@ interface StudioContextValue {
   disconnectSocial: (brandId: string, platform: SocialPlatform) => void;
   createPost: (draft: Omit<SocialPost, 'id' | 'createdBy' | 'createdAt' | 'updatedAt' | 'results'>) => SocialPost;
   approvePost: (postId: string, scheduledAt?: string, forceManualQueue?: boolean) => void;
+  publishPostNow: (postId: string) => Promise<void>;
   markManualPosted: (postId: string, liveUrl?: string, note?: string) => void;
   skipPost: (postId: string) => void;
   recycleWinnerPost: (postId: string) => void;
@@ -611,6 +614,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       ...prev,
       [brandId]: (prev[brandId] ?? []).map((c) => (c.platform === platform ? { platform, connected: false } : c)),
     }));
+    runCloud(() => cloudDisconnectSocial(brandId, platform));
   }
 
   function createPost(draft: Omit<SocialPost, 'id' | 'createdBy' | 'createdAt' | 'updatedAt' | 'results'>): SocialPost {
@@ -653,6 +657,35 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const patchToSend = computedPatch;
       runCloud(() => cloudApprovePost(target.brandId, postId, patchToSend, scheduledAt, target.platforms, forceManualQueue));
     }
+  }
+
+  async function publishPostNow(postId: string): Promise<void> {
+    const target = posts.find((p) => p.id === postId);
+    if (!target) return;
+    const brand = brands.find((b) => b.id === target.brandId);
+    if (brand?.publishingPaused) {
+      throw new Error(`Auto-publishing is paused for ${brand.name}. Unpause it in Social Accounts first.`);
+    }
+    if (isFirebaseConfigured) {
+      await cloudPublishPostNow(target.brandId, postId);
+      return;
+    }
+    const now = new Date().toISOString();
+    const conns = connections[target.brandId] ?? [];
+    const results: SocialPost['results'] = { ...target.results };
+    for (const platform of target.platforms) {
+      const c = conns.find((x) => x.platform === platform);
+      results[platform] = c?.connected
+        ? { status: 'posted', postId: `preview-${platform}-${Date.now()}`, at: now }
+        : { status: 'failed', error: `${platform} is not connected for ${brand?.name ?? target.brandId}.`, at: now };
+    }
+    const allOk = target.platforms.every((p) => results[p]?.status === 'posted');
+    const anyOk = target.platforms.some((p) => results[p]?.status === 'posted');
+    setPosts((prev) =>
+      prev.map((p) =>
+        p.id === postId ? { ...p, status: allOk ? 'posted' : anyOk ? 'partial' : 'failed', results, updatedAt: now } : p,
+      ),
+    );
   }
 
   function markManualPosted(postId: string, liveUrl?: string, note?: string) {
@@ -960,6 +993,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         disconnectSocial,
         createPost,
         approvePost,
+        publishPostNow,
         markManualPosted,
         skipPost,
         recycleWinnerPost,

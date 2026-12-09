@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   SEED_BRANDS,
   SEED_POSTS,
@@ -14,6 +14,7 @@ import {
   preparePostApproval,
 } from '../src/brandService';
 import { unwiredPublishAdapter } from '../src/index';
+import { createLivePublishAdapter, escapeLinkedInText, instagramApiBase } from '../src/livePublisher';
 import {
   assertNotAdminSelfLockout,
   buildFirstAdminProfile,
@@ -109,8 +110,87 @@ describe('Multi-Brand Scheduler (Fail-Closed)', () => {
       '2026-12-09T19:00:00+05:30',
     );
 
-    expect(summary).toEqual({ processed: 1, posted: 0, partial: 0, failed: 1 });
+    expect(summary).toEqual({ processed: 1, posted: 0, partial: 0, failed: 1, skippedPaused: 0 });
     expect((saved[fvPost.id] as { status: string }).status).toBe('failed');
+  });
+
+  it('skips brands with publishingPaused=true without invoking live publisher', async () => {
+    const publishSpy = vi.fn();
+    const nerdit = SEED_BRANDS.find((b) => b.id === 'nerdit')!;
+    const nerditPost = { ...SEED_POSTS[0], brandId: 'nerdit', status: 'scheduled' as const, scheduledPlatforms: ['linkedin'] as ('linkedin')[] };
+    const summary = await processDuePosts(
+      [nerditPost],
+      async () => nerdit,
+      async () => ({ accessToken: 'LI_TEST_TOKEN_123456', accountId: 'urn:li:organization:123', updatedAt: '2026-12-08T10:00:00Z' }),
+      async () => {},
+      { publish: publishSpy },
+    );
+    expect(nerdit.publishingPaused).toBe(true);
+    expect(summary).toEqual({ processed: 1, posted: 0, partial: 0, failed: 0, skippedPaused: 1 });
+    expect(publishSpy).not.toHaveBeenCalled();
+  });
+
+  it('routes livePublishAdapter across Meta Instagram/Facebook, LinkedIn (426 fallback), Pinterest & YouTube', async () => {
+    const fv = SEED_BRANDS.find((b) => b.id === 'futurevision')!;
+    const calls: string[] = [];
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(`${init?.method || 'GET'} ${url}`);
+      if (url.includes('graph.instagram.com') && url.endsWith('/media')) {
+        return new Response(JSON.stringify({ id: 'ig-cont-1' }), { status: 200 });
+      }
+      if (url.includes('status_code')) {
+        return new Response(JSON.stringify({ status_code: 'FINISHED' }), { status: 200 });
+      }
+      if (url.endsWith('/media_publish')) {
+        return new Response(JSON.stringify({ id: 'ig-pub-99' }), { status: 200 });
+      }
+      if (url.includes('graph.facebook.com') && url.endsWith('/photos')) {
+        return new Response(JSON.stringify({ post_id: 'fb-post-77' }), { status: 200 });
+      }
+      if (url.includes('/rest/images?action=initializeUpload')) {
+        const ver = (init?.headers as Record<string, string>)['LinkedIn-Version'];
+        if (ver === '202610') return new Response(JSON.stringify({ message: 'old version' }), { status: 426 });
+        return new Response(JSON.stringify({ value: { uploadUrl: 'https://upload.linkedin.test/put', image: 'urn:li:image:1' } }), { status: 200 });
+      }
+      if (url.startsWith('https://upload.linkedin.test/')) {
+        return new Response('', { status: 201 });
+      }
+      if (url === 'https://api.linkedin.com/rest/posts') {
+        return new Response('', { status: 201, headers: { 'x-restli-id': 'urn:li:share:555' } });
+      }
+      if (url.startsWith('https://api.pinterest.com/v5/boards')) {
+        return new Response(JSON.stringify({ items: [{ id: 'board-1', name: fv.name }] }), { status: 200 });
+      }
+      if (url === 'https://api.pinterest.com/v5/pins') {
+        return new Response(JSON.stringify({ id: 'pin-88' }), { status: 200 });
+      }
+      if (url.includes('youtube/v3/videos')) {
+        return new Response('', { status: 200, headers: { location: 'https://upload.youtube.test/session' } });
+      }
+      if (url === 'https://upload.youtube.test/session') {
+        return new Response(JSON.stringify({ id: 'yt-short-42' }), { status: 200 });
+      }
+      if (url.startsWith('https://cdn.test/')) {
+        return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const adapter = createLivePublishAdapter({ fetch: mockFetch, sleep: async () => {} });
+    expect(instagramApiBase('IG123')).toContain('graph.instagram.com');
+    expect(instagramApiBase('EAA123')).toContain('graph.facebook.com');
+    expect(escapeLinkedInText('Learn #Python (2026)')).toBe('Learn {hashtag|\\#|Python} \\(2026\\)');
+
+    const imgPost = { ...SEED_POSTS[0], format: 'feed' as const, mediaUrls: ['https://cdn.test/card.jpg'] };
+    const vidPost = { ...SEED_POSTS[0], format: 'reel' as const, mediaUrls: ['https://cdn.test/reel.mp4'] };
+
+    expect(await adapter.publish(fv, imgPost, 'instagram', { accessToken: 'IGQ_TEST_1234', accountId: '1784', updatedAt: '' })).toEqual({ postId: 'ig-pub-99' });
+    expect(await adapter.publish(fv, imgPost, 'facebook', { accessToken: 'EAA_TEST_1234', accountId: '9988', updatedAt: '' })).toEqual({ postId: 'fb-post-77' });
+    expect(await adapter.publish(fv, imgPost, 'linkedin', { accessToken: 'LI_TEST_1234', accountId: '12345', updatedAt: '' })).toEqual({ postId: 'urn:li:share:555' });
+    expect(await adapter.publish(fv, imgPost, 'pinterest', { accessToken: 'PINA_TEST_1234', accountId: 'pin-user', mode: 'standard', updatedAt: '' })).toEqual({ postId: 'pin-88' });
+    expect(await adapter.publish(fv, vidPost, 'youtube', { accessToken: 'YT_TEST_1234', accountId: 'UC123', updatedAt: '' })).toEqual({ postId: 'yt-short-42' });
+    expect(calls.some((c) => c.includes('api.pinterest.com/v5/pins'))).toBe(true);
   });
 });
 

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { SOCIAL_PLATFORMS, shouldRouteToManualQueue, type SocialPlatform, type SocialPostStatus } from '@brand-studio/shared';
-import { Check, ClipboardCheck, SkipForward } from 'lucide-react';
+import { Check, ClipboardCheck, PauseCircle, Send, SkipForward } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
 const STATUS_BADGE: Record<SocialPostStatus, string> = {
@@ -26,9 +26,11 @@ const STATUS_LABEL: Record<SocialPostStatus, string> = {
 };
 
 export default function CalendarQueuePage() {
-  const { allBrands, activeBrand, posts, can, approvePost, skipPost, setActiveTab } = useStudio();
+  const { allBrands, activeBrand, posts, can, approvePost, publishPostNow, skipPost, setActiveTab } = useStudio();
   const [platformFilter, setPlatformFilter] = useState<'all' | SocialPlatform>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | SocialPostStatus>('all');
+  const [publishingId, setPublishingId] = useState<string | null>(null);
+  const [publishErr, setPublishErr] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     return posts.filter((p) => {
@@ -81,6 +83,12 @@ export default function CalendarQueuePage() {
           </select>
         </div>
       </div>
+
+      {publishErr && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800">
+          {publishErr}
+        </div>
+      )}
 
       <div className="space-y-3">
         {filtered.map((post) => {
@@ -151,6 +159,41 @@ export default function CalendarQueuePage() {
                       Open in Poster Queue →
                     </button>
                   )}
+                  {can('publish_now', post.brandId) &&
+                    ['scheduled', 'failed', 'partial'].includes(post.status) &&
+                    !post.requiresManualPost && (
+                      <button
+                        type="button"
+                        disabled={Boolean(brand?.publishingPaused) || publishingId === post.id}
+                        title={
+                          brand?.publishingPaused
+                            ? `Auto-publishing is paused for ${brand.name}`
+                            : 'Publish immediately via wired platform APIs'
+                        }
+                        onClick={async () => {
+                          setPublishErr(null);
+                          setPublishingId(post.id);
+                          try {
+                            await publishPostNow(post.id);
+                          } catch (err) {
+                            setPublishErr(err instanceof Error ? err.message : 'Publish failed.');
+                          } finally {
+                            setPublishingId(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-40"
+                      >
+                        {brand?.publishingPaused ? (
+                          <>
+                            <PauseCircle className="h-3.5 w-3.5 text-amber-300" /> Paused
+                          </>
+                        ) : (
+                          <>
+                            <Send className="h-3.5 w-3.5" /> {publishingId === post.id ? 'Publishing…' : 'Publish Now'}
+                          </>
+                        )}
+                      </button>
+                    )}
                   {can('approve_schedule', post.brandId) && post.status !== 'posted' && post.status !== 'skipped' && (
                     <button
                       type="button"
@@ -166,6 +209,21 @@ export default function CalendarQueuePage() {
               <p className="mt-3 rounded-xl bg-stone-50 p-3 text-xs whitespace-pre-line text-slate-700">
                 {post.instagramCaption || post.facebookText || post.linkedinText}
               </p>
+
+              {Object.keys(post.results ?? {}).length > 0 && (
+                <div className="mt-2.5 flex flex-wrap gap-2 text-[11px]">
+                  {Object.entries(post.results).map(([plat, res]) => (
+                    <span
+                      key={plat}
+                      className={`rounded-lg px-2.5 py-1 font-bold ${
+                        res?.status === 'posted' ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-800'
+                      }`}
+                    >
+                      {plat}: {res?.status === 'posted' ? `posted (${res.postId})` : res?.error || 'failed'}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           );
         })}
