@@ -4,6 +4,7 @@ import {
   SEED_BRANDS,
   SEED_POSTS,
   SEED_USERS,
+  buildMonthlyReportSnapshot,
   canPerformAction,
 } from '@brand-studio/shared';
 import {
@@ -16,6 +17,7 @@ import {
   validatePublishNowCandidate,
 } from '../src/brandService';
 import { unwiredPublishAdapter } from '../src/index';
+import { deliverReportEmail, syncInsightsForPosts } from '../src/insights';
 import {
   createLivePublishAdapter,
   escapeLinkedInText,
@@ -475,5 +477,142 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     expect(resolveAuthActionForExistingUser(false, false)).toBe('replace_unverified');
     expect(resolveAuthActionForExistingUser(true, false)).toBe('keep_existing');
     expect(resolveAuthActionForExistingUser(false, true)).toBe('keep_existing');
+  });
+
+  it('syncs real Meta IG/FB + YouTube insights while skipping mock IDs and delivers monthly client reports', async () => {
+    const akruti = SEED_BRANDS.find((b) => b.id === 'akruti-sarees')!;
+    const webhookCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const refreshedPatches: Array<{ brandId: string; platform: string; expiresAt?: string }> = [];
+
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('graph.instagram.com') && url.includes('/insights')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { name: 'reach', values: [{ value: 1850 }] },
+              { name: 'saved', values: [{ value: 74 }] },
+              { name: 'shares', values: [{ value: 29 }] },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('graph.instagram.com')) {
+        return new Response(JSON.stringify({ like_count: 142, comments_count: 18 }), { status: 200 });
+      }
+      if (url.includes('graph.facebook.com') && url.includes('/insights')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { name: 'post_impressions_unique', values: [{ value: 620 }] },
+              { name: 'post_impressions', values: [{ value: 790 }] },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('graph.facebook.com')) {
+        return new Response(
+          JSON.stringify({
+            reactions: { summary: { total_count: 34 } },
+            comments: { summary: { total_count: 5 } },
+            shares: { count: 7 },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return new Response(JSON.stringify({ access_token: 'YT_REFRESHED', expires_in: 3600 }), { status: 200 });
+      }
+      if (url.includes('youtube/v3/videos')) {
+        return new Response(
+          JSON.stringify({ items: [{ statistics: { viewCount: '910', likeCount: '62', commentCount: '9' } }] }),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://hooks.brandstudio.test/monthly-report') {
+        webhookCalls.push({ url, body: JSON.parse(String(init?.body || '{}')) as Record<string, unknown> });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const livePost = {
+      ...SEED_POSTS[1],
+      id: 'post-live-sync',
+      brandId: akruti.id,
+      status: 'posted' as const,
+      scheduledAt: '2026-12-04T13:30:00Z',
+      results: {
+        instagram: { status: 'posted' as const, postId: '17999000111', at: '2026-12-04T13:30:00Z' },
+        facebook: { status: 'posted' as const, postId: 'fb_999000111', at: '2026-12-04T13:30:00Z' },
+        youtube: { status: 'posted' as const, postId: 'ytAbCdEf12', at: '2026-12-04T13:30:00Z' },
+      },
+    };
+    const mockPost = {
+      ...SEED_POSTS[1],
+      id: 'post-mock-skip',
+      brandId: akruti.id,
+      status: 'posted' as const,
+      results: {
+        instagram: { status: 'posted' as const, postId: 'mock-ig-123', at: '2026-12-04T10:00:00Z' },
+      },
+    };
+
+    const savedPosts: Array<{ id: string; results: typeof livePost.results }> = [];
+    const syncRes = await syncInsightsForPosts(
+      [livePost, mockPost],
+      async (_b, platform) => ({
+        accessToken: platform === 'instagram' ? 'IGAA_LIVE_TOKEN' : 'EAAG_OR_YT_TOKEN',
+        accountId: 'acc-1',
+        refreshToken: platform === 'youtube' ? 'YT_REFRESH_TOK' : undefined,
+        clientId: platform === 'youtube' ? 'yt-client-id' : undefined,
+        clientSecret: platform === 'youtube' ? 'yt-client-secret' : undefined,
+        updatedAt: '2026-12-01T00:00:00Z',
+      }),
+      async (postId, results) => {
+        savedPosts.push({ id: postId, results: results as typeof livePost.results });
+      },
+      {
+        fetch: mockFetch,
+        nowIso: '2026-12-09T11:00:00Z',
+        onSecretRefresh: async (brandId, platform, patch) => {
+          refreshedPatches.push({ brandId, platform, expiresAt: patch.expiresAt });
+        },
+      },
+    );
+
+    expect(syncRes.scannedPosts).toBe(2);
+    expect(syncRes.updatedPosts).toBe(1);
+    expect(syncRes.metricsSynced).toBe(3);
+    expect(syncRes.skippedMockOrUnposted).toBe(1);
+    expect(syncRes.errors).toEqual([]);
+    expect(refreshedPatches).toHaveLength(1);
+    expect(savedPosts[0].results.instagram?.insights).toMatchObject({ reach: 1850, likes: 142, saves: 74, shares: 29 });
+    expect(savedPosts[0].results.facebook?.insights).toMatchObject({ reach: 620, impressions: 790, likes: 34 });
+    expect(savedPosts[0].results.youtube?.insights).toMatchObject({ views: 910, likes: 62, comments: 9 });
+
+    const syncedLivePost = { ...livePost, results: savedPosts[0].results };
+    const snapshot = buildMonthlyReportSnapshot(akruti, '2026-12', [syncedLivePost], [], [], []);
+    expect(snapshot.totalReach).toBe(2470);
+    expect(snapshot.totalViews).toBe(910);
+    expect(snapshot.bestTimeSlot).toBe('19:00');
+
+    const delivery = await deliverReportEmail(
+      akruti,
+      snapshot,
+      ['client@akrutiwholesale.com', 'invalid-email'],
+      {
+        mode: 'webhook',
+        endpointUrl: 'https://hooks.brandstudio.test/monthly-report',
+        updatedAt: '2026-12-09T11:00:00Z',
+      },
+      mockFetch,
+    );
+    expect(delivery.status).toBe('sent');
+    expect(delivery.sentTo).toEqual(['client@akrutiwholesale.com']);
+    expect(webhookCalls[0].body.recipients).toEqual(['client@akrutiwholesale.com']);
+    expect(String(webhookCalls[0].body.html)).toContain('2470 reach');
   });
 });

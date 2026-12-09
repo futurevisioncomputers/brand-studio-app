@@ -1,0 +1,430 @@
+import type {
+  BrandProfile,
+  PostInsightsMetrics,
+  ReportSnapshot,
+  SocialPlatform,
+  SocialPost,
+} from '@brand-studio/shared';
+import type { SecretPayload } from './brandService';
+import { FACEBOOK_GRAPH, instagramApiBase, type FetchLike } from './livePublisher';
+
+export interface ReportEmailSecret {
+  mode: 'resend' | 'webhook';
+  endpointUrl?: string;
+  apiKey?: string;
+  fromEmail?: string;
+  updatedAt: string;
+}
+
+export interface InsightsSyncDeps {
+  fetch?: FetchLike;
+  nowIso?: string;
+  onSecretRefresh?: (brandId: string, platform: SocialPlatform, patch: Partial<SecretPayload>) => Promise<void>;
+}
+
+export interface InsightsSyncSummary {
+  scannedPosts: number;
+  updatedPosts: number;
+  metricsSynced: number;
+  skippedMockOrUnposted: number;
+  errors: { postId: string; platform: SocialPlatform; error: string }[];
+}
+
+function maskSecretValues(text: string, secret?: Partial<SecretPayload> | Partial<ReportEmailSecret>): string {
+  let out = text;
+  if (!secret) return out;
+  const s = secret as Partial<SecretPayload> & Partial<ReportEmailSecret>;
+  for (const val of [s.accessToken, s.refreshToken, s.clientSecret, s.apiKey]) {
+    if (val) out = out.split(val).join('***');
+  }
+  return out;
+}
+
+async function readJsonSafe(res: Response): Promise<Record<string, unknown>> {
+  const raw = await res.text();
+  try {
+    return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  } catch {
+    return { message: raw.slice(0, 240) };
+  }
+}
+
+export function isRealPlatformPostId(postId?: string): boolean {
+  const id = String(postId || '').trim();
+  if (!id) return false;
+  const lower = id.toLowerCase();
+  if (lower.startsWith('mock-') || lower.startsWith('manual-') || lower.includes('mock')) return false;
+  return true;
+}
+
+function extractGraphMetric(entries: unknown, name: string): number | undefined {
+  if (!Array.isArray(entries)) return undefined;
+  const found = entries.find((item) => (item as { name?: string })?.name === name) as
+    | { values?: { value?: unknown }[] }
+    | undefined;
+  const val = found?.values?.[0]?.value;
+  return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
+}
+
+/** Fetches likes, comments, reach, saves & shares for an Instagram media object. */
+export async function fetchInstagramPostInsights(
+  mediaId: string,
+  secret: SecretPayload,
+  f: FetchLike = fetch,
+  nowIso: string = new Date().toISOString(),
+): Promise<PostInsightsMetrics> {
+  const api = instagramApiBase(secret.accessToken);
+  const encToken = encodeURIComponent(secret.accessToken);
+  const encId = encodeURIComponent(mediaId);
+
+  const mediaRes = await f(`${api}/${encId}?fields=like_count,comments_count&access_token=${encToken}`);
+  const mediaBody = await readJsonSafe(mediaRes);
+  if (!mediaRes.ok) {
+    const errMsg = (mediaBody.error as { message?: string } | undefined)?.message || mediaBody.message || mediaRes.statusText;
+    throw new Error(`Instagram ${mediaRes.status}: ${maskSecretValues(String(errMsg || 'metrics failed'), secret)}`);
+  }
+
+  let reach: number | undefined;
+  let saves: number | undefined;
+  let shares: number | undefined;
+  let views: number | undefined;
+
+  const insRes = await f(`${api}/${encId}/insights?metric=reach,saved,shares&access_token=${encToken}`);
+  if (insRes.ok) {
+    const insBody = await readJsonSafe(insRes);
+    reach = extractGraphMetric(insBody.data, 'reach');
+    saves = extractGraphMetric(insBody.data, 'saved');
+    shares = extractGraphMetric(insBody.data, 'shares');
+    views = extractGraphMetric(insBody.data, 'views') ?? extractGraphMetric(insBody.data, 'plays');
+  }
+
+  return {
+    reach: reach ?? 0,
+    likes: typeof mediaBody.like_count === 'number' ? mediaBody.like_count : 0,
+    comments: typeof mediaBody.comments_count === 'number' ? mediaBody.comments_count : 0,
+    shares: shares ?? 0,
+    saves: saves ?? 0,
+    ...(typeof views === 'number' ? { views } : {}),
+    syncedAt: nowIso,
+  };
+}
+
+/** Fetches reactions, comments, shares, reach & impressions for a Facebook Page post. */
+export async function fetchFacebookPostInsights(
+  fbPostId: string,
+  secret: SecretPayload,
+  f: FetchLike = fetch,
+  nowIso: string = new Date().toISOString(),
+): Promise<PostInsightsMetrics> {
+  const encToken = encodeURIComponent(secret.accessToken);
+  const encId = encodeURIComponent(fbPostId);
+
+  const postRes = await f(
+    `${FACEBOOK_GRAPH}/${encId}?fields=reactions.summary(total_count),comments.summary(total_count),shares&access_token=${encToken}`,
+  );
+  const postBody = await readJsonSafe(postRes);
+  if (!postRes.ok) {
+    const errMsg = (postBody.error as { message?: string } | undefined)?.message || postBody.message || postRes.statusText;
+    throw new Error(`Facebook ${postRes.status}: ${maskSecretValues(String(errMsg || 'metrics failed'), secret)}`);
+  }
+
+  let reach = 0;
+  let impressions = 0;
+  const insRes = await f(
+    `${FACEBOOK_GRAPH}/${encId}/insights?metric=post_impressions_unique,post_impressions&access_token=${encToken}`,
+  );
+  if (insRes.ok) {
+    const insBody = await readJsonSafe(insRes);
+    reach = extractGraphMetric(insBody.data, 'post_impressions_unique') ?? 0;
+    impressions = extractGraphMetric(insBody.data, 'post_impressions') ?? 0;
+  }
+
+  const reactionsSummary = (postBody.reactions as { summary?: { total_count?: number } } | undefined)?.summary;
+  const commentsSummary = (postBody.comments as { summary?: { total_count?: number } } | undefined)?.summary;
+  const sharesCount = (postBody.shares as { count?: number } | undefined)?.count;
+
+  return {
+    reach,
+    impressions,
+    likes: typeof reactionsSummary?.total_count === 'number' ? reactionsSummary.total_count : 0,
+    comments: typeof commentsSummary?.total_count === 'number' ? commentsSummary.total_count : 0,
+    shares: typeof sharesCount === 'number' ? sharesCount : 0,
+    syncedAt: nowIso,
+  };
+}
+
+/** Refreshes YouTube token if needed and fetches view/like/comment statistics for a video ID. */
+export async function fetchYouTubeVideoInsights(
+  videoId: string,
+  secret: SecretPayload,
+  deps: { fetch?: FetchLike; nowIso?: string; onSecretRefresh?: (patch: Partial<SecretPayload>) => Promise<void> } = {},
+): Promise<PostInsightsMetrics> {
+  const f = deps.fetch ?? fetch;
+  const nowIso = deps.nowIso ?? new Date().toISOString();
+  let accessToken = secret.accessToken;
+
+  if (secret.refreshToken && secret.clientId && secret.clientSecret) {
+    const parsedExpiry = secret.expiresAt ? Date.parse(secret.expiresAt) : NaN;
+    const needsRefresh = !Number.isFinite(parsedExpiry) || parsedExpiry - Date.now() < 5 * 60_000;
+    if (needsRefresh) {
+      const tokRes = await f('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: secret.clientId,
+          client_secret: secret.clientSecret,
+          refresh_token: secret.refreshToken,
+          grant_type: 'refresh_token',
+        }).toString(),
+      });
+      const tokBody = await readJsonSafe(tokRes);
+      if (!tokRes.ok || !tokBody.access_token) {
+        const errMsg = (tokBody.error as { message?: string } | undefined)?.message || tokBody.error_description || tokRes.statusText;
+        throw new Error(`YouTube OAuth ${tokRes.status}: ${maskSecretValues(String(errMsg || 'refresh failed'), secret)}`);
+      }
+      accessToken = String(tokBody.access_token);
+      const ttlSec = typeof tokBody.expires_in === 'number' ? tokBody.expires_in : 3500;
+      const newExpiresAt = new Date(Date.now() + ttlSec * 1000).toISOString();
+      await deps.onSecretRefresh?.({ accessToken, expiresAt: newExpiresAt });
+    }
+  }
+
+  const res = await f(
+    `https://www.googleapis.com/youtube/v3/videos?part=statistics&id=${encodeURIComponent(videoId)}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  );
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    const errMsg = (body.error as { message?: string } | undefined)?.message || body.message || res.statusText;
+    throw new Error(`YouTube ${res.status}: ${maskSecretValues(String(errMsg || 'statistics failed'), secret)}`);
+  }
+
+  const items = Array.isArray(body.items) ? (body.items as { statistics?: Record<string, string> }[]) : [];
+  const stats = items[0]?.statistics ?? {};
+  const num = (v: unknown) => {
+    const parsed = Number(v);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+
+  return {
+    views: num(stats.viewCount),
+    likes: num(stats.likeCount),
+    comments: num(stats.commentCount),
+    syncedAt: nowIso,
+  };
+}
+
+/**
+ * Pulls live Meta (Instagram/Facebook) and YouTube insights for published posts
+ * and persists `results.{platform}.insights`.
+ */
+export async function syncInsightsForPosts(
+  posts: readonly SocialPost[],
+  loadSecret: (brandId: string, platform: SocialPlatform) => Promise<SecretPayload | null>,
+  savePostResults: (postId: string, results: SocialPost['results'], updatedAt: string) => Promise<void>,
+  deps: InsightsSyncDeps = {},
+): Promise<InsightsSyncSummary> {
+  const f = deps.fetch ?? fetch;
+  const nowIso = deps.nowIso ?? new Date().toISOString();
+  const secretCache = new Map<string, SecretPayload | null>();
+
+  const getCachedSecret = async (brandId: string, platform: SocialPlatform): Promise<SecretPayload | null> => {
+    const key = `${brandId}:${platform}`;
+    if (secretCache.has(key)) return secretCache.get(key) ?? null;
+    const loaded = await loadSecret(brandId, platform);
+    secretCache.set(key, loaded);
+    return loaded;
+  };
+
+  const summary: InsightsSyncSummary = {
+    scannedPosts: 0,
+    updatedPosts: 0,
+    metricsSynced: 0,
+    skippedMockOrUnposted: 0,
+    errors: [],
+  };
+
+  const targetPlatforms: SocialPlatform[] = ['instagram', 'facebook', 'youtube'];
+
+  for (const post of posts) {
+    if (post.status !== 'posted' && post.status !== 'partial') continue;
+    summary.scannedPosts += 1;
+
+    let changed = false;
+    const nextResults: SocialPost['results'] = { ...post.results };
+
+    for (const platform of targetPlatforms) {
+      const result = post.results?.[platform];
+      if (!result || result.status !== 'posted' || !isRealPlatformPostId(result.postId)) {
+        if (result?.status === 'posted') summary.skippedMockOrUnposted += 1;
+        continue;
+      }
+
+      const secret = await getCachedSecret(post.brandId, platform);
+      if (!secret?.accessToken) continue;
+
+      try {
+        let insights: PostInsightsMetrics;
+        if (platform === 'instagram') {
+          insights = await fetchInstagramPostInsights(result.postId!, secret, f, nowIso);
+        } else if (platform === 'facebook') {
+          insights = await fetchFacebookPostInsights(result.postId!, secret, f, nowIso);
+        } else {
+          insights = await fetchYouTubeVideoInsights(result.postId!, secret, {
+            fetch: f,
+            nowIso,
+            onSecretRefresh: async (patch) => {
+              const updated = { ...secret, ...patch };
+              secretCache.set(`${post.brandId}:youtube`, updated);
+              await deps.onSecretRefresh?.(post.brandId, 'youtube', patch);
+            },
+          });
+        }
+        nextResults[platform] = { ...result, insights };
+        changed = true;
+        summary.metricsSynced += 1;
+      } catch (err) {
+        summary.errors.push({
+          postId: post.id,
+          platform,
+          error: err instanceof Error ? err.message : 'Insights fetch failed',
+        });
+      }
+    }
+
+    if (changed) {
+      await savePostResults(post.id, nextResults, nowIso);
+      summary.updatedPosts += 1;
+    }
+  }
+
+  return summary;
+}
+
+function escapeHtml(text: string): string {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/** Renders a clean HTML monthly ROI summary email for client delivery. */
+export function renderMonthlyReportEmailHtml(brand: BrandProfile, snapshot: ReportSnapshot): string {
+  const primary = escapeHtml(brand.creative.primaryColor || '#0f172a');
+  const topRows = snapshot.topPosts.length
+    ? snapshot.topPosts
+        .map(
+          (tp) =>
+            `<tr><td style="padding:8px;border-bottom:1px solid #e2e8f0;">${escapeHtml(tp.title)}</td><td style="padding:8px;border-bottom:1px solid #e2e8f0;text-transform:uppercase;">${escapeHtml(tp.format)}</td><td style="padding:8px;border-bottom:1px solid #e2e8f0;">${tp.reach}</td><td style="padding:8px;border-bottom:1px solid #e2e8f0;">${tp.engagement}</td></tr>`,
+        )
+        .join('')
+    : `<tr><td colspan="4" style="padding:8px;color:#64748b;">No synced post metrics recorded for ${escapeHtml(snapshot.month)} yet.</td></tr>`;
+
+  return [
+    `<div style="font-family:Arial,sans-serif;max-width:640px;margin:0 auto;color:#0f172a;background:#f8fafc;padding:24px;">`,
+    `<div style="background:${primary};color:#ffffff;padding:20px;border-radius:12px;">`,
+    `<h1 style="margin:0;font-size:20px;">${escapeHtml(brand.name)} — Monthly ROI Report (${escapeHtml(snapshot.month)})</h1>`,
+    `<p style="margin:6px 0 0;font-size:13px;opacity:0.9;">Generated automatically by Brand Studio</p>`,
+    `</div>`,
+    `<table style="width:100%;border-collapse:collapse;margin-top:16px;background:#ffffff;border-radius:12px;overflow:hidden;">`,
+    `<tr><td style="padding:12px;border-bottom:1px solid #e2e8f0;"><strong>Posts & Reels</strong><br/>${snapshot.totalPosts} posts · ${snapshot.totalReels} reels</td><td style="padding:12px;border-bottom:1px solid #e2e8f0;"><strong>SEO Articles & Backlinks</strong><br/>${snapshot.totalArticles} articles · ${snapshot.totalBacklinks} backlinks</td></tr>`,
+    `<tr><td style="padding:12px;border-bottom:1px solid #e2e8f0;"><strong>Meta & YouTube Reach / Views</strong><br/>${snapshot.totalReach} reach · ${snapshot.totalViews} views</td><td style="padding:12px;border-bottom:1px solid #e2e8f0;"><strong>Tracked Clicks & Enquiries</strong><br/>${snapshot.totalTrackedClicks} clicks · ${snapshot.totalEnquiries} leads (${snapshot.convertedEnquiries} converted)</td></tr>`,
+    `</table>`,
+    `<div style="margin-top:16px;background:#ffffff;padding:16px;border-radius:12px;">`,
+    `<h2 style="margin:0 0 8px;font-size:15px;">Rulebook Optimization Insight</h2>`,
+    `<p style="margin:0;font-size:13px;color:#334155;">${escapeHtml(snapshot.recommendationNote)}</p>`,
+    `</div>`,
+    `<div style="margin-top:16px;background:#ffffff;padding:16px;border-radius:12px;">`,
+    `<h2 style="margin:0 0 8px;font-size:15px;">Top Performing Content</h2>`,
+    `<table style="width:100%;border-collapse:collapse;font-size:13px;"><thead><tr style="text-align:left;background:#f1f5f9;"><th style="padding:8px;">Post</th><th style="padding:8px;">Format</th><th style="padding:8px;">Reach</th><th style="padding:8px;">Eng.</th></tr></thead><tbody>${topRows}</tbody></table>`,
+    `</div>`,
+    `</div>`,
+  ].join('');
+}
+
+export interface EmailDeliveryResult {
+  status: 'not_configured' | 'sent' | 'failed';
+  sentTo: string[];
+  error?: string;
+}
+
+/** Sends monthly report snapshot email via configured Resend API or custom HTTPS webhook. */
+export async function deliverReportEmail(
+  brand: BrandProfile,
+  snapshot: ReportSnapshot,
+  recipients: readonly string[],
+  config: ReportEmailSecret | null,
+  f: FetchLike = fetch,
+): Promise<EmailDeliveryResult> {
+  const validRecipients = recipients
+    .map((e) => e.trim())
+    .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+
+  if (!validRecipients.length || !config) {
+    return { status: 'not_configured', sentTo: [] };
+  }
+
+  const subject = `${brand.name} — Monthly Social & ROI Report (${snapshot.month})`;
+  const html = renderMonthlyReportEmailHtml(brand, snapshot);
+
+  if (config.mode === 'resend') {
+    if (!config.apiKey) {
+      return { status: 'not_configured', sentTo: [] };
+    }
+    const res = await f('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: config.fromEmail || 'Brand Studio Reports <reports@brandstudio.local>',
+        to: validRecipients,
+        subject,
+        html,
+      }),
+    });
+    if (!res.ok) {
+      const body = await readJsonSafe(res);
+      return {
+        status: 'failed',
+        sentTo: [],
+        error: maskSecretValues(`Resend ${res.status}: ${String(body.message || res.statusText)}`, config),
+      };
+    }
+    return { status: 'sent', sentTo: validRecipients };
+  }
+
+  if (config.mode === 'webhook') {
+    if (!config.endpointUrl) {
+      return { status: 'not_configured', sentTo: [] };
+    }
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
+    const res = await f(config.endpointUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        brandId: brand.id,
+        brandName: brand.name,
+        month: snapshot.month,
+        recipients: validRecipients,
+        subject,
+        html,
+        snapshot,
+      }),
+    });
+    if (!res.ok) {
+      const body = await readJsonSafe(res);
+      return {
+        status: 'failed',
+        sentTo: [],
+        error: maskSecretValues(`Email webhook ${res.status}: ${String(body.message || res.statusText)}`, config),
+      };
+    }
+    return { status: 'sent', sentTo: validRecipients };
+  }
+
+  return { status: 'not_configured', sentTo: [] };
+}

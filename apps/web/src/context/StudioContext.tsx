@@ -9,6 +9,7 @@ import {
   SEED_POSTS,
   SEED_TRACKED_LINKS,
   SEED_USERS,
+  buildMonthlyReportSnapshot,
   buildUtmUrl,
   canAccessBrand,
   canPerformAction,
@@ -26,6 +27,7 @@ import {
   type EnquirySource,
   type EnquiryStatus,
   type FestivalEvent,
+  type ReportSnapshot,
   type ShopifyProductInput,
   type SocialConnectionSummary,
   type SocialPlatform,
@@ -46,11 +48,14 @@ import {
   cloudCreateTrackedLink,
   cloudDisconnectSocial,
   cloudGenerateInviteLink,
+  cloudGenerateMonthlyReport,
   cloudMarkManualPosted,
   cloudPublishPostNow,
   cloudSaveArticle,
+  cloudSaveReportEmailConfig,
   cloudSaveShopifyWebhook,
   cloudSeedStarterWorkspace,
+  cloudSyncInsights,
   cloudUpdateArticle,
   cloudUpdateBrand,
   cloudUpdateEnquiryStatus,
@@ -90,6 +95,7 @@ interface PersistedState {
   trackedLinks: TrackedLink[];
   enquiries: Enquiry[];
   festivals: FestivalEvent[];
+  reportSnapshots: ReportSnapshot[];
 }
 
 function defaultState(): PersistedState {
@@ -104,6 +110,7 @@ function defaultState(): PersistedState {
     trackedLinks: SEED_TRACKED_LINKS,
     enquiries: SEED_ENQUIRIES,
     festivals: SEED_FESTIVALS,
+    reportSnapshots: [],
   };
 }
 
@@ -124,6 +131,7 @@ function loadState(): PersistedState {
       trackedLinks: Array.isArray(parsed.trackedLinks) ? parsed.trackedLinks : SEED_TRACKED_LINKS,
       enquiries: Array.isArray(parsed.enquiries) ? parsed.enquiries : SEED_ENQUIRIES,
       festivals: Array.isArray(parsed.festivals) ? parsed.festivals : SEED_FESTIVALS,
+      reportSnapshots: Array.isArray(parsed.reportSnapshots) ? parsed.reportSnapshots : [],
     };
   } catch {
     return defaultState();
@@ -167,6 +175,7 @@ interface StudioContextValue {
   trackedLinks: TrackedLink[];
   enquiries: Enquiry[];
   festivals: FestivalEvent[];
+  reportSnapshots: ReportSnapshot[];
   activeTab: NavTab;
   cliBridgeOnline: boolean;
   cliBridgeUrl: string;
@@ -217,6 +226,18 @@ interface StudioContextValue {
   addFestivalEvent: (input: Omit<FestivalEvent, 'id'>) => void;
   importShopifyArrival: (brandId: string, product: ShopifyProductInput) => SocialPost;
   saveShopifyWebhook: (brandId: string, shopDomain: string, webhookSecret: string) => Promise<void>;
+  syncBrandInsights: (brandId: string) => Promise<{
+    scannedPosts: number;
+    updatedPosts: number;
+    metricsSynced: number;
+    skippedMockOrUnposted: number;
+    errors: { postId: string; platform: SocialPlatform; error: string }[];
+  }>;
+  generateMonthlyReport: (brandId: string, month: string, sendEmail?: boolean) => Promise<{ snapshot: ReportSnapshot; emailError?: string }>;
+  saveReportEmailConfig: (
+    brandId: string,
+    input: { recipients: string[]; mode?: 'resend' | 'webhook'; endpointUrl?: string; apiKey?: string; fromEmail?: string },
+  ) => Promise<void>;
   upsertUser: (user: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string }) => Promise<{ passwordSetupLink?: string }>;
   generateMemberInviteLink: (email: string) => Promise<string>;
   resetLocalDemo: () => void;
@@ -239,6 +260,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [trackedLinks, setTrackedLinks] = useState<TrackedLink[]>(initial.trackedLinks);
   const [enquiries, setEnquiries] = useState<Enquiry[]>(initial.enquiries);
   const [festivals, setFestivals] = useState<FestivalEvent[]>(initial.festivals);
+  const [reportSnapshots, setReportSnapshots] = useState<ReportSnapshot[]>(initial.reportSnapshots);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [cliBridgeUrl, setCliBridgeUrlState] = useState<string>(() => {
     try {
@@ -279,12 +301,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         trackedLinks,
         enquiries,
         festivals,
+        reportSnapshots,
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // ignore storage quota errors
     }
-  }, [users, currentUid, brands, activeBrandId, connections, posts, articles, trackedLinks, enquiries, festivals]);
+  }, [users, currentUid, brands, activeBrandId, connections, posts, articles, trackedLinks, enquiries, festivals, reportSnapshots]);
 
   // Firebase Auth listener when cloud config is active.
   useEffect(() => {
@@ -331,6 +354,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         onTrackedLinks: setTrackedLinks,
         onEnquiries: setEnquiries,
         onFestivals: setFestivals,
+        onReportSnapshots: setReportSnapshots,
         onUsers: setUsers,
       },
       (err) => setCloudError(err),
@@ -500,6 +524,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const visibleLinks = useMemo(() => filterByUserBrands(trackedLinks, currentUser), [trackedLinks, currentUser]);
   const visibleEnquiries = useMemo(() => filterByUserBrands(enquiries, currentUser), [enquiries, currentUser]);
   const visibleFestivals = useMemo(() => filterByUserBrands(festivals, currentUser), [festivals, currentUser]);
+  const visibleReportSnapshots = useMemo(() => filterByUserBrands(reportSnapshots, currentUser), [reportSnapshots, currentUser]);
 
   function can(action: BrandAction, brandId?: string): boolean {
     return canPerformAction(currentUser, action, brandId);
@@ -923,6 +948,52 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setBrands((prev) => prev.map((b) => (b.id === brandId ? { ...b, shopifyIntegration: summary } : b)));
   }
 
+  async function syncBrandInsights(brandId: string) {
+    if (isFirebaseConfigured) {
+      const res = await cloudSyncInsights(brandId);
+      return res.summary;
+    }
+    return {
+      scannedPosts: posts.filter((p) => p.brandId === brandId && (p.status === 'posted' || p.status === 'partial')).length,
+      updatedPosts: 0,
+      metricsSynced: 0,
+      skippedMockOrUnposted: 0,
+      errors: [],
+    };
+  }
+
+  async function generateMonthlyReport(
+    brandId: string,
+    month: string,
+    sendEmail = false,
+  ): Promise<{ snapshot: ReportSnapshot; emailError?: string }> {
+    if (isFirebaseConfigured) {
+      const res = await cloudGenerateMonthlyReport(brandId, month, sendEmail);
+      setReportSnapshots((prev) => [res.snapshot, ...prev.filter((s) => s.id !== res.snapshot.id)]);
+      return res;
+    }
+    const brand = brands.find((b) => b.id === brandId);
+    if (!brand) throw new Error('Brand not found');
+    const snapshot = buildMonthlyReportSnapshot(brand, month, posts, articles, trackedLinks, enquiries);
+    setReportSnapshots((prev) => [snapshot, ...prev.filter((s) => s.id !== snapshot.id)]);
+    return { snapshot };
+  }
+
+  async function saveReportEmailConfig(
+    brandId: string,
+    input: { recipients: string[]; mode?: 'resend' | 'webhook'; endpointUrl?: string; apiKey?: string; fromEmail?: string },
+  ): Promise<void> {
+    const cleanRecipients = input.recipients
+      .map((r) => r.trim().toLowerCase())
+      .filter((r) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r));
+    if (isFirebaseConfigured) {
+      await cloudSaveReportEmailConfig(brandId, { ...input, recipients: cleanRecipients });
+      setBrands((prev) => prev.map((b) => (b.id === brandId ? { ...b, reportRecipients: cleanRecipients } : b)));
+      return;
+    }
+    updateBrand(brandId, { reportRecipients: cleanRecipients });
+  }
+
   async function upsertUser(
     input: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string },
   ): Promise<{ passwordSetupLink?: string }> {
@@ -975,6 +1046,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setTrackedLinks(fresh.trackedLinks);
     setEnquiries(fresh.enquiries);
     setFestivals(fresh.festivals);
+    setReportSnapshots(fresh.reportSnapshots);
     window.localStorage.removeItem(STORAGE_KEY);
   }
 
@@ -994,6 +1066,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         trackedLinks: visibleLinks,
         enquiries: visibleEnquiries,
         festivals: visibleFestivals,
+        reportSnapshots: visibleReportSnapshots,
         activeTab,
         cliBridgeOnline,
         cliBridgeUrl,
@@ -1037,6 +1110,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         addFestivalEvent,
         importShopifyArrival,
         saveShopifyWebhook,
+        syncBrandInsights,
+        generateMonthlyReport,
+        saveReportEmailConfig,
         upsertUser,
         generateMemberInviteLink,
         resetLocalDemo,

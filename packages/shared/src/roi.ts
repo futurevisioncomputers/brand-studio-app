@@ -1,11 +1,15 @@
 import type {
   BrandArticle,
   BrandProfile,
+  Enquiry,
   MediaMeta,
+  ReportSnapshot,
+  ReportTopPost,
   ShopifyProductInput,
   SocialFormat,
   SocialPlatform,
   SocialPost,
+  TrackedLink,
 } from './types';
 
 /** Builds a clean UTM-tagged URL for campaign/post attribution. */
@@ -154,5 +158,194 @@ export function shopifyProductToDraft(
     createdBy,
     createdAt: nowIso,
     updatedAt: nowIso,
+  };
+}
+
+function formatHourBucket(iso: string | undefined, timezone: string): string | null {
+  if (!iso) return null;
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return null;
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      hour: '2-digit',
+      hourCycle: 'h23',
+      timeZone: timezone || 'Asia/Kolkata',
+    }).formatToParts(dt);
+    const hour = parts.find((p) => p.type === 'hour')?.value;
+    if (!hour) return null;
+    const normalized = hour === '24' ? '00' : hour.padStart(2, '0');
+    return `${normalized}:00`;
+  } catch {
+    const utcHour = String(dt.getUTCHours()).padStart(2, '0');
+    return `${utcHour}:00`;
+  }
+}
+
+export interface InsightsAggregationResult {
+  totalReach: number;
+  totalEngagement: number;
+  totalViews: number;
+  bestFormat: SocialFormat | null;
+  bestTimeSlot: string | null;
+  recommendationNote: string;
+  topPosts: ReportTopPost[];
+}
+
+/**
+ * Aggregates Meta (Instagram/Facebook) & YouTube post insights to rank top posts
+ * and identify the best-performing format and posting hour slot for rulebook tuning.
+ */
+export function aggregatePostInsights(
+  posts: readonly SocialPost[],
+  timezone = 'Asia/Kolkata',
+): InsightsAggregationResult {
+  let totalReach = 0;
+  let totalEngagement = 0;
+  let totalViews = 0;
+
+  const formatStats = new Map<SocialFormat, { totalScore: number; count: number }>();
+  const slotStats = new Map<string, { totalScore: number; count: number }>();
+  const scoredPosts: ReportTopPost[] = [];
+
+  for (const post of posts) {
+    let postReach = 0;
+    let postEngagement = 0;
+    let postViews = 0;
+    let hasMetrics = false;
+
+    for (const res of Object.values(post.results ?? {})) {
+      const m = res?.insights;
+      if (!m) continue;
+      hasMetrics = true;
+      postReach += m.reach ?? 0;
+      postEngagement += (m.likes ?? 0) + (m.comments ?? 0) + (m.shares ?? 0) + (m.saves ?? 0);
+      postViews += m.views ?? 0;
+    }
+
+    if (!hasMetrics) continue;
+
+    totalReach += postReach;
+    totalEngagement += postEngagement;
+    totalViews += postViews;
+
+    const score = Math.round(postReach + postEngagement * 5 + postViews * 0.5);
+    scoredPosts.push({
+      postId: post.id,
+      title: post.title,
+      format: post.format,
+      score,
+      reach: postReach,
+      engagement: postEngagement,
+    });
+
+    if (score > 0) {
+      const prevFmt = formatStats.get(post.format) ?? { totalScore: 0, count: 0 };
+      formatStats.set(post.format, { totalScore: prevFmt.totalScore + score, count: prevFmt.count + 1 });
+
+      const slot = formatHourBucket(post.scheduledAt || post.createdAt, timezone);
+      if (slot) {
+        const prevSlot = slotStats.get(slot) ?? { totalScore: 0, count: 0 };
+        slotStats.set(slot, { totalScore: prevSlot.totalScore + score, count: prevSlot.count + 1 });
+      }
+    }
+  }
+
+  let bestFormat: SocialFormat | null = null;
+  let bestFormatAvg = -1;
+  let bestFormatTotal = -1;
+  for (const [fmt, stat] of formatStats.entries()) {
+    const avg = stat.totalScore / stat.count;
+    if (avg > bestFormatAvg || (avg === bestFormatAvg && stat.totalScore > bestFormatTotal)) {
+      bestFormat = fmt;
+      bestFormatAvg = avg;
+      bestFormatTotal = stat.totalScore;
+    }
+  }
+
+  let bestTimeSlot: string | null = null;
+  let bestSlotAvg = -1;
+  let bestSlotTotal = -1;
+  for (const [slot, stat] of slotStats.entries()) {
+    const avg = stat.totalScore / stat.count;
+    if (avg > bestSlotAvg || (avg === bestSlotAvg && stat.totalScore > bestSlotTotal)) {
+      bestTimeSlot = slot;
+      bestSlotAvg = avg;
+      bestSlotTotal = stat.totalScore;
+    }
+  }
+
+  scoredPosts.sort((a, b) => b.score - a.score);
+  const topPosts = scoredPosts.slice(0, 5);
+
+  const recommendationNote =
+    bestFormat && bestTimeSlot
+      ? `${bestFormat.toUpperCase()} posts at ${bestTimeSlot} (${timezone}) delivered the strongest performance score. Recommend featuring ${bestFormat} at ${bestTimeSlot} in your rulebook schedule.`
+      : 'Sync Meta & YouTube insights on published posts to generate best-format and best-time rulebook recommendations.';
+
+  return {
+    totalReach,
+    totalEngagement,
+    totalViews,
+    bestFormat,
+    bestTimeSlot,
+    recommendationNote,
+    topPosts,
+  };
+}
+
+/**
+ * Builds a complete monthly ROI & performance snapshot (`reportSnapshots/{brandId}_{month}`)
+ * combining retainer quota, Meta/YouTube insights, tracked clicks, enquiries, and SEO backlinks.
+ */
+export function buildMonthlyReportSnapshot(
+  brand: BrandProfile,
+  monthKey: string,
+  posts: readonly SocialPost[],
+  articles: readonly BrandArticle[],
+  trackedLinks: readonly TrackedLink[],
+  enquiries: readonly Enquiry[],
+  nowIso: string = new Date().toISOString(),
+): ReportSnapshot {
+  const quota = computePackageQuota(brand, posts, articles, monthKey);
+  const monthPosts = posts.filter(
+    (p) =>
+      p.brandId === brand.id &&
+      p.status !== 'skipped' &&
+      (p.scheduledAt || p.createdAt).startsWith(monthKey),
+  );
+  const monthPostIds = new Set(monthPosts.map((p) => p.id));
+  const monthArticles = articles.filter((a) => a.brandId === brand.id && a.createdAt.startsWith(monthKey));
+  const totalBacklinks = monthArticles.reduce(
+    (sum, a) => sum + Object.keys(a.syndicationLinks ?? {}).length,
+    0,
+  );
+  const totalTrackedClicks = trackedLinks
+    .filter((l) => l.brandId === brand.id && (l.createdAt.startsWith(monthKey) || (l.postId ? monthPostIds.has(l.postId) : false)))
+    .reduce((sum, l) => sum + l.clicks, 0);
+  const monthEnquiries = enquiries.filter(
+    (e) => e.brandId === brand.id && e.createdAt.startsWith(monthKey),
+  );
+  const timezone = brand.creative.rulebook.schedule.timezone || 'Asia/Kolkata';
+  const insights = aggregatePostInsights(monthPosts, timezone);
+
+  return {
+    id: `${brand.id}_${monthKey}`,
+    brandId: brand.id,
+    month: monthKey,
+    generatedAt: nowIso,
+    totalPosts: quota.posts.used,
+    totalReels: quota.reels.used,
+    totalArticles: quota.articles.used,
+    totalBacklinks,
+    totalTrackedClicks,
+    totalEnquiries: monthEnquiries.length,
+    convertedEnquiries: monthEnquiries.filter((e) => e.status === 'converted').length,
+    totalReach: insights.totalReach,
+    totalEngagement: insights.totalEngagement,
+    totalViews: insights.totalViews,
+    bestFormat: insights.bestFormat,
+    bestTimeSlot: insights.bestTimeSlot,
+    recommendationNote: insights.recommendationNote,
+    topPosts: insights.topPosts,
   };
 }

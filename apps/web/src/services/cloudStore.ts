@@ -18,6 +18,7 @@ import type {
   EnquiryStatus,
   FestivalEvent,
   GlobalRole,
+  ReportSnapshot,
   SocialConnectionSummary,
   SocialPlatform,
   SocialPost,
@@ -35,6 +36,7 @@ export interface CloudWorkspaceData {
   trackedLinks: TrackedLink[];
   enquiries: Enquiry[];
   festivals: FestivalEvent[];
+  reportSnapshots: ReportSnapshot[];
   users: UserProfile[];
 }
 
@@ -47,6 +49,7 @@ export function emptyCloudWorkspaceData(): CloudWorkspaceData {
     trackedLinks: [],
     enquiries: [],
     festivals: [],
+    reportSnapshots: [],
     users: [],
   };
 }
@@ -74,7 +77,7 @@ export function buildBrandMediaStoragePath(brandId: string, filename: string, no
 }
 
 export async function callCloudFunction<T = Record<string, unknown>>(
-  endpoint: 'brandApi' | 'socialApi' | 'teamApi' | 'submitEnquiry',
+  endpoint: 'brandApi' | 'socialApi' | 'teamApi' | 'insightsApi' | 'submitEnquiry',
   body: Record<string, unknown>,
   requireAuth = true,
 ): Promise<T> {
@@ -147,6 +150,7 @@ export interface CloudWorkspaceListeners {
   onTrackedLinks: (trackedLinks: TrackedLink[]) => void;
   onEnquiries: (enquiries: Enquiry[]) => void;
   onFestivals: (festivals: FestivalEvent[]) => void;
+  onReportSnapshots?: (snapshots: ReportSnapshot[]) => void;
   onUsers: (users: UserProfile[]) => void;
 }
 
@@ -172,6 +176,7 @@ export function subscribeToCloudWorkspace(
     listeners.onTrackedLinks([]);
     listeners.onEnquiries([]);
     listeners.onFestivals([]);
+    listeners.onReportSnapshots?.([]);
     listeners.onUsers([profile]);
     return () => {};
   }
@@ -265,6 +270,18 @@ export function subscribeToCloudWorkspace(
       (err) => onError(err.message),
     ),
   );
+  if (listeners.onReportSnapshots) {
+    const onReports = listeners.onReportSnapshots;
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'reportSnapshots'), ...scopedFilter),
+        (snap) => {
+          onReports(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReportSnapshot, 'id'>) })));
+        },
+        (err) => onError(err.message),
+      ),
+    );
+  }
 
   return () => {
     for (const unsub of unsubs) unsub();
@@ -508,5 +525,50 @@ export async function cloudBootstrapFirstAdmin(): Promise<UserProfile> {
 export async function cloudSeedStarterWorkspace(): Promise<{ seeded: boolean }> {
   return callCloudFunction<{ seeded: boolean }>('teamApi', {
     action: 'seed-starter-workspace',
+  });
+}
+
+export async function cloudSyncInsights(brandId: string): Promise<{
+  summary: {
+    scannedPosts: number;
+    updatedPosts: number;
+    metricsSynced: number;
+    skippedMockOrUnposted: number;
+    errors: { postId: string; platform: SocialPlatform; error: string }[];
+  };
+}> {
+  return callCloudFunction('insightsApi', {
+    action: 'sync-insights',
+    brandId,
+  });
+}
+
+export async function cloudGenerateMonthlyReport(
+  brandId: string,
+  month: string,
+  sendEmail = false,
+): Promise<{ snapshot: ReportSnapshot; emailError?: string }> {
+  return callCloudFunction('insightsApi', {
+    action: 'generate-monthly-report',
+    brandId,
+    month,
+    sendEmail,
+  });
+}
+
+export async function cloudSaveReportEmailConfig(
+  brandId: string,
+  input: {
+    recipients?: string[];
+    mode?: 'resend' | 'webhook';
+    endpointUrl?: string;
+    apiKey?: string;
+    fromEmail?: string;
+  },
+): Promise<{ recipientsCount?: number; mode?: string }> {
+  return callCloudFunction('insightsApi', {
+    action: 'set-report-email-config',
+    brandId,
+    ...input,
   });
 }

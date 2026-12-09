@@ -191,6 +191,7 @@ export interface BrandProfile {
     updatedAt?: string;
   };
   articleTargets: ArticleSyndicationTarget[];
+  reportRecipients?: string[];
   /** When true, both 15-min auto-scheduler and Publish Now refuse to post for this brand. */
   publishingPaused?: boolean;
   active: boolean;
@@ -211,12 +212,24 @@ export interface SocialConnectionSummary {
   updatedAt?: string;
 }
 
+export interface PostInsightsMetrics {
+  reach?: number;
+  impressions?: number;
+  likes?: number;
+  comments?: number;
+  shares?: number;
+  saves?: number;
+  views?: number;
+  syncedAt?: string;
+}
+
 export interface PlatformResult {
   status: 'posted' | 'failed';
   postId?: string;
   postUrl?: string;
   error?: string;
   at: string;
+  insights?: PostInsightsMetrics;
 }
 
 export interface MediaMeta {
@@ -345,4 +358,36 @@ export interface ShopifyProductInput {
   fabricOrTag?: string;
   imageUrl?: string;
   inStock: boolean;
+}
+
+export interface ReportTopPost {
+  postId: string;
+  title: string;
+  format: SocialFormat;
+  score: number;
+  reach: number;
+  engagement: number;
+}
+
+export interface ReportSnapshot {
+  id: string;
+  brandId: string;
+  month: string; // YYYY-MM
+  generatedAt: string;
+  totalPosts: number;
+  totalReels: number;
+  totalArticles: number;
+  totalBacklinks: number;
+  totalTrackedClicks: number;
+  totalEnquiries: number;
+  convertedEnquiries: number;
+  totalReach: number;
+  totalEngagement: number;
+  totalViews: number;
+  bestFormat: SocialFormat | null;
+  bestTimeSlot: string | null;
+  recommendationNote: string;
+  topPosts: ReportTopPost[];
+  emailStatus?: 'not_configured' | 'sent' | 'failed';
+  emailedTo?: string[];
 }

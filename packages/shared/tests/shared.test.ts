@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  SEED_ARTICLES,
   SEED_BRANDS,
+  SEED_ENQUIRIES,
   SEED_POSTS,
+  SEED_TRACKED_LINKS,
   SEED_USERS,
+  aggregatePostInsights,
+  buildMonthlyReportSnapshot,
   buildUtmUrl,
   buildWhatsAppUrl,
   canAccessBrand,
@@ -250,5 +255,75 @@ describe('Phase 2 ROI & Growth Engine Helpers', () => {
       'system',
     );
     expect(soldOut.status).toBe('skipped');
+  });
+
+  it('aggregates Meta & YouTube insights, recommends best format/time, and builds monthly report snapshots', () => {
+    const p1 = {
+      ...SEED_POSTS[1],
+      id: 'p-insight-1',
+      brandId: akruti.id,
+      format: 'reel' as const,
+      status: 'posted' as const,
+      scheduledAt: '2026-12-05T13:30:00Z', // 19:00 IST
+      results: {
+        instagram: {
+          status: 'posted' as const,
+          postId: 'ig-1',
+          at: '2026-12-05T13:30:00Z',
+          insights: { reach: 2400, impressions: 2800, likes: 180, comments: 22, shares: 35, saves: 90 },
+        },
+        youtube: {
+          status: 'posted' as const,
+          postId: 'yt-1',
+          at: '2026-12-05T13:30:00Z',
+          insights: { views: 640, likes: 45, comments: 6 },
+        },
+      },
+    };
+    const p2 = {
+      ...SEED_POSTS[1],
+      id: 'p-insight-2',
+      brandId: akruti.id,
+      format: 'feed' as const,
+      status: 'posted' as const,
+      scheduledAt: '2026-12-06T03:30:00Z', // 09:00 IST
+      results: {
+        facebook: {
+          status: 'posted' as const,
+          postId: 'fb-2',
+          at: '2026-12-06T03:30:00Z',
+          insights: { reach: 420, impressions: 500, likes: 18, comments: 2, shares: 1 },
+        },
+      },
+    };
+
+    const agg = aggregatePostInsights([p1, p2], 'Asia/Kolkata');
+    expect(agg.totalReach).toBe(2820);
+    expect(agg.totalEngagement).toBe(180 + 22 + 35 + 90 + 45 + 6 + 18 + 2 + 1);
+    expect(agg.totalViews).toBe(640);
+    expect(agg.bestFormat).toBe('reel');
+    expect(agg.bestTimeSlot).toBe('19:00');
+    expect(agg.topPosts[0].postId).toBe('p-insight-1');
+
+    const testLinks = SEED_TRACKED_LINKS.map((l) =>
+      l.brandId === akruti.id ? { ...l, clicks: 42 } : l,
+    );
+    const snapshot = buildMonthlyReportSnapshot(
+      akruti,
+      '2026-12',
+      [p1, p2],
+      SEED_ARTICLES,
+      testLinks,
+      SEED_ENQUIRIES,
+      '2026-12-09T10:00:00Z',
+    );
+    expect(snapshot.id).toBe('akruti-sarees_2026-12');
+    expect(snapshot.totalPosts).toBe(1);
+    expect(snapshot.totalReels).toBe(1);
+    expect(snapshot.totalReach).toBe(2820);
+    expect(snapshot.bestFormat).toBe('reel');
+    expect(snapshot.bestTimeSlot).toBe('19:00');
+    expect(snapshot.totalTrackedClicks).toBe(42);
+    expect(snapshot.totalEnquiries).toBeGreaterThan(0);
   });
 });

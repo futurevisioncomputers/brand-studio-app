@@ -172,4 +172,19 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(screen.getByRole('button', { name: /Social Accounts/i }));
     expect(screen.getByRole('button', { name: /Auto-Publishing: PAUSED/i })).toBeInTheDocument();
   });
+
+  it('generates monthly report snapshots and saves automated client email recipients in ReportsPage', async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: /ROI Reports/i }));
+
+    expect(screen.getByText(/Meta & YouTube Performance \+ Rulebook Tuning/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Generate Monthly Snapshot/i }));
+    expect(await screen.findByText(/Saved monthly report snapshot for/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/owner@brand\.com/i), {
+      target: { value: 'owner@akrutiwholesale.com, marketing@akrutiwholesale.com' },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: /Save Email Automation Settings/i }).closest('form')!);
+    expect(await screen.findByText(/Saved 2 client report recipient\(s\)/i)).toBeInTheDocument();
+  });
 });

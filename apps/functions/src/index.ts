@@ -12,10 +12,14 @@ import {
   SEED_POSTS,
   SEED_TRACKED_LINKS,
   SOCIAL_PLATFORMS,
+  buildMonthlyReportSnapshot,
   toSlug,
+  type BrandArticle,
   type BrandProfile,
   type BrandScopedRole,
+  type Enquiry,
   type GlobalRole,
+  type ReportSnapshot,
   type SocialPlatform,
   type SocialPost,
   type TrackedLink,
@@ -37,6 +41,11 @@ import {
   validatePublishNowCandidate,
   type SecretPayload,
 } from './brandService';
+import {
+  deliverReportEmail,
+  syncInsightsForPosts,
+  type ReportEmailSecret,
+} from './insights';
 import { livePublishAdapter } from './livePublisher';
 import {
   dailyClickDocId,
@@ -652,3 +661,189 @@ export const teamApi = onRequest({ cors: true, invoker: 'public' }, async (req, 
     sendError(res, err);
   }
 });
+
+async function runInsightsSync(brandId?: string) {
+  const snap = brandId
+    ? await db().collection('socialPosts').where('brandId', '==', brandId).limit(200).get()
+    : await db().collection('socialPosts').where('status', 'in', ['posted', 'partial']).limit(200).get();
+
+  const posts = snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }))
+    .filter((p) => p.status === 'posted' || p.status === 'partial');
+
+  return syncInsightsForPosts(
+    posts,
+    async (bId, platform) => {
+      const secretSnap = await db().doc(`brands/${bId}/socialSecrets/${platform}`).get();
+      return secretSnap.exists ? (secretSnap.data() as SecretPayload) : null;
+    },
+    async (postId, results, updatedAt) => {
+      await db().doc(`socialPosts/${postId}`).update({ results, updatedAt });
+    },
+    {
+      onSecretRefresh: saveRefreshedSecretDoc,
+    },
+  );
+}
+
+async function generateAndPersistMonthlyReport(
+  brand: BrandProfile,
+  monthKey: string,
+  sendEmail: boolean,
+): Promise<{ snapshot: ReportSnapshot; emailError?: string }> {
+  const [postsSnap, articlesSnap, linksSnap, enquiriesSnap, emailConfigSnap] = await Promise.all([
+    db().collection('socialPosts').where('brandId', '==', brand.id).get(),
+    db().collection('articles').where('brandId', '==', brand.id).get(),
+    db().collection('trackedLinks').where('brandId', '==', brand.id).get(),
+    db().collection('enquiries').where('brandId', '==', brand.id).get(),
+    db().doc(`brands/${brand.id}/integrationSecrets/reportEmail`).get(),
+  ]);
+
+  const posts = postsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
+  const articles = articlesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BrandArticle, 'id'>) }));
+  const links = linksSnap.docs.map((d) => ({ code: d.id, ...(d.data() as Omit<TrackedLink, 'code'>) }));
+  const enquiries = enquiriesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Enquiry, 'id'>) }));
+
+  const snapshot = buildMonthlyReportSnapshot(brand, monthKey, posts, articles, links, enquiries);
+  let emailError: string | undefined;
+
+  if (sendEmail) {
+    const emailConfig = emailConfigSnap.exists ? (emailConfigSnap.data() as ReportEmailSecret) : null;
+    const delivery = await deliverReportEmail(
+      brand,
+      snapshot,
+      brand.reportRecipients ?? [],
+      emailConfig,
+    );
+    snapshot.emailStatus = delivery.status;
+    if (delivery.sentTo.length > 0) snapshot.emailedTo = delivery.sentTo;
+    emailError = delivery.error;
+  }
+
+  await db().doc(`reportSnapshots/${snapshot.id}`).set(snapshot, { merge: true });
+  return { snapshot, emailError };
+}
+
+function previousIstMonthKey(now: Date = new Date()): string {
+  const ist = new Date(now.getTime() + 330 * 60_000);
+  const year = ist.getUTCFullYear();
+  const monthIdx = ist.getUTCMonth(); // 0-11 -> previous month
+  const prev = new Date(Date.UTC(year, monthIdx - 1, 1));
+  return `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * Meta & YouTube Insights + Monthly Client Report API:
+ * - `sync-insights`: pulls live IG/FB/YouTube post metrics into `socialPosts/{id}.results.{platform}.insights`.
+ * - `generate-monthly-report`: computes and persists `reportSnapshots/{brandId}_{month}` (and optionally emails client recipients).
+ * - `set-report-email-config`: updates client email recipients & optional Resend/webhook credentials.
+ */
+export const insightsApi = onRequest(
+  { cors: true, invoker: 'public', timeoutSeconds: 300, memory: '512MiB' },
+  async (req, res) => {
+    try {
+      if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
+      const action = String(req.body?.action || '');
+      const brandId = String(req.body?.brandId || '').trim();
+      if (!brandId) throw new HttpError(400, 'brandId is required.');
+
+      if (action === 'sync-insights') {
+        await requireAction(req.headers.authorization, 'view_reports', brandId);
+        const summary = await runInsightsSync(brandId);
+        res.status(200).json({ ok: true, summary });
+        return;
+      }
+
+      if (action === 'generate-monthly-report') {
+        const sendEmail = Boolean(req.body?.sendEmail);
+        await requireAction(
+          req.headers.authorization,
+          sendEmail ? 'edit_brand_settings' : 'view_reports',
+          brandId,
+        );
+        const monthKey = String(req.body?.month || new Date().toISOString().slice(0, 7)).trim();
+        if (!/^\d{4}-\d{2}$/.test(monthKey)) {
+          throw new HttpError(400, 'month must match YYYY-MM.');
+        }
+        const brandSnap = await db().doc(`brands/${brandId}`).get();
+        if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+        const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+
+        const { snapshot, emailError } = await generateAndPersistMonthlyReport(brand, monthKey, sendEmail);
+        res.status(200).json({ ok: true, snapshot, ...(emailError ? { emailError } : {}) });
+        return;
+      }
+
+      if (action === 'set-report-email-config') {
+        await requireAction(req.headers.authorization, 'manage_connections', brandId);
+        const brandSnap = await db().doc(`brands/${brandId}`).get();
+        if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+
+        const nowIso = new Date().toISOString();
+        const rawRecipients = Array.isArray(req.body?.recipients)
+          ? (req.body.recipients as unknown[])
+              .map((r) => String(r || '').trim().toLowerCase())
+              .filter((r) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r))
+          : null;
+
+        if (rawRecipients) {
+          await brandSnap.ref.update({ reportRecipients: rawRecipients, updatedAt: nowIso });
+        }
+
+        const mode = req.body?.mode === 'resend' || req.body?.mode === 'webhook' ? req.body.mode : null;
+        if (mode) {
+          const endpointUrl = String(req.body?.endpointUrl || '').trim();
+          const apiKey = String(req.body?.apiKey || '').trim();
+          const fromEmail = String(req.body?.fromEmail || '').trim();
+          if (mode === 'webhook') {
+            if (!endpointUrl.startsWith('https://')) {
+              throw new HttpError(400, 'Webhook URL must start with https://');
+            }
+          } else if (!apiKey) {
+            throw new HttpError(400, 'Resend API key is required.');
+          }
+          const secretDoc: ReportEmailSecret = {
+            mode,
+            ...(endpointUrl ? { endpointUrl } : {}),
+            ...(apiKey ? { apiKey } : {}),
+            ...(fromEmail ? { fromEmail } : {}),
+            updatedAt: nowIso,
+          };
+          await db().doc(`brands/${brandId}/integrationSecrets/reportEmail`).set(secretDoc, { merge: true });
+        }
+
+        res.status(200).json({
+          ok: true,
+          recipientsCount: rawRecipients ? rawRecipients.length : undefined,
+          mode: mode ?? undefined,
+        });
+        return;
+      }
+
+      throw new HttpError(400, `Unsupported insightsApi action: ${action}`);
+    } catch (err) {
+      sendError(res, err);
+    }
+  },
+);
+
+/** Daily scheduled Meta & YouTube insights sync across recently posted content. */
+export const syncDailyInsights = onSchedule(
+  { schedule: 'every 24 hours', timeoutSeconds: 300, memory: '512MiB' },
+  async () => {
+    await runInsightsSync();
+  },
+);
+
+/** Automated 1st-of-month 09:00 IST report snapshot generator & optional client email sender. */
+export const sendMonthlyClientReports = onSchedule(
+  { schedule: '0 9 1 * *', timeZone: 'Asia/Kolkata', timeoutSeconds: 540, memory: '512MiB' },
+  async () => {
+    const monthKey = previousIstMonthKey();
+    const brandsSnap = await db().collection('brands').where('active', '==', true).get();
+    for (const d of brandsSnap.docs) {
+      const brand = { id: d.id, ...(d.data() as Omit<BrandProfile, 'id'>) };
+      await generateAndPersistMonthlyReport(brand, monthKey, (brand.reportRecipients?.length ?? 0) > 0);
+    }
+  },
+);
