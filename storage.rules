@@ -16,6 +16,7 @@ service firebase.storage {
                 ? user.brandRoles[brandId]
                 : null));
       return request.auth != null
+        && request.auth.token.email_verified == true
         && existsDoc
         && user.status == 'active'
         && effectiveRole in ['admin', 'manager', 'brand_manager', 'poster'];

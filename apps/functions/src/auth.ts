@@ -15,13 +15,17 @@ export class HttpError extends Error {
   }
 }
 
-/** Verifies Firebase ID token from Authorization header without requiring an existing Firestore user doc. */
+/** Verifies Firebase ID token from Authorization header and enforces verified email ownership. */
 export async function verifyBearerToken(authHeader: string | undefined): Promise<DecodedIdToken> {
   if (!authHeader?.startsWith('Bearer ')) {
     throw new HttpError(401, 'Missing Authorization Bearer token.');
   }
   const token = authHeader.slice('Bearer '.length).trim();
-  return getAuth().verifyIdToken(token);
+  const decoded = await getAuth().verifyIdToken(token);
+  if (decoded.email_verified !== true) {
+    throw new HttpError(403, 'Verified email ownership is required before accessing Brand Studio.');
+  }
+  return decoded;
 }
 
 /** Extracts and verifies Firebase Bearer token and checks RBAC for the requested action & brand. */

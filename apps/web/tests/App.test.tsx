@@ -83,11 +83,15 @@ describe('Brand Studio Graphical App', () => {
     );
   });
 
-  it('renders Firebase LoginScreen states (unauthenticated and unprovisioned admin bootstrap)', () => {
+  it('renders invite-only Firebase LoginScreen states (no public signup, unverified gate, unprovisioned bootstrap)', () => {
     const onBootstrap = vi.fn().mockResolvedValue(undefined);
     const { rerender } = render(<LoginScreen mode="unauthenticated" />);
     expect(screen.getByRole('button', { name: /Continue with Google/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Sign In with Email/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Create Account/i })).not.toBeInTheDocument();
+
+    rerender(<LoginScreen mode="unverified" email="stranger@akruti.in" uid="uid-unver" />);
+    expect(screen.getByText(/Email Ownership Verification Required/i)).toBeInTheDocument();
 
     rerender(
       <LoginScreen

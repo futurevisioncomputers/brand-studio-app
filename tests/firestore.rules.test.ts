@@ -106,14 +106,20 @@ describe('Firestore security rules (per-brand RBAC + Phase 2 collections)', () =
   });
 
   it('denies ALL brand reads/writes for a poster with empty brandRoles', async () => {
-    const emptyPoster = testEnv.authenticatedContext('u-empty-poster').firestore();
+    const emptyPoster = testEnv.authenticatedContext('u-empty-poster', { email_verified: true }).firestore();
     await assertFails(getDoc(doc(emptyPoster, 'brands/akruti-sarees')));
     await assertFails(getDoc(doc(emptyPoster, 'brands/nerdit')));
     await assertFails(getDoc(doc(emptyPoster, 'socialPosts/post-shaurya-manual')));
   });
 
+  it('denies unverified email accounts even if a user document exists', async () => {
+    const unverifiedAdmin = testEnv.authenticatedContext('u-admin', { email_verified: false }).firestore();
+    await assertFails(getDoc(doc(unverifiedAdmin, 'brands/nerdit')));
+    await assertFails(getDoc(doc(unverifiedAdmin, 'users/u-admin')));
+  });
+
   it('allows global manager to read all brands and approve posts, but blocks secrets & rate limits', async () => {
-    const manager = testEnv.authenticatedContext('u-manager').firestore();
+    const manager = testEnv.authenticatedContext('u-manager', { email_verified: true }).firestore();
     await assertSucceeds(getDoc(doc(manager, 'brands/nerdit')));
     await assertSucceeds(getDoc(doc(manager, 'brands/akruti-sarees')));
     await assertSucceeds(updateDoc(doc(manager, 'socialPosts/post-akruti-pending'), { status: 'scheduled' }));
@@ -126,7 +132,7 @@ describe('Firestore security rules (per-brand RBAC + Phase 2 collections)', () =
   });
 
   it('enforces per-brand mixed roles (brand_manager on Akruti, poster on Shaurya)', async () => {
-    const mixed = testEnv.authenticatedContext('u-mixed').firestore();
+    const mixed = testEnv.authenticatedContext('u-mixed', { email_verified: true }).firestore();
 
     await assertFails(getDoc(doc(mixed, 'brands/nerdit')));
 
@@ -153,7 +159,7 @@ describe('Firestore security rules (per-brand RBAC + Phase 2 collections)', () =
   });
 
   it('prevents cross-brand trackedLinks hijack, click tampering, and protects enquiries & festivals', async () => {
-    const mixed = testEnv.authenticatedContext('u-mixed').firestore();
+    const mixed = testEnv.authenticatedContext('u-mixed', { email_verified: true }).firestore();
 
     // Akruti brand_manager CANNOT take over NERDIT's tracked link or reset its clicks
     await assertFails(
@@ -187,7 +193,7 @@ describe('Firestore security rules (per-brand RBAC + Phase 2 collections)', () =
     await assertSucceeds(getDoc(doc(mixed, 'festivals/fest-shaurya')));
     await assertFails(setDoc(doc(mixed, 'festivals/fest-new'), { brandId: 'akruti-sarees', name: 'Test', date: '2026-12-20' }));
 
-    const poster = testEnv.authenticatedContext('u-mixed').firestore();
+    const poster = testEnv.authenticatedContext('u-mixed', { email_verified: true }).firestore();
     await assertFails(setDoc(doc(poster, 'festivals/fest-shaurya-new'), { brandId: 'shaurya-creation', name: 'Test', date: '2026-12-20' }));
   });
 });

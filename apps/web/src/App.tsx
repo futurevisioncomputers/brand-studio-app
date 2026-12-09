@@ -41,7 +41,12 @@ function StudioShell() {
     );
   }
 
-  if (authStatus === 'unauthenticated' || authStatus === 'unprovisioned' || authStatus === 'disabled') {
+  if (
+    authStatus === 'unauthenticated' ||
+    authStatus === 'unverified' ||
+    authStatus === 'unprovisioned' ||
+    authStatus === 'disabled'
+  ) {
     return (
       <LoginScreen
         mode={authStatus}

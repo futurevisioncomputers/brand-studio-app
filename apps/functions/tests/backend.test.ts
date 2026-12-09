@@ -19,6 +19,7 @@ import {
   assertNotAdminSelfLockout,
   buildFirstAdminProfile,
   buildUserProfileDoc,
+  resolveAuthActionForExistingUser,
 } from '../src/team';
 import {
   ENQUIRY_LIMITS,
@@ -323,5 +324,9 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
       expect(assertNotAdminSelfLockout('uid-1', mixed.user).ok).toBe(true);
       expect(assertNotAdminSelfLockout('uid-2', { ...mixed.user, globalRole: null }).ok).toBe(false);
     }
+
+    expect(resolveAuthActionForExistingUser(false, false)).toBe('replace_unverified');
+    expect(resolveAuthActionForExistingUser(true, false)).toBe('keep_existing');
+    expect(resolveAuthActionForExistingUser(false, true)).toBe('keep_existing');
   });
 });

@@ -26,6 +26,7 @@ import {
   assertNotAdminSelfLockout,
   buildFirstAdminProfile,
   buildUserProfileDoc,
+  resolveAuthActionForExistingUser,
 } from './team';
 import { markManualPostComplete, maskSecretSummary, preparePostApproval, type SecretPayload } from './brandService';
 import { livePublishAdapter } from './livePublisher';
@@ -469,14 +470,30 @@ export const teamApi = onRequest({ cors: true, invoker: 'public' }, async (req, 
 
       let targetUid = String(req.body?.uid || '').trim();
       let authCreated = false;
+      const safeName = String(req.body?.displayName || email.split('@')[0]).trim().slice(0, 80);
       if (!targetUid) {
+        let existingAuth: { uid: string; emailVerified: boolean } | null = null;
         try {
           const authUser = await getAuth().getUserByEmail(email);
-          targetUid = authUser.uid;
+          existingAuth = { uid: authUser.uid, emailVerified: authUser.emailVerified };
         } catch {
+          existingAuth = null;
+        }
+
+        if (existingAuth) {
+          const profileSnap = await db().doc(`users/${existingAuth.uid}`).get();
+          if (resolveAuthActionForExistingUser(existingAuth.emailVerified, profileSnap.exists) === 'replace_unverified') {
+            await getAuth().deleteUser(existingAuth.uid);
+            existingAuth = null;
+          } else {
+            targetUid = existingAuth.uid;
+          }
+        }
+
+        if (!existingAuth) {
           const created = await getAuth().createUser({
             email,
-            displayName: String(req.body?.displayName || email.split('@')[0]).trim().slice(0, 80),
+            displayName: safeName,
           });
           targetUid = created.uid;
           authCreated = true;

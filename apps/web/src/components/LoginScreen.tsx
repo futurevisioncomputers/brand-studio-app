@@ -1,14 +1,15 @@
 import { useState } from 'react';
 import {
   GoogleAuthProvider,
-  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
 } from 'firebase/auth';
-import { KeyRound, LogIn, LogOut, ShieldAlert, ShieldCheck, UserPlus } from 'lucide-react';
+import { KeyRound, LogIn, LogOut, MailCheck, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { getFirebaseClients } from '../firebase';
 
-export type LoginScreenMode = 'unauthenticated' | 'unprovisioned' | 'disabled';
+export type LoginScreenMode = 'unauthenticated' | 'unverified' | 'unprovisioned' | 'disabled';
 
 interface LoginScreenProps {
   mode: LoginScreenMode;
@@ -29,9 +30,9 @@ export default function LoginScreen({
 }: LoginScreenProps) {
   const [authEmail, setAuthEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [isRegister, setIsRegister] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
 
   async function handleEmailSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -42,14 +43,54 @@ export default function LoginScreen({
     }
     setBusy(true);
     setError('');
+    setInfoMsg('');
     try {
-      if (isRegister) {
-        await createUserWithEmailAndPassword(clients.auth, authEmail.trim(), password);
-      } else {
-        await signInWithEmailAndPassword(clients.auth, authEmail.trim(), password);
-      }
+      await signInWithEmailAndPassword(clients.auth, authEmail.trim(), password);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed.');
+      setError(err instanceof Error ? err.message : 'Sign-in failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePasswordReset() {
+    const cleanEmail = (authEmail || email || '').trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setError('Enter your invited work email above first to receive a password-setup link.');
+      return;
+    }
+    const clients = getFirebaseClients();
+    if (!clients) {
+      setError('Firebase configuration is missing.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setInfoMsg('');
+    try {
+      await sendPasswordResetEmail(clients.auth, cleanEmail);
+      setInfoMsg(`If ${cleanEmail} has been invited by an Admin, a password-setup link was sent to its inbox.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send password-setup email.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSendVerification() {
+    const clients = getFirebaseClients();
+    if (!clients?.auth.currentUser) {
+      setError('Sign in first to verify your email address.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setInfoMsg('');
+    try {
+      await sendEmailVerification(clients.auth.currentUser);
+      setInfoMsg(`Verification email sent to ${clients.auth.currentUser.email}. Refresh after clicking the link.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to send verification email.');
     } finally {
       setBusy(false);
     }
@@ -63,6 +104,7 @@ export default function LoginScreen({
     }
     setBusy(true);
     setError('');
+    setInfoMsg('');
     try {
       await signInWithPopup(clients.auth, new GoogleAuthProvider());
     } catch (err) {
@@ -94,13 +136,19 @@ export default function LoginScreen({
           </div>
           <div>
             <h1 className="text-lg font-extrabold tracking-tight text-slate-900">Brand Studio Cloud</h1>
-            <p className="text-xs text-slate-500">Multi-Brand Social, Articles & Enquiries</p>
+            <p className="text-xs text-slate-500">Invite-Only Multi-Brand Workspace</p>
           </div>
         </div>
 
         {(error || statusMessage) && (
           <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800">
             {error || statusMessage}
+          </div>
+        )}
+
+        {infoMsg && (
+          <div className="rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-2.5 text-xs font-semibold text-teal-900">
+            {infoMsg}
           </div>
         )}
 
@@ -117,7 +165,7 @@ export default function LoginScreen({
 
             <div className="flex items-center gap-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
               <div className="h-px flex-1 bg-stone-200" />
-              or email
+              or invited email
               <div className="h-px flex-1 bg-stone-200" />
             </div>
 
@@ -152,18 +200,51 @@ export default function LoginScreen({
                 disabled={busy}
                 className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-slate-800 disabled:opacity-50"
               >
-                {isRegister ? <UserPlus className="h-4 w-4" /> : <KeyRound className="h-4 w-4" />}
-                {busy ? 'Signing in…' : isRegister ? 'Create Account' : 'Sign In with Email'}
+                <KeyRound className="h-4 w-4" />
+                {busy ? 'Signing in…' : 'Sign In with Email'}
               </button>
             </form>
 
             <button
               type="button"
-              onClick={() => setIsRegister((v) => !v)}
-              className="w-full text-center text-xs font-bold text-teal-700 hover:underline"
+              disabled={busy}
+              onClick={handlePasswordReset}
+              className="w-full text-center text-xs font-bold text-teal-700 hover:underline disabled:opacity-50"
             >
-              {isRegister ? 'Already have an account? Sign in' : 'New team member or first Admin? Create account'}
+              Invited via email or forgot password? Send setup link
             </button>
+          </div>
+        )}
+
+        {mode === 'unverified' && (
+          <div className="space-y-4 text-xs">
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-amber-950 space-y-1.5">
+              <p className="flex items-center gap-1.5 font-extrabold">
+                <MailCheck className="h-4 w-4 text-amber-700" /> Email Ownership Verification Required
+              </p>
+              <p>
+                To prevent email squatting, Brand Studio requires verified email ownership ({email || uid}) before accessing workspace data.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleSendVerification}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-teal-800 disabled:opacity-50"
+            >
+              <MailCheck className="h-4 w-4" /> Send Verification Email
+            </button>
+
+            {onSignOut && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-stone-300 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-stone-50"
+              >
+                <LogOut className="h-4 w-4" /> Sign Out
+              </button>
+            )}
           </div>
         )}
 
@@ -174,7 +255,7 @@ export default function LoginScreen({
                 <ShieldAlert className="h-4 w-4 text-amber-700" /> Waiting for Admin Role Provisioning
               </p>
               <p>
-                Your Firebase account is authenticated, but a Brand Studio Admin has not assigned your brand roles yet.
+                Your account is verified, but a Brand Studio Admin has not assigned your brand roles yet.
               </p>
               {email && (
                 <p className="pt-1 font-mono text-[11px] text-amber-900">
@@ -233,8 +314,7 @@ export default function LoginScreen({
         )}
 
         <p className="border-t border-stone-100 pt-3 text-[11px] text-slate-500">
-          Cloud mode stores data in Firebase Auth, Firestore, and Cloud Storage. AI generation stays local-CLI-only with
-          zero paid API keys.
+          Public sign-up is disabled. Only Admins can invite teammates via Team &amp; Roles; verified email ownership is enforced.
         </p>
       </div>
     </div>

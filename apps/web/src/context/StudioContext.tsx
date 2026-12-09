@@ -148,6 +148,7 @@ export type AuthStatus =
   | 'local'
   | 'loading'
   | 'unauthenticated'
+  | 'unverified'
   | 'unprovisioned'
   | 'disabled'
   | 'authenticated';
@@ -295,9 +296,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return () => unsub();
   }, []);
 
-  // Own users/{uid} listener when signed into Firebase Auth.
+  // Own users/{uid} listener when signed into Firebase Auth with verified email.
   useEffect(() => {
-    if (!isFirebaseConfigured || !fbUser) return;
+    if (!isFirebaseConfigured || !fbUser || !fbUser.emailVerified) return;
     setProfileLoaded(false);
     const unsub = subscribeToOwnUserProfile(
       fbUser,
@@ -313,7 +314,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   // Live Firestore collections listener once user profile is active.
   useEffect(() => {
-    if (!isFirebaseConfigured || !cloudProfile || cloudProfile.status !== 'active') return;
+    if (!isFirebaseConfigured || !fbUser?.emailVerified || !cloudProfile || cloudProfile.status !== 'active') return;
     return subscribeToCloudWorkspace(
       cloudProfile,
       {
@@ -413,13 +414,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       ? 'loading'
       : !fbUser
         ? 'unauthenticated'
-        : !profileLoaded
-          ? 'loading'
-          : !cloudProfile
-            ? 'unprovisioned'
-            : cloudProfile.status !== 'active'
-              ? 'disabled'
-              : 'authenticated';
+        : !fbUser.emailVerified
+          ? 'unverified'
+          : !profileLoaded
+            ? 'loading'
+            : !cloudProfile
+              ? 'unprovisioned'
+              : cloudProfile.status !== 'active'
+                ? 'disabled'
+                : 'authenticated';
 
   const currentUser = useMemo<UserProfile>(() => {
     if (isFirebaseConfigured) {

@@ -80,6 +80,21 @@ export function assertNotAdminSelfLockout(
   return { ok: true };
 }
 
+/**
+ * Anti-squatting guard: if an Auth user exists for `email` with `emailVerified === false` and
+ * no provisioned Firestore `users/{uid}` doc yet, replace the unverified squatter Auth account
+ * before provisioning roles + generating a fresh Password-Setup link for the real owner.
+ */
+export function resolveAuthActionForExistingUser(
+  emailVerified: boolean,
+  hasProfileDoc: boolean,
+): 'keep_existing' | 'replace_unverified' {
+  if (!emailVerified && !hasProfileDoc) {
+    return 'replace_unverified';
+  }
+  return 'keep_existing';
+}
+
 /** Builds the initial first-Admin profile when bootstrapping an empty workspace. */
 export function buildFirstAdminProfile(
   uid: string,
