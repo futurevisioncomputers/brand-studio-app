@@ -200,24 +200,28 @@ export default function ReportsPage() {
             onChange={(e) => setSelectedMonth(e.target.value)}
             className="rounded-xl border border-stone-300 px-3 py-2 text-xs font-bold text-slate-800"
           />
-          <button
-            type="button"
-            disabled={busyAction !== null}
-            onClick={handleSyncInsights}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-stone-50 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${busyAction === 'sync' ? 'animate-spin' : ''}`} />
-            Sync Meta / YouTube Insights
-          </button>
-          <button
-            type="button"
-            disabled={busyAction !== null}
-            onClick={() => handleGenerateSnapshot(false)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-50"
-          >
-            <BarChart3 className="h-3.5 w-3.5" />
-            Generate Monthly Snapshot
-          </button>
+          {canManageSettings && (
+            <>
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={handleSyncInsights}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-stone-50 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${busyAction === 'sync' ? 'animate-spin' : ''}`} />
+                Sync Meta / YouTube Insights
+              </button>
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => handleGenerateSnapshot(false)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-50"
+              >
+                <BarChart3 className="h-3.5 w-3.5" />
+                Generate Monthly Snapshot
+              </button>
+            </>
+          )}
           {canManageSettings && (brand.reportRecipients?.length ?? 0) > 0 && (
             <button
               type="button"

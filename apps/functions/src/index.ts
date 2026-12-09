@@ -44,7 +44,9 @@ import {
 } from './brandService';
 import {
   deliverReportEmail,
+  evaluatePeriodicSchedulerTasks,
   syncInsightsForPosts,
+  type PeriodicSchedulerState,
   type ReportEmailSecret,
 } from './insights';
 import { livePublishAdapter } from './livePublisher';
@@ -390,10 +392,30 @@ export const runScheduledSocialPosts = onSchedule(
       .get();
 
     const due = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
+    const runBrandCache = new Map<string, BrandProfile | undefined>();
+    const runSecretCache = new Map<string, SecretPayload | undefined>();
+
+    const loadBrandOnce = async (brandId: string): Promise<BrandProfile | undefined> => {
+      if (runBrandCache.has(brandId)) return runBrandCache.get(brandId);
+      const docSnap = await db().doc(`brands/${brandId}`).get();
+      const data = docSnap.exists ? ({ id: docSnap.id, ...(docSnap.data() as Omit<BrandProfile, 'id'>) } as BrandProfile) : undefined;
+      runBrandCache.set(brandId, data);
+      return data;
+    };
+
+    const loadSecretOnce = async (brandId: string, platform: SocialPlatform): Promise<SecretPayload | undefined> => {
+      const cacheKey = `${brandId}:${platform}`;
+      if (runSecretCache.has(cacheKey)) return runSecretCache.get(cacheKey);
+      const docSnap = await db().doc(`brands/${brandId}/socialSecrets/${platform}`).get();
+      const data = docSnap.exists ? (docSnap.data() as SecretPayload) : undefined;
+      runSecretCache.set(cacheKey, data);
+      return data;
+    };
+
     await processDuePosts(
       due,
-      async (brandId) => (await db().doc(`brands/${brandId}`).get()).data() as BrandProfile | undefined,
-      async (brandId, platform) => (await db().doc(`brands/${brandId}/socialSecrets/${platform}`).get()).data() as SecretPayload | undefined,
+      loadBrandOnce,
+      loadSecretOnce,
       async (postId, patch) => {
         await db().doc(`socialPosts/${postId}`).update(patch);
       },
@@ -401,10 +423,60 @@ export const runScheduledSocialPosts = onSchedule(
       nowIso,
       {
         claimPost: (id, ts) => claimPostTransaction(id, ['scheduled'], ts),
-        saveRefreshedSecret: saveRefreshedSecretDoc,
+        saveRefreshedSecret: async (brandId, platform, patch) => {
+          const prev = runSecretCache.get(`${brandId}:${platform}`);
+          if (prev) runSecretCache.set(`${brandId}:${platform}`, { ...prev, ...patch });
+          await saveRefreshedSecretDoc(brandId, platform, patch);
+        },
         deadlineMs: startMs + SCHEDULER_BUDGET_MS,
       },
     );
+
+    // 3. One-job periodic tasks (once-a-day insights sync & once-a-month report generation/email)
+    // Only run if sufficient time budget remains before the 540s function limit.
+    if (Date.now() < startMs + SCHEDULER_BUDGET_MS) {
+      const markerRef = db().doc('systemState/schedulerJobs');
+      const nowDate = new Date();
+      let doDailyInsights = false;
+      let doMonthlyReports = false;
+      let prevMonthKey = '';
+
+      await db().runTransaction(async (tx) => {
+        const markerSnap = await tx.get(markerRef);
+        const state = markerSnap.exists ? (markerSnap.data() as PeriodicSchedulerState) : undefined;
+        const plan = evaluatePeriodicSchedulerTasks(state, nowDate);
+        if (plan.runDailyInsights || plan.runMonthlyReports) {
+          tx.set(
+            markerRef,
+            {
+              ...(plan.runDailyInsights ? { lastDailyInsightsDate: plan.istDateKey } : {}),
+              ...(plan.runMonthlyReports ? { lastMonthlyReportMonth: plan.prevMonthKey } : {}),
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true },
+          );
+          doDailyInsights = plan.runDailyInsights;
+          doMonthlyReports = plan.runMonthlyReports;
+          prevMonthKey = plan.prevMonthKey;
+        }
+      });
+
+      if (doDailyInsights) {
+        await runInsightsSync(undefined, loadSecretOnce);
+      }
+      if (doMonthlyReports && Date.now() < startMs + SCHEDULER_BUDGET_MS) {
+        const brandsSnap = await db().collection('brands').where('active', '==', true).get();
+        for (const d of brandsSnap.docs) {
+          const brand = { id: d.id, ...(d.data() as Omit<BrandProfile, 'id'>) };
+          await generateAndPersistMonthlyReport(
+            brand,
+            prevMonthKey,
+            (brand.reportRecipients?.length ?? 0) > 0,
+            true,
+          );
+        }
+      }
+    }
   },
 );
 
@@ -694,10 +766,28 @@ export const teamApi = onRequest({ cors: true, invoker: 'public' }, async (req, 
   }
 });
 
-async function runInsightsSync(brandId?: string) {
+const REPORT_REGEN_COOLDOWN_MS = 5 * 60_000;
+
+async function runInsightsSync(
+  brandId?: string,
+  cachedSecretLoader?: (bId: string, platform: SocialPlatform) => Promise<SecretPayload | undefined>,
+) {
+  const thirtyDaysAgoIso = new Date(Date.now() - 30 * 86_400_000).toISOString();
   const snap = brandId
-    ? await db().collection('socialPosts').where('brandId', '==', brandId).limit(200).get()
-    : await db().collection('socialPosts').where('status', 'in', ['posted', 'partial']).limit(200).get();
+    ? await db()
+        .collection('socialPosts')
+        .where('brandId', '==', brandId)
+        .where('updatedAt', '>=', thirtyDaysAgoIso)
+        .orderBy('updatedAt', 'desc')
+        .limit(100)
+        .get()
+    : await db()
+        .collection('socialPosts')
+        .where('status', 'in', ['posted', 'partial'])
+        .where('updatedAt', '>=', thirtyDaysAgoIso)
+        .orderBy('updatedAt', 'desc')
+        .limit(150)
+        .get();
 
   const posts = snap.docs
     .map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }))
@@ -706,6 +796,7 @@ async function runInsightsSync(brandId?: string) {
   return syncInsightsForPosts(
     posts,
     async (bId, platform) => {
+      if (cachedSecretLoader) return (await cachedSecretLoader(bId, platform)) ?? null;
       const secretSnap = await db().doc(`brands/${bId}/socialSecrets/${platform}`).get();
       return secretSnap.exists ? (secretSnap.data() as SecretPayload) : null;
     },
@@ -722,19 +813,112 @@ async function generateAndPersistMonthlyReport(
   brand: BrandProfile,
   monthKey: string,
   sendEmail: boolean,
+  bypassCooldown = false,
 ): Promise<{ snapshot: ReportSnapshot; emailError?: string }> {
-  const [postsSnap, articlesSnap, linksSnap, enquiriesSnap, emailConfigSnap] = await Promise.all([
-    db().collection('socialPosts').where('brandId', '==', brand.id).get(),
-    db().collection('articles').where('brandId', '==', brand.id).get(),
-    db().collection('trackedLinks').where('brandId', '==', brand.id).get(),
-    db().collection('enquiries').where('brandId', '==', brand.id).get(),
+  const snapshotRef = db().doc(`reportSnapshots/${brand.id}_${monthKey}`);
+  if (!bypassCooldown && !sendEmail) {
+    const existingSnap = await snapshotRef.get();
+    if (existingSnap.exists) {
+      const existing = existingSnap.data() as ReportSnapshot;
+      const genMs = Date.parse(existing.generatedAt || '');
+      if (Number.isFinite(genMs) && Date.now() - genMs < REPORT_REGEN_COOLDOWN_MS) {
+        return { snapshot: existing };
+      }
+    }
+  }
+
+  const monthUpper = `${monthKey}~`;
+  const [
+    scheduledPostsSnap,
+    createdPostsSnap,
+    articlesSnap,
+    dailyClicksSnap,
+    createdLinksSnap,
+    enquiriesSnap,
+    emailConfigSnap,
+  ] = await Promise.all([
+    db()
+      .collection('socialPosts')
+      .where('brandId', '==', brand.id)
+      .where('scheduledAt', '>=', monthKey)
+      .where('scheduledAt', '<', monthUpper)
+      .get(),
+    db()
+      .collection('socialPosts')
+      .where('brandId', '==', brand.id)
+      .where('createdAt', '>=', monthKey)
+      .where('createdAt', '<', monthUpper)
+      .get(),
+    db()
+      .collection('articles')
+      .where('brandId', '==', brand.id)
+      .where('createdAt', '>=', monthKey)
+      .where('createdAt', '<', monthUpper)
+      .get(),
+    db()
+      .collection('dailyLinkClicks')
+      .where('brandId', '==', brand.id)
+      .where('date', '>=', `${monthKey}-01`)
+      .where('date', '<=', `${monthKey}-31`)
+      .get(),
+    db()
+      .collection('trackedLinks')
+      .where('brandId', '==', brand.id)
+      .where('createdAt', '>=', monthKey)
+      .where('createdAt', '<', monthUpper)
+      .get(),
+    db()
+      .collection('enquiries')
+      .where('brandId', '==', brand.id)
+      .where('createdAt', '>=', monthKey)
+      .where('createdAt', '<', monthUpper)
+      .get(),
     db().doc(`brands/${brand.id}/integrationSecrets/reportEmail`).get(),
   ]);
 
-  const posts = postsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
+  const postsById = new Map<string, SocialPost>();
+  for (const d of scheduledPostsSnap.docs) {
+    postsById.set(d.id, { id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) });
+  }
+  for (const d of createdPostsSnap.docs) {
+    if (!postsById.has(d.id)) {
+      postsById.set(d.id, { id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) });
+    }
+  }
+  const posts = Array.from(postsById.values());
   const articles = articlesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BrandArticle, 'id'>) }));
-  const links = linksSnap.docs.map((d) => ({ code: d.id, ...(d.data() as Omit<TrackedLink, 'code'>) }));
   const enquiries = enquiriesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Enquiry, 'id'>) }));
+
+  // Aggregate exact clicks that occurred inside monthKey from dailyLinkClicks; include newly created links cleanly.
+  const clicksByCode = new Map<string, TrackedLink>();
+  for (const d of createdLinksSnap.docs) {
+    const data = d.data() as Omit<TrackedLink, 'code'>;
+    clicksByCode.set(d.id, { code: d.id, ...data, clicks: 0 });
+  }
+  for (const d of dailyClicksSnap.docs) {
+    const row = d.data() as { code?: string; brandId?: string; postId?: string; platform?: SocialPlatform; clicks?: number };
+    const code = String(row.code || d.id.split('_')[0] || '');
+    if (!code) continue;
+    const prev = clicksByCode.get(code);
+    const added = typeof row.clicks === 'number' ? row.clicks : 0;
+    if (prev) {
+      prev.clicks += added;
+    } else {
+      clicksByCode.set(code, {
+        code,
+        brandId: brand.id,
+        label: code,
+        postId: row.postId,
+        platform: row.platform,
+        targetType: 'url',
+        destinationUrl: brand.website || '',
+        utmCampaign: '',
+        clicks: added,
+        createdAt: `${monthKey}-01T00:00:00Z`,
+      });
+    }
+  }
+  const links = Array.from(clicksByCode.values());
 
   const snapshot = buildMonthlyReportSnapshot(brand, monthKey, posts, articles, links, enquiries);
   let emailError: string | undefined;
@@ -752,22 +936,14 @@ async function generateAndPersistMonthlyReport(
     emailError = delivery.error;
   }
 
-  await db().doc(`reportSnapshots/${snapshot.id}`).set(snapshot, { merge: true });
+  await snapshotRef.set(snapshot, { merge: true });
   return { snapshot, emailError };
-}
-
-function previousIstMonthKey(now: Date = new Date()): string {
-  const ist = new Date(now.getTime() + 330 * 60_000);
-  const year = ist.getUTCFullYear();
-  const monthIdx = ist.getUTCMonth(); // 0-11 -> previous month
-  const prev = new Date(Date.UTC(year, monthIdx - 1, 1));
-  return `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
 /**
  * Meta & YouTube Insights + Monthly Client Report API:
- * - `sync-insights`: pulls live IG/FB/YouTube post metrics into `socialPosts/{id}.results.{platform}.insights`.
- * - `generate-monthly-report`: computes and persists `reportSnapshots/{brandId}_{month}` (and optionally emails client recipients).
+ * - `sync-insights`: pulls live IG/FB/YouTube post metrics (last 30 days, newest first).
+ * - `generate-monthly-report`: computes and persists month-filtered `reportSnapshots/{brandId}_{month}` (Manager/Admin).
  * - `set-report-email-config`: updates client email recipients & optional Resend/webhook credentials.
  */
 export const insightsApi = onRequest(
@@ -780,7 +956,7 @@ export const insightsApi = onRequest(
       if (!brandId) throw new HttpError(400, 'brandId is required.');
 
       if (action === 'sync-insights') {
-        await requireAction(req.headers.authorization, 'view_reports', brandId);
+        await requireAction(req.headers.authorization, 'edit_brand_settings', brandId);
         const summary = await runInsightsSync(brandId);
         res.status(200).json({ ok: true, summary });
         return;
@@ -788,11 +964,7 @@ export const insightsApi = onRequest(
 
       if (action === 'generate-monthly-report') {
         const sendEmail = Boolean(req.body?.sendEmail);
-        await requireAction(
-          req.headers.authorization,
-          sendEmail ? 'edit_brand_settings' : 'view_reports',
-          brandId,
-        );
+        await requireAction(req.headers.authorization, 'edit_brand_settings', brandId);
         const monthKey = String(req.body?.month || new Date().toISOString().slice(0, 7)).trim();
         if (!/^\d{4}-\d{2}$/.test(monthKey)) {
           throw new HttpError(400, 'month must match YYYY-MM.');
@@ -855,27 +1027,6 @@ export const insightsApi = onRequest(
       throw new HttpError(400, `Unsupported insightsApi action: ${action}`);
     } catch (err) {
       sendError(res, err);
-    }
-  },
-);
-
-/** Daily scheduled Meta & YouTube insights sync across recently posted content. */
-export const syncDailyInsights = onSchedule(
-  { schedule: 'every 24 hours', timeoutSeconds: 300, memory: '512MiB' },
-  async () => {
-    await runInsightsSync();
-  },
-);
-
-/** Automated 1st-of-month 09:00 IST report snapshot generator & optional client email sender. */
-export const sendMonthlyClientReports = onSchedule(
-  { schedule: '0 9 1 * *', timeZone: 'Asia/Kolkata', timeoutSeconds: 540, memory: '512MiB' },
-  async () => {
-    const monthKey = previousIstMonthKey();
-    const brandsSnap = await db().collection('brands').where('active', '==', true).get();
-    for (const d of brandsSnap.docs) {
-      const brand = { id: d.id, ...(d.data() as Omit<BrandProfile, 'id'>) };
-      await generateAndPersistMonthlyReport(brand, monthKey, (brand.reportRecipients?.length ?? 0) > 0);
     }
   },
 );

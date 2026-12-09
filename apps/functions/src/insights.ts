@@ -89,7 +89,11 @@ export async function fetchInstagramPostInsights(
   let shares: number | undefined;
   let views: number | undefined;
 
-  const insRes = await f(`${api}/${encId}/insights?metric=reach,saved,shares&access_token=${encToken}`);
+  let insRes = await f(`${api}/${encId}/insights?metric=reach,saved,shares,views&access_token=${encToken}`);
+  if (!insRes.ok) {
+    // Fallback if an older photo/story media object rejects `views`.
+    insRes = await f(`${api}/${encId}/insights?metric=reach,saved,shares&access_token=${encToken}`);
+  }
   if (insRes.ok) {
     const insBody = await readJsonSafe(insRes);
     reach = extractGraphMetric(insBody.data, 'reach');
@@ -427,4 +431,40 @@ export async function deliverReportEmail(
   }
 
   return { status: 'not_configured', sentTo: [] };
+}
+
+export interface PeriodicSchedulerState {
+  lastDailyInsightsDate?: string;
+  lastMonthlyReportMonth?: string;
+}
+
+/**
+ * Evaluates once-a-day insights sync & once-a-month (1st >= 09:00 IST) report markers
+ * so both run cleanly inside the single `runScheduledSocialPosts` job.
+ */
+export function evaluatePeriodicSchedulerTasks(
+  state: PeriodicSchedulerState | undefined,
+  now: Date = new Date(),
+): {
+  istDateKey: string;
+  prevMonthKey: string;
+  runDailyInsights: boolean;
+  runMonthlyReports: boolean;
+} {
+  const ist = new Date(now.getTime() + 330 * 60_000);
+  const year = ist.getUTCFullYear();
+  const month = ist.getUTCMonth() + 1;
+  const day = ist.getUTCDate();
+  const hour = ist.getUTCHours();
+
+  const istDateKey = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const prev = new Date(Date.UTC(year, month - 2, 1));
+  const prevMonthKey = `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, '0')}`;
+
+  return {
+    istDateKey,
+    prevMonthKey,
+    runDailyInsights: state?.lastDailyInsightsDate !== istDateKey,
+    runMonthlyReports: (day > 1 || hour >= 9) && state?.lastMonthlyReportMonth !== prevMonthKey,
+  };
 }

@@ -17,7 +17,7 @@ import {
   validatePublishNowCandidate,
 } from '../src/brandService';
 import { unwiredPublishAdapter } from '../src/index';
-import { deliverReportEmail, syncInsightsForPosts } from '../src/insights';
+import { deliverReportEmail, evaluatePeriodicSchedulerTasks, syncInsightsForPosts } from '../src/insights';
 import {
   createLivePublishAdapter,
   escapeLinkedInText,
@@ -514,12 +514,14 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
       if (url.includes('graph.instagram.com') && url.includes('/insights')) {
+        expect(url).toContain('views');
         return new Response(
           JSON.stringify({
             data: [
               { name: 'reach', values: [{ value: 1850 }] },
               { name: 'saved', values: [{ value: 74 }] },
               { name: 'shares', values: [{ value: 29 }] },
+              { name: 'views', values: [{ value: 1240 }] },
             ],
           }),
           { status: 200 },
@@ -587,17 +589,31 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
       },
     };
 
+    const livePost2 = {
+      ...SEED_POSTS[1],
+      id: 'post-live-sync-2',
+      brandId: akruti.id,
+      status: 'posted' as const,
+      scheduledAt: '2026-12-05T13:30:00Z',
+      results: {
+        instagram: { status: 'posted' as const, postId: '17999000222', at: '2026-12-05T13:30:00Z' },
+      },
+    };
+    const loadSecretCalls: string[] = [];
     const savedPosts: Array<{ id: string; results: typeof livePost.results }> = [];
     const syncRes = await syncInsightsForPosts(
-      [livePost, mockPost],
-      async (_b, platform) => ({
-        accessToken: platform === 'instagram' ? 'IGAA_LIVE_TOKEN' : 'EAAG_OR_YT_TOKEN',
-        accountId: 'acc-1',
-        refreshToken: platform === 'youtube' ? 'YT_REFRESH_TOK' : undefined,
-        clientId: platform === 'youtube' ? 'yt-client-id' : undefined,
-        clientSecret: platform === 'youtube' ? 'yt-client-secret' : undefined,
-        updatedAt: '2026-12-01T00:00:00Z',
-      }),
+      [livePost, livePost2, mockPost],
+      async (bId, platform) => {
+        loadSecretCalls.push(`${bId}:${platform}`);
+        return {
+          accessToken: platform === 'instagram' ? 'IGAA_LIVE_TOKEN' : 'EAAG_OR_YT_TOKEN',
+          accountId: 'acc-1',
+          refreshToken: platform === 'youtube' ? 'YT_REFRESH_TOK' : undefined,
+          clientId: platform === 'youtube' ? 'yt-client-id' : undefined,
+          clientSecret: platform === 'youtube' ? 'yt-client-secret' : undefined,
+          updatedAt: '2026-12-01T00:00:00Z',
+        };
+      },
       async (postId, results) => {
         savedPosts.push({ id: postId, results: results as typeof livePost.results });
       },
@@ -610,21 +626,45 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
       },
     );
 
-    expect(syncRes.scannedPosts).toBe(2);
-    expect(syncRes.updatedPosts).toBe(1);
-    expect(syncRes.metricsSynced).toBe(3);
+    expect(syncRes.scannedPosts).toBe(3);
+    expect(syncRes.updatedPosts).toBe(2);
+    expect(syncRes.metricsSynced).toBe(4);
     expect(syncRes.skippedMockOrUnposted).toBe(1);
     expect(syncRes.errors).toEqual([]);
+    // Each brand/platform token is loaded only ONCE per run even across multiple posts.
+    expect(loadSecretCalls).toEqual(['akruti-sarees:instagram', 'akruti-sarees:facebook', 'akruti-sarees:youtube']);
     expect(refreshedPatches).toHaveLength(1);
-    expect(savedPosts[0].results.instagram?.insights).toMatchObject({ reach: 1850, likes: 142, saves: 74, shares: 29 });
+    expect(savedPosts[0].results.instagram?.insights).toMatchObject({ reach: 1850, likes: 142, saves: 74, shares: 29, views: 1240 });
     expect(savedPosts[0].results.facebook?.insights).toMatchObject({ reach: 620, impressions: 790, likes: 34 });
     expect(savedPosts[0].results.youtube?.insights).toMatchObject({ views: 910, likes: 62, comments: 9 });
 
     const syncedLivePost = { ...livePost, results: savedPosts[0].results };
     const snapshot = buildMonthlyReportSnapshot(akruti, '2026-12', [syncedLivePost], [], [], []);
     expect(snapshot.totalReach).toBe(2470);
-    expect(snapshot.totalViews).toBe(910);
+    expect(snapshot.totalViews).toBe(2150);
     expect(snapshot.bestTimeSlot).toBe('19:00');
+
+    // One-job periodic scheduler gate (daily insights & 1st-of-month >= 09:00 IST report)
+    const janFirstMorning = new Date('2027-01-01T09:15:00+05:30');
+    const janFirstEarly = new Date('2027-01-01T08:45:00+05:30');
+    expect(evaluatePeriodicSchedulerTasks(undefined, janFirstEarly)).toEqual({
+      istDateKey: '2027-01-01',
+      prevMonthKey: '2026-12',
+      runDailyInsights: true,
+      runMonthlyReports: false,
+    });
+    expect(evaluatePeriodicSchedulerTasks(undefined, janFirstMorning)).toEqual({
+      istDateKey: '2027-01-01',
+      prevMonthKey: '2026-12',
+      runDailyInsights: true,
+      runMonthlyReports: true,
+    });
+    expect(
+      evaluatePeriodicSchedulerTasks(
+        { lastDailyInsightsDate: '2027-01-01', lastMonthlyReportMonth: '2026-12' },
+        janFirstMorning,
+      ),
+    ).toMatchObject({ runDailyInsights: false, runMonthlyReports: false });
 
     const delivery = await deliverReportEmail(
       akruti,
