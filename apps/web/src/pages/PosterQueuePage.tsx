@@ -1,12 +1,19 @@
 import { useState } from 'react';
-import { CheckCircle2, Copy, Download, Music, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Copy, Download, MapPin, Music, ShieldCheck } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
+const GBP_WEEKLY_TASKS = [
+  { id: 'gbp-post', label: 'Weekly GBP Offer / Update Post Published' },
+  { id: 'gbp-photo', label: 'New Real Photo Uploaded' },
+  { id: 'gbp-reviews', label: 'Latest Customer Reviews Replied' },
+] as const;
+
 export default function PosterQueuePage() {
-  const { allBrands, activeBrand, posts, markManualPosted } = useStudio();
+  const { allBrands, activeBrand, posts, markManualPosted, can, updateBrand } = useStudio();
   const [liveUrls, setLiveUrls] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [localGbpChecks, setLocalGbpChecks] = useState<Record<string, string[]>>({});
 
   const queue = posts.filter((p) => p.status === 'manual_queue' && (!activeBrand || p.brandId === activeBrand.id));
 
@@ -156,6 +163,58 @@ export default function PosterQueuePage() {
           })}
         </div>
       )}
+
+      {/* Manual Google Business Profile Checklist (API pending — per-branch weekly ops) */}
+      <div className="rounded-2xl border border-stone-200 bg-white p-5 space-y-4">
+        <div>
+          <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+            <MapPin className="h-4 w-4 text-teal-700" /> Google Business Profile — Manual Branch Checklist (API Pending)
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Keep local Google Maps listings active across physical centres & stores while Google Business API approval is pending.
+          </p>
+        </div>
+        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+          {(activeBrand ? [activeBrand] : allBrands.filter((b) => (b.locations?.length ?? 0) > 0)).map((b) => {
+            const branches = b.locations?.length ? b.locations : [b.name];
+            return branches.map((loc) => {
+              const key = `${b.id}:${loc}`;
+              const checked = localGbpChecks[key] ?? b.gbpChecklist?.[loc] ?? [];
+              return (
+                <div key={key} className="rounded-xl border border-stone-200 bg-stone-50 p-3.5 space-y-2 text-xs">
+                  <p className="font-extrabold text-slate-900">
+                    {b.name} — {loc}
+                  </p>
+                  {GBP_WEEKLY_TASKS.map((task) => {
+                    const isDone = checked.includes(task.id);
+                    return (
+                      <label key={task.id} className="flex cursor-pointer items-center gap-2 text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={isDone}
+                          onChange={() => {
+                            const next = isDone
+                              ? checked.filter((x) => x !== task.id)
+                              : [...checked, task.id];
+                            setLocalGbpChecks((prev) => ({ ...prev, [key]: next }));
+                            if (can('edit_brand_settings', b.id)) {
+                              updateBrand(b.id, {
+                                gbpChecklist: { ...(b.gbpChecklist ?? {}), [loc]: next },
+                              });
+                            }
+                          }}
+                          className="h-3.5 w-3.5 rounded border-stone-300"
+                        />
+                        <span className={isDone ? 'line-through text-slate-400' : ''}>{task.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              );
+            });
+          })}
+        </div>
+      </div>
     </div>
   );
 }

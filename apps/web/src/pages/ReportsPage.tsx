@@ -3,6 +3,7 @@ import {
   SOCIAL_PLATFORMS,
   aggregatePostInsights,
   computePackageQuota,
+  scorePostForRecycling,
   type SocialFormat,
 } from '@brand-studio/shared';
 import {
@@ -11,6 +12,7 @@ import {
   Mail,
   Printer,
   RefreshCw,
+  Repeat2,
   Sparkles,
 } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
@@ -33,6 +35,7 @@ export default function ReportsPage() {
     syncBrandInsights,
     generateMonthlyReport,
     saveReportEmailConfig,
+    recycleWinnerPost,
   } = useStudio();
 
   const brand = activeBrand ?? visibleBrands[0];
@@ -387,19 +390,36 @@ export default function ReportsPage() {
                   <th className="py-2 pr-3 font-bold">Format</th>
                   <th className="py-2 pr-3 font-bold">Reach</th>
                   <th className="py-2 pr-3 font-bold">Engagement</th>
-                  <th className="py-2 font-bold">Score</th>
+                  <th className="py-2 pr-3 font-bold">Score</th>
+                  {canManageSettings && <th className="py-2 font-bold print:hidden">Recycle</th>}
                 </tr>
               </thead>
               <tbody>
-                {insights.topPosts.map((tp) => (
-                  <tr key={tp.postId} className="border-b border-stone-100">
-                    <td className="py-2 pr-3 font-semibold text-slate-900">{tp.title}</td>
-                    <td className="py-2 pr-3 uppercase text-slate-600">{tp.format}</td>
-                    <td className="py-2 pr-3 text-slate-800">{tp.reach.toLocaleString()}</td>
-                    <td className="py-2 pr-3 text-slate-800">{tp.engagement.toLocaleString()}</td>
-                    <td className="py-2 font-extrabold text-teal-700">{tp.score.toLocaleString()}</td>
-                  </tr>
-                ))}
+                {insights.topPosts.map((tp) => {
+                  const fullPost = brandPosts.find((p) => p.id === tp.postId);
+                  const recycleEval = fullPost ? scorePostForRecycling(fullPost, totalClicks, brandEnquiries.length) : null;
+                  return (
+                    <tr key={tp.postId} className="border-b border-stone-100">
+                      <td className="py-2 pr-3 font-semibold text-slate-900">{tp.title}</td>
+                      <td className="py-2 pr-3 uppercase text-slate-600">{tp.format}</td>
+                      <td className="py-2 pr-3 text-slate-800">{tp.reach.toLocaleString()}</td>
+                      <td className="py-2 pr-3 text-slate-800">{tp.engagement.toLocaleString()}</td>
+                      <td className="py-2 pr-3 font-extrabold text-teal-700">{tp.score.toLocaleString()}</td>
+                      {canManageSettings && (
+                        <td className="py-2 print:hidden">
+                          <button
+                            type="button"
+                            onClick={() => recycleWinnerPost(tp.postId)}
+                            title={recycleEval ? `Age: ${recycleEval.ageDays}d (60d+ ideal)` : 'Clone as fresh draft'}
+                            className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1 font-bold text-slate-800 hover:bg-stone-50"
+                          >
+                            <Repeat2 className="h-3 w-3" /> Recycle Draft
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

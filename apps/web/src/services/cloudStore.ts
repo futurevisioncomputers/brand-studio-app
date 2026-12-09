@@ -25,6 +25,7 @@ import type {
   TrackedLink,
   UserProfile,
   UserStatus,
+  WebsiteCmsType,
 } from '@brand-studio/shared';
 import { functionsBaseUrl, getFirebaseClients } from '../firebase';
 
@@ -521,6 +522,55 @@ export async function cloudSaveShopifyWebhook(
     webhookSecret,
   });
   return res.shopifyIntegration;
+}
+
+export async function cloudSaveCmsConfig(
+  brandId: string,
+  input: {
+    type: WebsiteCmsType;
+    endpointUrl?: string;
+    apiKey?: string;
+    repo?: string;
+    branch?: string;
+    postsDir?: string;
+    siteUrl?: string;
+    shopDomain?: string;
+    blogId?: string;
+  },
+): Promise<{
+  type: WebsiteCmsType;
+  autoCanonical: boolean;
+  configured?: boolean;
+  lastFour?: string;
+  detailLabel?: string;
+  endpointUrl?: string;
+}> {
+  const res = await callCloudFunction<{
+    websiteCms: {
+      type: WebsiteCmsType;
+      autoCanonical: boolean;
+      configured?: boolean;
+      lastFour?: string;
+      detailLabel?: string;
+      endpointUrl?: string;
+    };
+  }>('brandApi', {
+    action: 'set-cms-config',
+    brandId,
+    ...input,
+  });
+  return res.websiteCms;
+}
+
+export async function cloudPublishArticleToSite(
+  brandId: string,
+  articleId: string,
+): Promise<{ canonicalUrl: string; viaDraftImport?: boolean; message: string; promoPostId?: string }> {
+  return callCloudFunction('brandApi', {
+    action: 'publish-article',
+    brandId,
+    articleId,
+  });
 }
 
 export async function cloudUpsertUser(input: {

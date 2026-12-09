@@ -371,6 +371,9 @@ export default function LinkInBioPage() {
             </a>
           </div>
         </div>
+        <p className="text-[11px] text-slate-500">
+          Public CDN & client cache updates within ~10 minutes after publishing or editing.
+        </p>
 
         <div
           className="rounded-3xl border border-stone-200 p-5 space-y-4"

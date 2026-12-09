@@ -35,6 +35,7 @@ import {
   type TrackedLink,
   type UserProfile,
   type UserRole,
+  type WebsiteCmsType,
 } from '@brand-studio/shared';
 import { getFirebaseClients, isFirebaseConfigured } from '../firebase';
 import {
@@ -50,9 +51,11 @@ import {
   cloudGenerateInviteLink,
   cloudGenerateMonthlyReport,
   cloudMarkManualPosted,
+  cloudPublishArticleToSite,
   cloudPublishPostNow,
   cloudResolveStartedPlatform,
   cloudSaveArticle,
+  cloudSaveCmsConfig,
   cloudSaveReportEmailConfig,
   cloudSaveShopifyWebhook,
   cloudSeedStarterWorkspace,
@@ -225,7 +228,21 @@ interface StudioContextValue {
   recycleWinnerPost: (postId: string) => void;
   createArticle: (draft: Omit<BrandArticle, 'id' | 'createdBy' | 'createdAt' | 'updatedAt' | 'syndicationLinks'>) => void;
   approveArticle: (articleId: string) => void;
-  publishArticleToSite: (articleId: string) => void;
+  publishArticleToSite: (articleId: string) => Promise<{ canonicalUrl?: string; message?: string }>;
+  saveCmsConfig: (
+    brandId: string,
+    input: {
+      type: WebsiteCmsType;
+      endpointUrl?: string;
+      apiKey?: string;
+      repo?: string;
+      branch?: string;
+      postsDir?: string;
+      siteUrl?: string;
+      shopDomain?: string;
+      blogId?: string;
+    },
+  ) => Promise<void>;
   addSyndicationLink: (articleId: string, target: ArticleSyndicationTarget, url: string) => void;
   createTrackedLink: (input: { brandId: string; label: string; targetType: 'url' | 'whatsapp'; destinationUrl: string; whatsappPhone?: string; prefillMessage?: string; platform?: SocialPlatform; postId?: string; showInBio?: boolean }) => TrackedLink;
   toggleTrackedLinkInBio: (code: string, showInBio: boolean) => void;
@@ -860,10 +877,28 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     runCloud(() => cloudUpdateArticle(articleId, patch));
   }
 
-  function publishArticleToSite(articleId: string) {
+  async function publishArticleToSite(articleId: string): Promise<{ canonicalUrl?: string; message?: string }> {
     const target = articles.find((a) => a.id === articleId);
-    const brand = target ? brands.find((b) => b.id === target.brandId) : undefined;
-    const canonical = brand?.website && target ? `${brand.website.replace(/\/$/, '')}/blog/${target.slug}` : target?.canonicalUrl;
+    if (!target) return {};
+    const brand = brands.find((b) => b.id === target.brandId);
+    if (isFirebaseConfigured) {
+      const res = await cloudPublishArticleToSite(target.brandId, articleId);
+      setArticles((prev) =>
+        prev.map((a) =>
+          a.id === articleId
+            ? { ...a, status: 'published_site', canonicalUrl: res.canonicalUrl, updatedAt: new Date().toISOString() }
+            : a,
+        ),
+      );
+      return res;
+    }
+    const baseUrl = brand?.website ? brand.website.replace(/\/$/, '') : '';
+    const canonical =
+      brand?.websiteCms.type === 'shopify_blog' && baseUrl
+        ? `${baseUrl}/blogs/news/${target.slug}`
+        : baseUrl
+          ? `${baseUrl}/blog/${target.slug}`
+          : target.canonicalUrl;
     const patch = {
       status: 'published_site' as const,
       canonicalUrl: canonical,
@@ -871,7 +906,52 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       updatedAt: new Date().toISOString(),
     };
     setArticles((prev) => prev.map((a) => (a.id === articleId ? { ...a, ...patch } : a)));
-    runCloud(() => cloudUpdateArticle(articleId, patch));
+    return {
+      canonicalUrl: canonical,
+      message:
+        brand?.websiteCms.type === 'nerdit_firestore'
+          ? 'Sent to NERDIT as a draft via X-Nerdit-Writer-Key (local demo).'
+          : `Published locally (${brand?.websiteCms.type || 'cms'}).`,
+    };
+  }
+
+  async function saveCmsConfig(
+    brandId: string,
+    input: {
+      type: WebsiteCmsType;
+      endpointUrl?: string;
+      apiKey?: string;
+      repo?: string;
+      branch?: string;
+      postsDir?: string;
+      siteUrl?: string;
+      shopDomain?: string;
+      blogId?: string;
+    },
+  ): Promise<void> {
+    if (isFirebaseConfigured) {
+      const websiteCms = await cloudSaveCmsConfig(brandId, input);
+      setBrands((prev) => prev.map((b) => (b.id === brandId ? { ...b, websiteCms } : b)));
+      return;
+    }
+    const detailLabel =
+      input.type === 'github_pages'
+        ? `${input.repo || ''}@${input.branch || 'main'}`
+        : input.type === 'shopify_blog'
+          ? input.shopDomain || ''
+          : input.type === 'nerdit_firestore'
+            ? 'NERDIT drafts-only key'
+            : input.endpointUrl;
+    updateBrand(brandId, {
+      websiteCms: {
+        type: input.type,
+        autoCanonical: input.type !== 'none',
+        configured: input.type !== 'none',
+        lastFour: input.apiKey ? input.apiKey.slice(-4) : undefined,
+        detailLabel,
+        endpointUrl: input.endpointUrl,
+      },
+    });
   }
 
   function addSyndicationLink(articleId: string, target: ArticleSyndicationTarget, url: string) {
@@ -1164,6 +1244,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         createArticle,
         approveArticle,
         publishArticleToSite,
+        saveCmsConfig,
         addSyndicationLink,
         createTrackedLink,
         toggleTrackedLinkInBio,

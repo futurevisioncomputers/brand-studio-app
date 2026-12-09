@@ -245,12 +245,17 @@ export async function fetchYouTubeVideoInsights(
 
 /**
  * Pulls live Meta (Instagram/Facebook) and YouTube insights for published posts
- * and persists `results.{platform}.insights`.
+ * and persists ONLY `results.{platform}.insights` + `insightsSyncedAt` so fresh
+ * posting results are never overwritten and `updatedAt` stays untouched.
  */
 export async function syncInsightsForPosts(
   posts: readonly SocialPost[],
   loadSecret: (brandId: string, platform: SocialPlatform) => Promise<SecretPayload | null>,
-  savePostResults: (postId: string, results: SocialPost['results'], updatedAt: string) => Promise<void>,
+  savePlatformInsights: (
+    postId: string,
+    platformInsights: Partial<Record<SocialPlatform, PostInsightsMetrics>>,
+    insightsSyncedAt: string,
+  ) => Promise<void>,
   deps: InsightsSyncDeps = {},
 ): Promise<InsightsSyncSummary> {
   const f = deps.fetch ?? fetch;
@@ -280,7 +285,7 @@ export async function syncInsightsForPosts(
     summary.scannedPosts += 1;
 
     let changed = false;
-    const nextResults: SocialPost['results'] = { ...post.results };
+    const platformInsights: Partial<Record<SocialPlatform, PostInsightsMetrics>> = {};
 
     for (const platform of targetPlatforms) {
       const result = post.results?.[platform];
@@ -309,7 +314,7 @@ export async function syncInsightsForPosts(
             },
           });
         }
-        nextResults[platform] = { ...result, insights };
+        platformInsights[platform] = insights;
         changed = true;
         summary.metricsSynced += 1;
       } catch (err) {
@@ -322,7 +327,7 @@ export async function syncInsightsForPosts(
     }
 
     if (changed) {
-      await savePostResults(post.id, nextResults, nowIso);
+      await savePlatformInsights(post.id, platformInsights, nowIso);
       summary.updatedPosts += 1;
     }
   }
@@ -461,6 +466,51 @@ export async function deliverReportEmail(
 export interface PeriodicSchedulerState {
   lastDailyInsightsDate?: string;
   lastMonthlyReportMonth?: string;
+  monthlyReportsDone?: Record<string, string>;
+}
+
+/**
+ * Runs monthly reports per brand with strict error isolation & per-brand completion markers
+ * so one failing brand never blocks subsequent brands or prematurely closes the month.
+ */
+export async function runIsolatedMonthlyReports(
+  brands: readonly BrandProfile[],
+  prevMonthKey: string,
+  state: PeriodicSchedulerState | undefined,
+  processBrand: (brand: BrandProfile) => Promise<void>,
+  markBrandDone: (brandId: string, monthKey: string) => Promise<void>,
+  markAllDone: (monthKey: string) => Promise<void>,
+): Promise<{
+  succeeded: string[];
+  skippedAlreadyDone: string[];
+  failed: { brandId: string; error: string }[];
+}> {
+  const succeeded: string[] = [];
+  const skippedAlreadyDone: string[] = [];
+  const failed: { brandId: string; error: string }[] = [];
+
+  for (const brand of brands) {
+    if (state?.monthlyReportsDone?.[brand.id] === prevMonthKey) {
+      skippedAlreadyDone.push(brand.id);
+      continue;
+    }
+    try {
+      await processBrand(brand);
+      await markBrandDone(brand.id, prevMonthKey);
+      succeeded.push(brand.id);
+    } catch (err) {
+      failed.push({
+        brandId: brand.id,
+        error: err instanceof Error ? err.message : 'Monthly report generation failed',
+      });
+    }
+  }
+
+  if (failed.length === 0) {
+    await markAllDone(prevMonthKey);
+  }
+
+  return { succeeded, skippedAlreadyDone, failed };
 }
 
 /**

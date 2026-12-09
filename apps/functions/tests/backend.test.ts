@@ -1,12 +1,14 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  SEED_ARTICLES,
   SEED_BRANDS,
   SEED_POSTS,
   SEED_USERS,
   buildMonthlyReportSnapshot,
   canPerformAction,
 } from '@brand-studio/shared';
+import { publishArticleViaConnector } from '../src/articleConnectors';
 import {
   computePostStatus,
   isPostStuckInPosting,
@@ -23,6 +25,7 @@ import {
   deliverReportEmail,
   evaluatePeriodicSchedulerTasks,
   fetchFacebookPostInsights,
+  runIsolatedMonthlyReports,
   syncInsightsForPosts,
 } from '../src/insights';
 import {
@@ -607,7 +610,7 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
       },
     };
     const loadSecretCalls: string[] = [];
-    const savedPosts: Array<{ id: string; results: typeof livePost.results }> = [];
+    const savedInsightUpdates: Array<{ postId: string; platformInsights: Record<string, unknown>; insightsSyncedAt: string }> = [];
     const syncRes = await syncInsightsForPosts(
       [livePost, livePost2, mockPost],
       async (bId, platform) => {
@@ -621,8 +624,8 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
           updatedAt: '2026-12-01T00:00:00Z',
         };
       },
-      async (postId, results) => {
-        savedPosts.push({ id: postId, results: results as typeof livePost.results });
+      async (postId, platformInsights, insightsSyncedAt) => {
+        savedInsightUpdates.push({ postId, platformInsights: platformInsights as Record<string, unknown>, insightsSyncedAt });
       },
       {
         fetch: mockFetch,
@@ -641,11 +644,19 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     // Each brand/platform token is loaded only ONCE per run even across multiple posts.
     expect(loadSecretCalls).toEqual(['akruti-sarees:instagram', 'akruti-sarees:facebook', 'akruti-sarees:youtube']);
     expect(refreshedPatches).toHaveLength(1);
-    expect(savedPosts[0].results.instagram?.insights).toMatchObject({ reach: 1850, likes: 142, saves: 74, shares: 29, views: 1240 });
-    expect(savedPosts[0].results.facebook?.insights).toMatchObject({ reach: 620, impressions: 790, likes: 34 });
-    expect(savedPosts[0].results.youtube?.insights).toMatchObject({ views: 910, likes: 62, comments: 9 });
+    expect(savedInsightUpdates[0].insightsSyncedAt).toBe('2026-12-09T11:00:00Z');
+    expect(savedInsightUpdates[0].platformInsights.instagram).toMatchObject({ reach: 1850, likes: 142, saves: 74, shares: 29, views: 1240 });
+    expect(savedInsightUpdates[0].platformInsights.facebook).toMatchObject({ reach: 620, impressions: 790, likes: 34 });
+    expect(savedInsightUpdates[0].platformInsights.youtube).toMatchObject({ views: 910, likes: 62, comments: 9 });
 
-    const syncedLivePost = { ...livePost, results: savedPosts[0].results };
+    const syncedLivePost = {
+      ...livePost,
+      results: {
+        instagram: { ...livePost.results.instagram!, insights: savedInsightUpdates[0].platformInsights.instagram as never },
+        facebook: { ...livePost.results.facebook!, insights: savedInsightUpdates[0].platformInsights.facebook as never },
+        youtube: { ...livePost.results.youtube!, insights: savedInsightUpdates[0].platformInsights.youtube as never },
+      },
+    };
     const snapshot = buildMonthlyReportSnapshot(akruti, '2026-12', [syncedLivePost], [], [], []);
     expect(snapshot.totalReach).toBe(2470);
     expect(snapshot.totalViews).toBe(2150);
@@ -672,6 +683,29 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
         janFirstMorning,
       ),
     ).toMatchObject({ runDailyInsights: false, runMonthlyReports: false });
+
+    // Per-brand monthly report isolation: failing brand #1 must NOT block brand #2 or mark month complete
+    const fvBrand = SEED_BRANDS.find((b) => b.id === 'futurevision')!;
+    const markedBrands: string[] = [];
+    let markedAllMonth: string | null = null;
+    const isolatedRes = await runIsolatedMonthlyReports(
+      [fvBrand, akruti],
+      '2026-12',
+      { monthlyReportsDone: {} },
+      async (brand) => {
+        if (brand.id === 'futurevision') throw new Error('Simulated missing index');
+      },
+      async (brandId) => {
+        markedBrands.push(brandId);
+      },
+      async (m) => {
+        markedAllMonth = m;
+      },
+    );
+    expect(isolatedRes.failed).toEqual([{ brandId: 'futurevision', error: 'Simulated missing index' }]);
+    expect(isolatedRes.succeeded).toEqual(['akruti-sarees']);
+    expect(markedBrands).toEqual(['akruti-sarees']);
+    expect(markedAllMonth).toBeNull();
 
     // Manager resolves 'started' platform marks ("Not posted, allow retry" vs "Mark as posted")
     const startedPost = {
@@ -749,5 +783,88 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     expect(delivery.sentTo).toEqual(['client@akrutiwholesale.com']);
     expect(webhookCalls[0].body.recipients).toEqual(['client@akrutiwholesale.com']);
     expect(String(webhookCalls[0].body.html)).toContain('2470 reach');
+  });
+
+  it('publishes articles via NERDIT drafts-only key, GitHub Pages Contents API, and Shopify Blog Admin API', async () => {
+    const fv = SEED_BRANDS.find((b) => b.id === 'futurevision')!;
+    const akruti = SEED_BRANDS.find((b) => b.id === 'akruti-sarees')!;
+    const nerdit = SEED_BRANDS.find((b) => b.id === 'nerdit')!;
+    const shaurya = SEED_BRANDS.find((b) => b.id === 'shaurya-creation')!;
+    const sampleArt = SEED_ARTICLES[0];
+
+    const requests: Array<{ url: string; method: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    const cmsFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method || 'GET';
+      const headers = (init?.headers || {}) as Record<string, string>;
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+      requests.push({ url, method, headers, body });
+
+      if (url.includes('nerdit.test/articleAction')) {
+        return new Response(JSON.stringify({ ok: true, article: { status: 'draft' } }), { status: 200 });
+      }
+      if (url.includes('api.github.com') && method === 'GET') {
+        return new Response(JSON.stringify({ sha: 'existing-blob-sha' }), { status: 200 });
+      }
+      if (url.includes('api.github.com') && method === 'PUT') {
+        return new Response(JSON.stringify({ commit: { html_url: 'https://github.com/fv/site/commit/abc' } }), { status: 200 });
+      }
+      if (url.endsWith('/blogs.json')) {
+        return new Response(JSON.stringify({ blogs: [{ id: 888, handle: 'journal' }] }), { status: 200 });
+      }
+      if (url.includes('/blogs/888/articles.json')) {
+        const sentHandle = String(((body.article as Record<string, unknown>)?.handle) || sampleArt.slug);
+        return new Response(JSON.stringify({ article: { id: 999, handle: sentHandle } }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const nerditRes = await publishArticleViaConnector(
+      nerdit,
+      sampleArt,
+      {
+        type: 'nerdit_firestore',
+        endpointUrl: 'https://nerdit.test/articleAction',
+        apiKey: 'nerdit_draft_key_123456',
+        updatedAt: '2026-12-09T00:00:00Z',
+      },
+      cmsFetch,
+    );
+    expect(nerditRes.viaDraftImport).toBe(true);
+    expect(requests[0].headers['X-Nerdit-Writer-Key']).toBe('nerdit_draft_key_123456');
+    expect(requests[0].body.action).toBe('import-pack');
+
+    const fvRes = await publishArticleViaConnector(
+      fv,
+      { ...sampleArt, brandId: fv.id, title: 'Python Career Roadmap Surat', slug: 'python-roadmap-surat' },
+      {
+        type: 'github_pages',
+        repo: 'futurevision/website',
+        branch: 'main',
+        postsDir: '_posts',
+        apiKey: 'github_pat_1234567890',
+        updatedAt: '2026-12-09T00:00:00Z',
+      },
+      cmsFetch,
+      '2026-12-09T12:00:00Z',
+    );
+    expect(fvRes.canonicalUrl).toBe('https://futurevisioncomputers.com/blog/python-roadmap-surat');
+    const ghPut = requests.find((r) => r.url.includes('api.github.com') && r.method === 'PUT')!;
+    expect(ghPut.body.sha).toBe('existing-blob-sha');
+
+    const shopifyRes = await publishArticleViaConnector(
+      akruti,
+      { ...sampleArt, brandId: akruti.id, title: 'Banarasi Silk Guide', slug: 'banarasi-silk-guide' },
+      {
+        type: 'shopify_blog',
+        shopDomain: 'akrutiwholesale.com',
+        apiKey: 'shpat_live_123456',
+        updatedAt: '2026-12-09T00:00:00Z',
+      },
+      cmsFetch,
+    );
+    expect(shopifyRes.canonicalUrl).toBe('https://akrutiwholesale.com/blogs/journal/banarasi-silk-guide');
+
+    await expect(publishArticleViaConnector(shaurya, sampleArt, null, cmsFetch)).rejects.toThrow(/no website CMS/i);
   });
 });

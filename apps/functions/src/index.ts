@@ -15,6 +15,7 @@ import {
   buildMonthlyReportSnapshot,
   projectPublicBioData,
   toSlug,
+  validateArticleAgainstRulebook,
   type BrandArticle,
   type BrandProfile,
   type BrandScopedRole,
@@ -25,7 +26,13 @@ import {
   type SocialPost,
   type TrackedLink,
   type UserStatus,
+  type WebsiteCmsType,
 } from '@brand-studio/shared';
+import {
+  maskCmsSummary,
+  publishArticleViaConnector,
+  type WebsiteCmsSecret,
+} from './articleConnectors';
 import { HttpError, requireAction, verifyBearerToken } from './auth';
 import {
   assertNotAdminSelfLockout,
@@ -47,6 +54,7 @@ import {
   createPublicBioCache,
   deliverReportEmail,
   evaluatePeriodicSchedulerTasks,
+  runIsolatedMonthlyReports,
   syncInsightsForPosts,
   type PeriodicSchedulerState,
   type ReportEmailSecret,
@@ -148,7 +156,7 @@ function applyAllowedEnquiryCors(
   return false;
 }
 
-const publicBioCache = createPublicBioCache(10 * 60_000, 500);
+const publicBioCache = createPublicBioCache(60_000, 500);
 
 async function syncPublicBioDoc(brandId: string): Promise<{ slug: string; published: boolean } | null> {
   const brandSnap = await db().doc(`brands/${brandId}`).get();
@@ -244,6 +252,141 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
       };
       await db().doc(`brands/${brandId}`).set({ shopifyIntegration: summary, updatedAt: now }, { merge: true });
       res.status(200).json({ ok: true, shopifyIntegration: summary });
+      return;
+    }
+
+    if (req.body?.action === 'set-cms-config') {
+      await requireAction(req.headers.authorization, 'manage_connections', brandId);
+      const type = String(req.body?.type || '') as WebsiteCmsType;
+      if (!['nerdit_firestore', 'github_pages', 'shopify_blog', 'custom_webhook', 'none'].includes(type)) {
+        throw new HttpError(400, 'Unsupported Website CMS type.');
+      }
+      const brandSnap = await db().doc(`brands/${brandId}`).get();
+      if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+
+      const now = new Date().toISOString();
+      if (type === 'none') {
+        await db().doc(`brands/${brandId}/integrationSecrets/websiteCms`).delete().catch(() => {});
+        await brandSnap.ref.set(
+          { websiteCms: { type: 'none', autoCanonical: false, configured: false }, updatedAt: now },
+          { merge: true },
+        );
+        res.status(200).json({ ok: true, websiteCms: { type: 'none', autoCanonical: false, configured: false } });
+        return;
+      }
+
+      const endpointUrl = String(req.body?.endpointUrl || '').trim();
+      const apiKey = String(req.body?.apiKey || '').trim();
+      const repo = String(req.body?.repo || '').trim();
+      const branch = String(req.body?.branch || 'main').trim() || 'main';
+      const postsDir = String(req.body?.postsDir || '_posts').trim() || '_posts';
+      const siteUrl = String(req.body?.siteUrl || '').trim();
+      const shopDomain = String(req.body?.shopDomain || '')
+        .trim()
+        .replace(/^https?:\/\//i, '')
+        .replace(/\/+$/, '');
+      const blogId = String(req.body?.blogId || '').trim();
+
+      if (type === 'nerdit_firestore' && (!endpointUrl.startsWith('https://') || apiKey.length < 12)) {
+        throw new HttpError(400, 'NERDIT articleAction HTTPS URL and drafts-only X-Nerdit-Writer-Key are required.');
+      }
+      if (type === 'github_pages' && (!/^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)$/.test(repo) || apiKey.length < 12)) {
+        throw new HttpError(400, 'GitHub repo (owner/repo) and fine-grained PAT token are required.');
+      }
+      if (type === 'shopify_blog' && (!shopDomain.includes('.') || apiKey.length < 10)) {
+        throw new HttpError(400, 'Shopify domain and Admin API access token are required.');
+      }
+      if (type === 'custom_webhook' && !endpointUrl.startsWith('https://')) {
+        throw new HttpError(400, 'Custom CMS webhook URL must start with https://');
+      }
+
+      const secretDoc: WebsiteCmsSecret = {
+        type: type as WebsiteCmsSecret['type'],
+        ...(endpointUrl ? { endpointUrl } : {}),
+        ...(apiKey ? { apiKey } : {}),
+        ...(repo ? { repo } : {}),
+        ...(branch ? { branch } : {}),
+        ...(postsDir ? { postsDir } : {}),
+        ...(siteUrl ? { siteUrl } : {}),
+        ...(shopDomain ? { shopDomain } : {}),
+        ...(blogId ? { blogId } : {}),
+        updatedAt: now,
+      };
+      await db().doc(`brands/${brandId}/integrationSecrets/websiteCms`).set(secretDoc, { merge: true });
+
+      const summary = {
+        type,
+        autoCanonical: true,
+        ...maskCmsSummary(type, secretDoc),
+      };
+      await brandSnap.ref.set({ websiteCms: summary, updatedAt: now }, { merge: true });
+      res.status(200).json({ ok: true, websiteCms: summary });
+      return;
+    }
+
+    if (req.body?.action === 'publish-article') {
+      const { user } = await requireAction(req.headers.authorization, 'publish_article', brandId);
+      const articleId = String(req.body?.articleId || '').trim();
+      if (!articleId) throw new HttpError(400, 'articleId is required.');
+
+      const [brandSnap, articleSnap, secretSnap] = await Promise.all([
+        db().doc(`brands/${brandId}`).get(),
+        db().doc(`articles/${articleId}`).get(),
+        db().doc(`brands/${brandId}/integrationSecrets/websiteCms`).get(),
+      ]);
+      if (!brandSnap.exists || !articleSnap.exists) throw new HttpError(404, 'Brand or article not found.');
+
+      const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+      const article = { id: articleSnap.id, ...(articleSnap.data() as Omit<BrandArticle, 'id'>) };
+      if (article.brandId !== brandId) throw new HttpError(403, 'Article does not belong to this brand.');
+
+      const validation = validateArticleAgainstRulebook(article, brand);
+      if (validation.hardErrors.length > 0) {
+        throw new HttpError(400, validation.hardErrors.join(' '));
+      }
+
+      const secret = secretSnap.exists ? (secretSnap.data() as WebsiteCmsSecret) : null;
+      const result = await publishArticleViaConnector(brand, article, secret);
+      const nowIso = new Date().toISOString();
+
+      await articleSnap.ref.update({
+        status: 'published_site',
+        canonicalUrl: result.canonicalUrl,
+        approvedBy: article.approvedBy || user.uid,
+        updatedAt: nowIso,
+      });
+
+      let promoPostId: string | undefined;
+      if (!result.viaDraftImport && article.status !== 'published_site') {
+        const promo: Omit<SocialPost, 'id'> = {
+          brandId: brand.id,
+          title: `Article: ${article.title}`,
+          format: 'feed',
+          status: 'pending',
+          platforms: ['linkedin', 'facebook'],
+          instagramCaption: `${article.title}\n\nRead full guide: ${result.canonicalUrl}`,
+          facebookText: `${article.title}\n\nRead full guide at ${result.canonicalUrl}`,
+          linkedinText: `${article.title} — practical guide on ${brand.name}.\n\n${result.canonicalUrl}`,
+          mediaUrls: article.coverImageUrl ? [article.coverImageUrl] : [],
+          url: result.canonicalUrl,
+          rulebookVersion: brand.creative.rulebook.version,
+          isAiGeneratedImage: false,
+          results: {},
+          createdBy: user.uid,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        promoPostId = `post-art-${article.id}`;
+        await db().doc(`socialPosts/${promoPostId}`).set(promo, { merge: true });
+      }
+
+      res.status(200).json({
+        ok: true,
+        canonicalUrl: result.canonicalUrl,
+        viaDraftImport: Boolean(result.viaDraftImport),
+        message: result.message,
+        ...(promoPostId ? { promoPostId } : {}),
+      });
       return;
     }
 
@@ -508,7 +651,7 @@ export const runScheduledSocialPosts = onSchedule(
       },
     );
 
-    // 3. One-job periodic tasks (once-a-day insights sync & once-a-month report generation/email)
+    // 3. One-job periodic tasks (once-a-day insights sync & isolated per-brand monthly reports)
     // Only run if sufficient time budget remains before the 540s function limit.
     if (Date.now() < startMs + SCHEDULER_BUDGET_MS) {
       const markerRef = db().doc('systemState/schedulerJobs');
@@ -516,23 +659,26 @@ export const runScheduledSocialPosts = onSchedule(
       let doDailyInsights = false;
       let doMonthlyReports = false;
       let prevMonthKey = '';
+      let schedulerState: PeriodicSchedulerState | undefined;
 
       await db().runTransaction(async (tx) => {
         const markerSnap = await tx.get(markerRef);
         const state = markerSnap.exists ? (markerSnap.data() as PeriodicSchedulerState) : undefined;
+        schedulerState = state;
         const plan = evaluatePeriodicSchedulerTasks(state, nowDate);
-        if (plan.runDailyInsights || plan.runMonthlyReports) {
+        if (plan.runDailyInsights) {
           tx.set(
             markerRef,
             {
-              ...(plan.runDailyInsights ? { lastDailyInsightsDate: plan.istDateKey } : {}),
-              ...(plan.runMonthlyReports ? { lastMonthlyReportMonth: plan.prevMonthKey } : {}),
+              lastDailyInsightsDate: plan.istDateKey,
               updatedAt: new Date().toISOString(),
             },
             { merge: true },
           );
-          doDailyInsights = plan.runDailyInsights;
-          doMonthlyReports = plan.runMonthlyReports;
+          doDailyInsights = true;
+        }
+        if (plan.runMonthlyReports) {
+          doMonthlyReports = true;
           prevMonthKey = plan.prevMonthKey;
         }
       });
@@ -542,15 +688,41 @@ export const runScheduledSocialPosts = onSchedule(
       }
       if (doMonthlyReports && Date.now() < startMs + SCHEDULER_BUDGET_MS) {
         const brandsSnap = await db().collection('brands').where('active', '==', true).get();
-        for (const d of brandsSnap.docs) {
-          const brand = { id: d.id, ...(d.data() as Omit<BrandProfile, 'id'>) };
-          await generateAndPersistMonthlyReport(
-            brand,
-            prevMonthKey,
-            (brand.reportRecipients?.length ?? 0) > 0,
-            true,
-          );
-        }
+        const activeBrands = brandsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BrandProfile, 'id'>) }));
+        await runIsolatedMonthlyReports(
+          activeBrands,
+          prevMonthKey,
+          schedulerState,
+          async (brand) => {
+            if (Date.now() >= startMs + SCHEDULER_BUDGET_MS) {
+              throw new Error('Deferred to next run due to 7m scheduler budget.');
+            }
+            await generateAndPersistMonthlyReport(
+              brand,
+              prevMonthKey,
+              (brand.reportRecipients?.length ?? 0) > 0,
+              true,
+            );
+          },
+          async (brandId, monthKey) => {
+            await markerRef.set(
+              {
+                monthlyReportsDone: { [brandId]: monthKey },
+                updatedAt: new Date().toISOString(),
+              },
+              { merge: true },
+            );
+          },
+          async (monthKey) => {
+            await markerRef.set(
+              {
+                lastMonthlyReportMonth: monthKey,
+                updatedAt: new Date().toISOString(),
+              },
+              { merge: true },
+            );
+          },
+        );
       }
     }
   },
@@ -905,8 +1077,14 @@ async function runInsightsSync(
       const secretSnap = await db().doc(`brands/${bId}/socialSecrets/${platform}`).get();
       return secretSnap.exists ? (secretSnap.data() as SecretPayload) : null;
     },
-    async (postId, results, updatedAt) => {
-      await db().doc(`socialPosts/${postId}`).update({ results, updatedAt });
+    async (postId, platformInsights, insightsSyncedAt) => {
+      // Update ONLY `results.<platform>.insights` and `insightsSyncedAt` so we never
+      // overwrite concurrent Publish Now results or bump `updatedAt` forever into the 30d window.
+      const patch: Record<string, unknown> = { insightsSyncedAt };
+      for (const [platform, metrics] of Object.entries(platformInsights)) {
+        if (metrics) patch[`results.${platform}.insights`] = metrics;
+      }
+      await db().doc(`socialPosts/${postId}`).update(patch);
     },
     {
       onSecretRefresh: saveRefreshedSecretDoc,

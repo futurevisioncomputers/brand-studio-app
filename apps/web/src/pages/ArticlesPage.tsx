@@ -1,6 +1,6 @@
-import { useState } from 'react';
-import { toSlug, validateArticleAgainstRulebook, type ArticleSyndicationTarget } from '@brand-studio/shared';
-import { Check, ExternalLink, Globe, Plus, Sparkles, Terminal, Wand2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { toSlug, validateArticleAgainstRulebook, type ArticleSyndicationTarget, type WebsiteCmsType } from '@brand-studio/shared';
+import { Check, ExternalLink, Globe, Plus, Settings2, Sparkles, Terminal, Wand2 } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
 export default function ArticlesPage() {
@@ -17,6 +17,7 @@ export default function ArticlesPage() {
     createArticle,
     approveArticle,
     publishArticleToSite,
+    saveCmsConfig,
     addSyndicationLink,
   } = useStudio();
   const brand = activeBrand ?? visibleBrands[0];
@@ -28,7 +29,33 @@ export default function ArticlesPage() {
   const [markdown, setMarkdown] = useState('');
   const [cliBusy, setCliBusy] = useState(false);
   const [cliMsg, setCliMsg] = useState('');
+  const [publishingArticleId, setPublishingArticleId] = useState<string | null>(null);
+  const [pubMsg, setPubMsg] = useState<string | null>(null);
+  const [pubErr, setPubErr] = useState<string | null>(null);
+
+  const [cmsType, setCmsType] = useState<WebsiteCmsType>('none');
+  const [cmsEndpoint, setCmsEndpoint] = useState('');
+  const [cmsRepo, setCmsRepo] = useState('');
+  const [cmsBranch, setCmsBranch] = useState('main');
+  const [cmsPostsDir, setCmsPostsDir] = useState('_posts');
+  const [cmsSiteUrl, setCmsSiteUrl] = useState('');
+  const [cmsShopDomain, setCmsShopDomain] = useState('');
+  const [cmsBlogId, setCmsBlogId] = useState('');
+  const [cmsApiKey, setCmsApiKey] = useState('');
+  const [cmsSaving, setCmsSaving] = useState(false);
+  const [cmsMsg, setCmsMsg] = useState<string | null>(null);
+
   const [backlinkInput, setBacklinkInput] = useState<Record<string, { target: ArticleSyndicationTarget; url: string }>>({});
+
+  useEffect(() => {
+    if (!brand) return;
+    setCmsType(brand.websiteCms.type);
+    setCmsEndpoint(brand.websiteCms.endpointUrl ?? '');
+    setCmsSiteUrl(brand.website ?? '');
+    setCmsShopDomain(brand.shopifyIntegration?.shopDomain ?? brand.website?.replace(/^https?:\/\//i, '').replace(/\/+$/, '') ?? '');
+    setCmsApiKey('');
+    setCmsMsg(null);
+  }, [brand?.id]);
 
   if (!brand) return null;
 
@@ -88,14 +115,236 @@ export default function ArticlesPage() {
     setMarkdown('');
   }
 
+  async function handleSaveCmsConfig(e: React.FormEvent) {
+    e.preventDefault();
+    if (!brand) return;
+    setCmsSaving(true);
+    setCmsMsg(null);
+    setPubErr(null);
+    try {
+      await saveCmsConfig(brand.id, {
+        type: cmsType,
+        endpointUrl: cmsEndpoint,
+        apiKey: cmsApiKey,
+        repo: cmsRepo,
+        branch: cmsBranch,
+        postsDir: cmsPostsDir,
+        siteUrl: cmsSiteUrl,
+        shopDomain: cmsShopDomain,
+        blogId: cmsBlogId,
+      });
+      setCmsApiKey('');
+      setCmsMsg(`Saved ${cmsType} website connector for ${brand.name}.`);
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Failed to save CMS connector.');
+    } finally {
+      setCmsSaving(false);
+    }
+  }
+
+  async function handlePublishArticle(articleId: string) {
+    setPublishingArticleId(articleId);
+    setPubMsg(null);
+    setPubErr(null);
+    try {
+      const res = await publishArticleToSite(articleId);
+      setPubMsg(res.message || `Published article (${res.canonicalUrl || 'saved'}).`);
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Failed to publish article to CMS.');
+    } finally {
+      setPublishingArticleId(null);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-extrabold text-slate-900">Articles Studio & External Syndication</h1>
+        <h1 className="text-xl font-extrabold text-slate-900">Articles Studio & Website CMS Connectors</h1>
         <p className="text-xs text-slate-500">
-          Brand Managers propose articles; Managers approve and publish to brand CMS ({brand.websiteCms.type}) or external sites.
+          Future Vision publishes to GitHub Pages, Akruti publishes to Shopify Blog, NERDIT imports drafts-only via <code>X-Nerdit-Writer-Key</code>, and Shaurya stays held/syndication-only.
         </p>
       </div>
+
+      {pubMsg && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-900">
+          {pubMsg}
+        </div>
+      )}
+      {pubErr && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-900">
+          {pubErr}
+        </div>
+      )}
+
+      {can('manage_connections', brand.id) && (
+        <form onSubmit={handleSaveCmsConfig} className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+              <Settings2 className="h-4 w-4 text-teal-700" /> Website CMS Connector — {brand.name}
+            </h2>
+            {brand.websiteCms.configured ? (
+              <span className="rounded-full bg-emerald-100 px-3 py-1 text-[11px] font-bold text-emerald-800">
+                Connected ({brand.websiteCms.type}
+                {brand.websiteCms.lastFour ? ` ••••${brand.websiteCms.lastFour}` : ''})
+              </span>
+            ) : (
+              <span className="rounded-full bg-stone-100 px-3 py-1 text-[11px] font-bold text-slate-600">
+                Connector: {brand.websiteCms.type}
+              </span>
+            )}
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block font-bold text-slate-700">
+              Connector Type
+              <select
+                value={cmsType}
+                onChange={(e) => setCmsType(e.target.value as WebsiteCmsType)}
+                className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2 font-normal text-slate-900"
+              >
+                <option value="github_pages">GitHub Pages (Future Vision)</option>
+                <option value="shopify_blog">Shopify Admin Blog (Akruti)</option>
+                <option value="nerdit_firestore">NERDIT Drafts-Only Import Key</option>
+                <option value="custom_webhook">Custom HTTPS Webhook</option>
+                <option value="none">None (Held / Syndication Only)</option>
+              </select>
+            </label>
+
+            {cmsType === 'github_pages' && (
+              <>
+                <label className="block font-bold text-slate-700">
+                  GitHub Repo (owner/repo)
+                  <input
+                    placeholder="futurevision/website"
+                    value={cmsRepo}
+                    onChange={(e) => setCmsRepo(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 font-normal text-slate-900"
+                  />
+                </label>
+                <label className="block font-bold text-slate-700">
+                  Branch & Posts Path
+                  <div className="mt-1 flex gap-2">
+                    <input
+                      placeholder="main"
+                      value={cmsBranch}
+                      onChange={(e) => setCmsBranch(e.target.value)}
+                      className="w-1/3 rounded-xl border border-stone-300 px-3 py-2 font-normal text-slate-900"
+                    />
+                    <input
+                      placeholder="_posts"
+                      value={cmsPostsDir}
+                      onChange={(e) => setCmsPostsDir(e.target.value)}
+                      className="w-2/3 rounded-xl border border-stone-300 px-3 py-2 font-normal text-slate-900"
+                    />
+                  </div>
+                </label>
+                <label className="block font-bold text-slate-700">
+                  Fine-Grained GitHub PAT (Contents Write)
+                  <input
+                    type="password"
+                    placeholder="github_pat_..."
+                    value={cmsApiKey}
+                    onChange={(e) => setCmsApiKey(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 font-normal text-slate-900"
+                  />
+                </label>
+              </>
+            )}
+
+            {cmsType === 'shopify_blog' && (
+              <>
+                <label className="block font-bold text-slate-700">
+                  Shopify Domain
+                  <input
+                    placeholder="akrutiwholesale.com"
+                    value={cmsShopDomain}
+                    onChange={(e) => setCmsShopDomain(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 font-normal text-slate-900"
+                  />
+                </label>
+                <label className="block font-bold text-slate-700">
+                  Blog ID or Handle (optional — defaults to first blog)
+                  <input
+                    placeholder="news or 123456789"
+                    value={cmsBlogId}
+                    onChange={(e) => setCmsBlogId(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 font-normal text-slate-900"
+                  />
+                </label>
+                <label className="block font-bold text-slate-700 sm:col-span-2">
+                  Shopify Admin API Token (write_content)
+                  <input
+                    type="password"
+                    placeholder="shpat_..."
+                    value={cmsApiKey}
+                    onChange={(e) => setCmsApiKey(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 font-normal text-slate-900"
+                  />
+                </label>
+              </>
+            )}
+
+            {cmsType === 'nerdit_firestore' && (
+              <>
+                <label className="block font-bold text-slate-700">
+                  NERDIT articleAction HTTPS URL
+                  <input
+                    type="url"
+                    placeholder="https://us-central1-nerdit-....cloudfunctions.net/articleAction"
+                    value={cmsEndpoint}
+                    onChange={(e) => setCmsEndpoint(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 font-normal text-slate-900"
+                  />
+                </label>
+                <label className="block font-bold text-slate-700 sm:col-span-2">
+                  NERDIT Drafts-Only Import Key (X-Nerdit-Writer-Key — never direct DB write)
+                  <input
+                    type="password"
+                    placeholder="Paste NERDIT drafts-only writer key..."
+                    value={cmsApiKey}
+                    onChange={(e) => setCmsApiKey(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 font-normal text-slate-900"
+                  />
+                </label>
+              </>
+            )}
+
+            {cmsType === 'custom_webhook' && (
+              <>
+                <label className="block font-bold text-slate-700">
+                  Webhook HTTPS URL
+                  <input
+                    type="url"
+                    placeholder="https://..."
+                    value={cmsEndpoint}
+                    onChange={(e) => setCmsEndpoint(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 font-normal text-slate-900"
+                  />
+                </label>
+                <label className="block font-bold text-slate-700">
+                  Optional Bearer Secret
+                  <input
+                    type="password"
+                    placeholder="Optional bearer token"
+                    value={cmsApiKey}
+                    onChange={(e) => setCmsApiKey(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 font-normal text-slate-900"
+                  />
+                </label>
+              </>
+            )}
+          </div>
+
+          {cmsMsg && <p className="font-semibold text-emerald-700">{cmsMsg}</p>}
+          <button
+            type="submit"
+            disabled={cmsSaving}
+            className="rounded-xl bg-slate-900 px-4 py-2 font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            {cmsSaving ? 'Saving…' : 'Save CMS Connector'}
+          </button>
+        </form>
+      )}
 
       {can('propose_draft', brand.id) && (
         <form onSubmit={submitDraft} className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3">
@@ -236,10 +485,16 @@ export default function ArticlesPage() {
                     art.status !== 'syndicated' && (
                       <button
                         type="button"
-                        onClick={() => publishArticleToSite(art.id)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3 py-2 text-xs font-bold text-white hover:bg-teal-800"
+                        disabled={publishingArticleId === art.id}
+                        onClick={() => void handlePublishArticle(art.id)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3 py-2 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-50"
                       >
-                        <Globe className="h-3.5 w-3.5" /> Mark Published on {artBrand?.websiteCms.type}
+                        <Globe className="h-3.5 w-3.5" />
+                        {publishingArticleId === art.id
+                          ? 'Publishing…'
+                          : artBrand?.websiteCms.type === 'nerdit_firestore'
+                            ? 'Send Draft via NERDIT Key'
+                            : `Publish via ${artBrand?.websiteCms.type}`}
                       </button>
                     )}
                 </div>

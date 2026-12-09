@@ -184,7 +184,12 @@ export interface BrandProfile {
     type: WebsiteCmsType;
     endpointUrl?: string;
     autoCanonical: boolean;
+    configured?: boolean;
+    lastFour?: string;
+    detailLabel?: string;
   };
+  /** Weekly manual Google Business Profile checklist completion per branch/location until GBP API opens. */
+  gbpChecklist?: Record<string, string[]>;
   shopifyIntegration?: {
     connected: boolean;
     lastFour?: string;
@@ -281,6 +286,7 @@ export interface SocialPost {
   createdBy: string;
   approvedBy?: string;
   postedBy?: string;
+  insightsSyncedAt?: string;
   createdAt: string;
   updatedAt: string;
 }

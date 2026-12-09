@@ -203,4 +203,22 @@ describe('Brand Studio Graphical App', () => {
     render(<App initialPathname="/b/nerdit" />);
     expect(screen.getByRole('heading', { name: /Page Not Found/i })).toBeInTheDocument();
   });
+
+  it('configures Website CMS connectors in ArticlesPage and displays Google Business Profile checklist in PosterQueuePage', async () => {
+    render(<App />);
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'futurevision' } });
+    fireEvent.click(screen.getByRole('button', { name: /Articles Studio/i }));
+
+    expect(screen.getByText(/Website CMS Connector — Future Vision Computers Institute/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(/futurevision\/website/i), { target: { value: 'fv-org/fv-site' } });
+    fireEvent.change(screen.getByPlaceholderText(/github_pat_/i), { target: { value: 'github_pat_demo_9999' } });
+    fireEvent.submit(screen.getByRole('button', { name: /Save CMS Connector/i }).closest('form')!);
+    expect(await screen.findByText(/Saved github_pages website connector/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Poster Manual Queue/i }));
+    expect(screen.getByText(/Google Business Profile — Manual Branch Checklist/i)).toBeInTheDocument();
+    expect(screen.getByText(/Future Vision Computers Institute — Vesu/i)).toBeInTheDocument();
+    expect(screen.getByText(/Future Vision Computers Institute — Citylight/i)).toBeInTheDocument();
+    expect(screen.getByText(/Future Vision Computers Institute — Pal/i)).toBeInTheDocument();
+  });
 });
