@@ -286,31 +286,55 @@ export async function publishToShopifyBlog(
   }
 
   const slug = article.slug || toSlug(article.title);
-  const createRes = await f(`${apiBase}/blogs/${encodeURIComponent(resolvedBlogId)}/articles.json`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      article: {
-        title: article.title,
-        handle: slug,
-        body_html: markdownToSafeHtml(article.markdown),
-        summary_html: `<p>${escapeHtml(extractArticleSummary(article))}</p>`,
-        tags: [article.targetKeyword, ...article.secondaryKeywords].filter(Boolean).slice(0, 8).join(', '),
-        published: true,
+  const articlePayload = {
+    title: article.title,
+    handle: slug,
+    body_html: markdownToSafeHtml(article.markdown),
+    summary_html: `<p>${escapeHtml(extractArticleSummary(article))}</p>`,
+    tags: [article.targetKeyword, ...article.secondaryKeywords].filter(Boolean).slice(0, 8).join(', '),
+    published: true,
+  };
+
+  let res: Response | null = null;
+  if (article.shopifyArticleId) {
+    res = await f(
+      `${apiBase}/blogs/${encodeURIComponent(resolvedBlogId)}/articles/${encodeURIComponent(article.shopifyArticleId)}.json`,
+      {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          article: {
+            id: article.shopifyArticleId,
+            ...articlePayload,
+          },
+        }),
       },
-    }),
-  });
-  const createBody = await readJsonSafe(createRes);
-  if (!createRes.ok) {
-    throw new Error(maskCmsValue(`Shopify Blog ${createRes.status}: ${String(createBody.errors || createBody.message || createRes.statusText)}`, secret));
+    );
+    if (res.status === 404) {
+      res = null; // Fall back to create if the remote Shopify article was deleted.
+    }
+  }
+
+  if (!res) {
+    res = await f(`${apiBase}/blogs/${encodeURIComponent(resolvedBlogId)}/articles.json`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ article: articlePayload }),
+    });
+  }
+
+  const createBody = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(maskCmsValue(`Shopify Blog ${res.status}: ${String(createBody.errors || createBody.message || res.statusText)}`, secret));
   }
 
   const createdArt = createBody.article as { id?: number | string; handle?: string } | undefined;
   const liveHandle = createdArt?.handle || slug;
+  const shopifyArticleId = createdArt?.id ? String(createdArt.id) : article.shopifyArticleId;
   return {
     canonicalUrl: `https://${cleanDomain}/blogs/${blogHandle}/${liveHandle}`,
-    ...(createdArt?.id ? { externalId: String(createdArt.id) } : {}),
-    message: `Published article to Shopify blog "${blogHandle}" on ${cleanDomain}.`,
+    ...(shopifyArticleId ? { externalId: shopifyArticleId } : {}),
+    message: `${article.shopifyArticleId && res.status === 200 ? 'Updated' : 'Published'} article on Shopify blog "${blogHandle}" (${cleanDomain}).`,
   };
 }
 

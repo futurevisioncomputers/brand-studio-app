@@ -352,32 +352,40 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
       await articleSnap.ref.update({
         status: 'published_site',
         canonicalUrl: result.canonicalUrl,
+        ...(result.externalId && brand.websiteCms.type === 'shopify_blog'
+          ? { shopifyArticleId: result.externalId }
+          : {}),
         approvedBy: article.approvedBy || user.uid,
         updatedAt: nowIso,
       });
 
       let promoPostId: string | undefined;
-      if (!result.viaDraftImport && article.status !== 'published_site') {
-        const promo: Omit<SocialPost, 'id'> = {
-          brandId: brand.id,
-          title: `Article: ${article.title}`,
-          format: 'feed',
-          status: 'pending',
-          platforms: ['linkedin', 'facebook'],
-          instagramCaption: `${article.title}\n\nRead full guide: ${result.canonicalUrl}`,
-          facebookText: `${article.title}\n\nRead full guide at ${result.canonicalUrl}`,
-          linkedinText: `${article.title} — practical guide on ${brand.name}.\n\n${result.canonicalUrl}`,
-          mediaUrls: article.coverImageUrl ? [article.coverImageUrl] : [],
-          url: result.canonicalUrl,
-          rulebookVersion: brand.creative.rulebook.version,
-          isAiGeneratedImage: false,
-          results: {},
-          createdBy: user.uid,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        };
-        promoPostId = `post-art-${article.id}`;
-        await db().doc(`socialPosts/${promoPostId}`).set(promo, { merge: true });
+      if (!result.viaDraftImport) {
+        const candidatePromoId = `post-art-${article.id}`;
+        const promoRef = db().doc(`socialPosts/${candidatePromoId}`);
+        const existingPromo = await promoRef.get();
+        if (!existingPromo.exists) {
+          const promo: Omit<SocialPost, 'id'> = {
+            brandId: brand.id,
+            title: `Article: ${article.title}`,
+            format: 'feed',
+            status: 'pending',
+            platforms: ['linkedin', 'facebook'],
+            instagramCaption: `${article.title}\n\nRead full guide: ${result.canonicalUrl}`,
+            facebookText: `${article.title}\n\nRead full guide at ${result.canonicalUrl}`,
+            linkedinText: `${article.title} — practical guide on ${brand.name}.\n\n${result.canonicalUrl}`,
+            mediaUrls: article.coverImageUrl ? [article.coverImageUrl] : [],
+            url: result.canonicalUrl,
+            rulebookVersion: brand.creative.rulebook.version,
+            isAiGeneratedImage: false,
+            results: {},
+            createdBy: user.uid,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          await promoRef.set(promo);
+          promoPostId = candidatePromoId;
+        }
       }
 
       res.status(200).json({
@@ -659,6 +667,7 @@ export const runScheduledSocialPosts = onSchedule(
       let doDailyInsights = false;
       let doMonthlyReports = false;
       let prevMonthKey = '';
+      let istDateKey = '';
       let schedulerState: PeriodicSchedulerState | undefined;
 
       await db().runTransaction(async (tx) => {
@@ -666,6 +675,7 @@ export const runScheduledSocialPosts = onSchedule(
         const state = markerSnap.exists ? (markerSnap.data() as PeriodicSchedulerState) : undefined;
         schedulerState = state;
         const plan = evaluatePeriodicSchedulerTasks(state, nowDate);
+        istDateKey = plan.istDateKey;
         if (plan.runDailyInsights) {
           tx.set(
             markerRef,
@@ -692,35 +702,72 @@ export const runScheduledSocialPosts = onSchedule(
         await runIsolatedMonthlyReports(
           activeBrands,
           prevMonthKey,
+          istDateKey,
           schedulerState,
-          async (brand) => {
-            if (Date.now() >= startMs + SCHEDULER_BUDGET_MS) {
-              throw new Error('Deferred to next run due to 7m scheduler budget.');
-            }
-            await generateAndPersistMonthlyReport(
-              brand,
-              prevMonthKey,
-              (brand.reportRecipients?.length ?? 0) > 0,
-              true,
-            );
-          },
-          async (brandId, monthKey) => {
-            await markerRef.set(
-              {
-                monthlyReportsDone: { [brandId]: monthKey },
-                updatedAt: new Date().toISOString(),
-              },
-              { merge: true },
-            );
-          },
-          async (monthKey) => {
-            await markerRef.set(
-              {
-                lastMonthlyReportMonth: monthKey,
-                updatedAt: new Date().toISOString(),
-              },
-              { merge: true },
-            );
+          {
+            processBrand: async (brand) => {
+              if (Date.now() >= startMs + SCHEDULER_BUDGET_MS) {
+                throw new Error('Deferred to next run due to 7m scheduler budget.');
+              }
+              await generateAndPersistMonthlyReport(
+                brand,
+                prevMonthKey,
+                (brand.reportRecipients?.length ?? 0) > 0,
+                true,
+              );
+            },
+            markBrandDone: async (brandId, monthKey) => {
+              await markerRef.set(
+                {
+                  monthlyReportsDone: { [brandId]: monthKey },
+                  updatedAt: new Date().toISOString(),
+                },
+                { merge: true },
+              );
+            },
+            markBrandFailure: async (brandId, dateKey, count, stopped, error) => {
+              await markerRef.set(
+                {
+                  monthlyReportsAttempts: {
+                    [brandId]: { day: dateKey, count, stopped, lastError: error.slice(0, 300) },
+                  },
+                  updatedAt: new Date().toISOString(),
+                },
+                { merge: true },
+              );
+            },
+            onAlert: async (brand, monthKey, error) => {
+              const alertId = `report_${brand.id}_${monthKey}_${istDateKey}`;
+              await db().doc(`adminAlerts/${alertId}`).set({
+                type: 'monthly_report_failed',
+                brandId: brand.id,
+                brandName: brand.name,
+                monthKey,
+                istDateKey,
+                attempts: 3,
+                error: error.slice(0, 500),
+                createdAt: new Date().toISOString(),
+              });
+              console.error(`Monthly report stopped after 3 tries for ${brand.id} (${monthKey}): ${error}`);
+            },
+            markAllDone: async (monthKey) => {
+              await markerRef.set(
+                {
+                  lastMonthlyReportMonth: monthKey,
+                  updatedAt: new Date().toISOString(),
+                },
+                { merge: true },
+              );
+            },
+            markPausedToday: async (dateKey) => {
+              await markerRef.set(
+                {
+                  monthlyReportsPausedDate: dateKey,
+                  updatedAt: new Date().toISOString(),
+                },
+                { merge: true },
+              );
+            },
           },
         );
       }

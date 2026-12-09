@@ -305,6 +305,7 @@ export interface BrandArticle {
   markdown: string;
   coverImageUrl?: string;
   canonicalUrl?: string;
+  shopifyArticleId?: string;
   status: ArticleStatus;
   rulebookVersion?: number;
   syndicationLinks: Partial<Record<ArticleSyndicationTarget, string>>;

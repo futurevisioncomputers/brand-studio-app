@@ -684,28 +684,48 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
       ),
     ).toMatchObject({ runDailyInsights: false, runMonthlyReports: false });
 
-    // Per-brand monthly report isolation: failing brand #1 must NOT block brand #2 or mark month complete
+    // Per-brand monthly report isolation + 3-tries-per-day cap + admin alert
     const fvBrand = SEED_BRANDS.find((b) => b.id === 'futurevision')!;
     const markedBrands: string[] = [];
+    const alertedBrands: string[] = [];
+    let pausedDay: string | null = null;
     let markedAllMonth: string | null = null;
+
     const isolatedRes = await runIsolatedMonthlyReports(
       [fvBrand, akruti],
       '2026-12',
-      { monthlyReportsDone: {} },
-      async (brand) => {
-        if (brand.id === 'futurevision') throw new Error('Simulated missing index');
+      '2027-01-01',
+      {
+        monthlyReportsDone: {},
+        monthlyReportsAttempts: { [fvBrand.id]: { day: '2027-01-01', count: 2 } },
       },
-      async (brandId) => {
-        markedBrands.push(brandId);
-      },
-      async (m) => {
-        markedAllMonth = m;
+      {
+        processBrand: async (brand) => {
+          if (brand.id === 'futurevision') throw new Error('Simulated missing index');
+        },
+        markBrandDone: async (brandId) => {
+          markedBrands.push(brandId);
+        },
+        markBrandFailure: async () => {},
+        onAlert: async (brand) => {
+          alertedBrands.push(brand.id);
+        },
+        markAllDone: async (m) => {
+          markedAllMonth = m;
+        },
+        markPausedToday: async (d) => {
+          pausedDay = d;
+        },
       },
     );
-    expect(isolatedRes.failed).toEqual([{ brandId: 'futurevision', error: 'Simulated missing index' }]);
+    expect(isolatedRes.failed).toEqual([
+      { brandId: 'futurevision', count: 3, stopped: true, error: 'Simulated missing index' },
+    ]);
     expect(isolatedRes.succeeded).toEqual(['akruti-sarees']);
     expect(markedBrands).toEqual(['akruti-sarees']);
+    expect(alertedBrands).toEqual(['futurevision']);
     expect(markedAllMonth).toBeNull();
+    expect(pausedDay).toBe('2027-01-01');
 
     // Manager resolves 'started' platform marks ("Not posted, allow retry" vs "Mark as posted")
     const startedPost = {
@@ -812,6 +832,10 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
       if (url.endsWith('/blogs.json')) {
         return new Response(JSON.stringify({ blogs: [{ id: 888, handle: 'journal' }] }), { status: 200 });
       }
+      if (url.includes('/blogs/888/articles/')) {
+        const sentHandle = String(((body.article as Record<string, unknown>)?.handle) || sampleArt.slug);
+        return new Response(JSON.stringify({ article: { id: 999, handle: sentHandle } }), { status: 200 });
+      }
       if (url.includes('/blogs/888/articles.json')) {
         const sentHandle = String(((body.article as Record<string, unknown>)?.handle) || sampleArt.slug);
         return new Response(JSON.stringify({ article: { id: 999, handle: sentHandle } }), { status: 200 });
@@ -864,6 +888,22 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
       cmsFetch,
     );
     expect(shopifyRes.canonicalUrl).toBe('https://akrutiwholesale.com/blogs/journal/banarasi-silk-guide');
+    expect(shopifyRes.externalId).toBe('999');
+
+    // Re-publishing updates the saved shopifyArticleId via PUT instead of creating a duplicate handle-1
+    const shopifyUpdateRes = await publishArticleViaConnector(
+      akruti,
+      { ...sampleArt, brandId: akruti.id, title: 'Banarasi Silk Guide', slug: 'banarasi-silk-guide', shopifyArticleId: '999' },
+      {
+        type: 'shopify_blog',
+        shopDomain: 'akrutiwholesale.com',
+        apiKey: 'shpat_live_123456',
+        updatedAt: '2026-12-09T00:00:00Z',
+      },
+      cmsFetch,
+    );
+    expect(shopifyUpdateRes.externalId).toBe('999');
+    expect(requests.some((r) => r.method === 'PUT' && r.url.includes('/blogs/888/articles/999.json'))).toBe(true);
 
     await expect(publishArticleViaConnector(shaurya, sampleArt, null, cmsFetch)).rejects.toThrow(/no website CMS/i);
   });

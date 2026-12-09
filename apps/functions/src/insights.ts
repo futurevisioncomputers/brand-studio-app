@@ -463,54 +463,93 @@ export async function deliverReportEmail(
   return { status: 'not_configured', sentTo: [] };
 }
 
+export const MAX_MONTHLY_REPORT_ATTEMPTS_PER_DAY = 3;
+
+export interface MonthlyBrandAttemptState {
+  day: string;
+  count: number;
+  stopped?: boolean;
+  lastError?: string;
+}
+
 export interface PeriodicSchedulerState {
   lastDailyInsightsDate?: string;
   lastMonthlyReportMonth?: string;
   monthlyReportsDone?: Record<string, string>;
+  monthlyReportsAttempts?: Record<string, MonthlyBrandAttemptState>;
+  monthlyReportsPausedDate?: string;
 }
 
 /**
- * Runs monthly reports per brand with strict error isolation & per-brand completion markers
- * so one failing brand never blocks subsequent brands or prematurely closes the month.
+ * Runs monthly reports per brand with strict error isolation, per-brand completion markers,
+ * and a hard 3-tries-per-day cap per failing brand (with admin alert) so a broken brand
+ * never retries every 15 minutes all month or blocks other brands.
  */
 export async function runIsolatedMonthlyReports(
   brands: readonly BrandProfile[],
   prevMonthKey: string,
+  istDateKey: string,
   state: PeriodicSchedulerState | undefined,
-  processBrand: (brand: BrandProfile) => Promise<void>,
-  markBrandDone: (brandId: string, monthKey: string) => Promise<void>,
-  markAllDone: (monthKey: string) => Promise<void>,
+  callbacks: {
+    processBrand: (brand: BrandProfile) => Promise<void>;
+    markBrandDone: (brandId: string, monthKey: string) => Promise<void>;
+    markBrandFailure: (brandId: string, istDateKey: string, count: number, stopped: boolean, error: string) => Promise<void>;
+    onAlert: (brand: BrandProfile, monthKey: string, error: string) => Promise<void>;
+    markAllDone: (monthKey: string) => Promise<void>;
+    markPausedToday: (istDateKey: string) => Promise<void>;
+  },
 ): Promise<{
   succeeded: string[];
   skippedAlreadyDone: string[];
-  failed: { brandId: string; error: string }[];
+  skippedMaxAttempts: string[];
+  failed: { brandId: string; count: number; stopped: boolean; error: string }[];
 }> {
   const succeeded: string[] = [];
   const skippedAlreadyDone: string[] = [];
-  const failed: { brandId: string; error: string }[] = [];
+  const skippedMaxAttempts: string[] = [];
+  const failed: { brandId: string; count: number; stopped: boolean; error: string }[] = [];
+
+  let anyRemainingRetryable = false;
 
   for (const brand of brands) {
     if (state?.monthlyReportsDone?.[brand.id] === prevMonthKey) {
       skippedAlreadyDone.push(brand.id);
       continue;
     }
+
+    const prevAttempt = state?.monthlyReportsAttempts?.[brand.id];
+    const sameDayAttempts = prevAttempt?.day === istDateKey ? prevAttempt.count : 0;
+    if (sameDayAttempts >= MAX_MONTHLY_REPORT_ATTEMPTS_PER_DAY || (prevAttempt?.day === istDateKey && prevAttempt.stopped)) {
+      skippedMaxAttempts.push(brand.id);
+      continue;
+    }
+
     try {
-      await processBrand(brand);
-      await markBrandDone(brand.id, prevMonthKey);
+      await callbacks.processBrand(brand);
+      await callbacks.markBrandDone(brand.id, prevMonthKey);
       succeeded.push(brand.id);
     } catch (err) {
-      failed.push({
-        brandId: brand.id,
-        error: err instanceof Error ? err.message : 'Monthly report generation failed',
-      });
+      const error = err instanceof Error ? err.message : 'Monthly report generation failed';
+      const nextCount = sameDayAttempts + 1;
+      const stopped = nextCount >= MAX_MONTHLY_REPORT_ATTEMPTS_PER_DAY;
+      await callbacks.markBrandFailure(brand.id, istDateKey, nextCount, stopped, error);
+      if (stopped) {
+        await callbacks.onAlert(brand, prevMonthKey, error);
+      } else {
+        anyRemainingRetryable = true;
+      }
+      failed.push({ brandId: brand.id, count: nextCount, stopped, error });
     }
   }
 
-  if (failed.length === 0) {
-    await markAllDone(prevMonthKey);
+  const allBrandsCompleted = skippedAlreadyDone.length + succeeded.length === brands.length;
+  if (allBrandsCompleted && failed.length === 0 && skippedMaxAttempts.length === 0) {
+    await callbacks.markAllDone(prevMonthKey);
+  } else if (!anyRemainingRetryable && (failed.length > 0 || skippedMaxAttempts.length > 0)) {
+    await callbacks.markPausedToday(istDateKey);
   }
 
-  return { succeeded, skippedAlreadyDone, failed };
+  return { succeeded, skippedAlreadyDone, skippedMaxAttempts, failed };
 }
 
 /**
@@ -540,7 +579,10 @@ export function evaluatePeriodicSchedulerTasks(
     istDateKey,
     prevMonthKey,
     runDailyInsights: state?.lastDailyInsightsDate !== istDateKey,
-    runMonthlyReports: (day > 1 || hour >= 9) && state?.lastMonthlyReportMonth !== prevMonthKey,
+    runMonthlyReports:
+      (day > 1 || hour >= 9) &&
+      state?.lastMonthlyReportMonth !== prevMonthKey &&
+      state?.monthlyReportsPausedDate !== istDateKey,
   };
 }
 

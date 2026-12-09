@@ -10,6 +10,7 @@ import {
   SEED_TRACKED_LINKS,
   SEED_USERS,
   buildMonthlyReportSnapshot,
+  buildRecycledPostDraft,
   buildUtmUrl,
   canAccessBrand,
   canPerformAction,
@@ -835,24 +836,17 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   function recycleWinnerPost(postId: string) {
     const orig = posts.find((p) => p.id === postId);
     if (!orig) return;
-    const now = new Date().toISOString();
-    const recycled: SocialPost = {
-      ...orig,
-      id: `post-recycle-${Date.now().toString(36)}`,
-      title: `[Recycled] ${orig.title}`,
-      status: 'pending',
-      recycledFromPostId: orig.id,
-      scheduledAt: undefined,
-      approvedBy: undefined,
-      postedBy: undefined,
-      manualLiveUrl: undefined,
-      results: {},
-      createdBy: currentUser.uid,
-      createdAt: now,
-      updatedAt: now,
-    };
+    const brand = brands.find((b) => b.id === orig.brandId);
+    const origLink = orig.trackedLinkCode
+      ? trackedLinks.find((l) => l.code === orig.trackedLinkCode)
+      : undefined;
+    const { post: recycled, newLink } = buildRecycledPostDraft(orig, currentUser.uid, brand, origLink);
     setPosts((prev) => [recycled, ...prev]);
     runCloud(() => cloudCreatePost(recycled));
+    if (newLink) {
+      setTrackedLinks((prev) => [newLink, ...prev]);
+      runCloud(() => cloudCreateTrackedLink(newLink));
+    }
     setActiveTab('calendar');
   }
 

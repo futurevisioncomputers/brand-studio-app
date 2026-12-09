@@ -1,3 +1,4 @@
+import { toSlug } from './validation';
 import type {
   BrandArticle,
   BrandProfile,
@@ -392,4 +393,96 @@ export function projectPublicBioData(
         targetType: l.targetType,
       })),
   };
+}
+
+/**
+ * Clones a winning published post into a clean `pending` draft:
+ * - Clears `scheduledPlatforms`, `insightsSyncedAt`, `scheduledAt`, `approvedBy`, `postedBy`, `manualLiveUrl`, `postingStartedAt`, `errorAlert`, `checkedChecklistIds`, and `results`
+ * - Assigns a fresh `TrackedLink` code when the original post had a tracked link or destination URL so recycled clicks never credit the old post.
+ */
+export function buildRecycledPostDraft(
+  orig: SocialPost,
+  actorUid: string,
+  brand?: BrandProfile,
+  origLink?: TrackedLink,
+  nowIso: string = new Date().toISOString(),
+  uniqueSuffix?: string,
+): { post: SocialPost; newLink?: TrackedLink } {
+  const stamp = uniqueSuffix || Date.now().toString(36);
+  const newPostId = `post-recycle-${stamp}`;
+  const cleanTitle = orig.title.startsWith('[Recycled] ') ? orig.title : `[Recycled] ${orig.title}`;
+
+  let newLink: TrackedLink | undefined;
+  let newCode: string | undefined;
+
+  if (orig.trackedLinkCode || origLink || orig.url) {
+    const slugPrefix = toSlug(brand?.slug || orig.brandId).slice(0, 4) || 'bs';
+    newCode = `${slugPrefix}-r${stamp.slice(-5)}`;
+    const utmCampaign = `${brand?.slug || orig.brandId}-${newPostId}`;
+    const destBase = origLink?.destinationUrl || orig.url || brand?.website || '';
+    const destinationUrl =
+      origLink?.targetType === 'whatsapp'
+        ? destBase
+        : buildUtmUrl(destBase, {
+            brandSlug: brand?.slug || orig.brandId,
+            postId: newPostId,
+            platform: origLink?.platform || orig.platforms[0],
+            format: orig.format,
+          });
+    newLink = {
+      code: newCode,
+      brandId: orig.brandId,
+      label: `[Recycled] ${origLink?.label || orig.title}`.slice(0, 80),
+      postId: newPostId,
+      ...(origLink?.platform ? { platform: origLink.platform } : orig.platforms[0] ? { platform: orig.platforms[0] } : {}),
+      targetType: origLink?.targetType ?? (brand?.whatsappNumber && !destBase ? 'whatsapp' : 'url'),
+      destinationUrl,
+      ...(origLink?.whatsappPhone || brand?.whatsappNumber
+        ? { whatsappPhone: origLink?.whatsappPhone || brand?.whatsappNumber }
+        : {}),
+      ...(origLink?.prefillMessage ? { prefillMessage: origLink.prefillMessage } : {}),
+      utmCampaign,
+      showInBio: false,
+      clicks: 0,
+      createdAt: nowIso,
+    };
+  }
+
+  const swapCode = (text: string | undefined): string | undefined => {
+    if (!text || !orig.trackedLinkCode || !newCode) return text;
+    return text.split(`/l/${orig.trackedLinkCode}`).join(`/l/${newCode}`);
+  };
+
+  const post: SocialPost = {
+    brandId: orig.brandId,
+    id: newPostId,
+    title: cleanTitle,
+    format: orig.format,
+    status: 'pending',
+    platforms: [...orig.platforms],
+    ...(orig.requiresManualPost !== undefined ? { requiresManualPost: orig.requiresManualPost } : {}),
+    ...(orig.manualMusicCue ? { manualMusicCue: orig.manualMusicCue } : {}),
+    ...(orig.externalProductId ? { externalProductId: orig.externalProductId } : {}),
+    ...(orig.mediaMeta ? { mediaMeta: orig.mediaMeta } : {}),
+    ...(brand?.creative.rulebook.version ? { rulebookVersion: brand.creative.rulebook.version } : {}),
+    recycledFromPostId: orig.id,
+    ...(newCode ? { trackedLinkCode: newCode } : {}),
+    instagramCaption: swapCode(orig.instagramCaption) ?? orig.instagramCaption,
+    facebookText: swapCode(orig.facebookText) ?? orig.facebookText,
+    linkedinText: swapCode(orig.linkedinText) ?? orig.linkedinText,
+    ...(orig.pinterestTitle ? { pinterestTitle: orig.pinterestTitle } : {}),
+    ...(orig.pinterestText ? { pinterestText: swapCode(orig.pinterestText) } : {}),
+    ...(orig.youtubeTitle ? { youtubeTitle: orig.youtubeTitle } : {}),
+    ...(orig.youtubeText ? { youtubeText: swapCode(orig.youtubeText) } : {}),
+    mediaUrls: [...orig.mediaUrls],
+    ...(orig.coverUrl ? { coverUrl: orig.coverUrl } : {}),
+    ...(orig.url ? { url: swapCode(orig.url) } : {}),
+    ...(orig.isAiGeneratedImage !== undefined ? { isAiGeneratedImage: orig.isAiGeneratedImage } : {}),
+    results: {},
+    createdBy: actorUid,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  return { post, newLink };
 }

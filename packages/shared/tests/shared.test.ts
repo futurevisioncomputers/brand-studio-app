@@ -8,6 +8,7 @@ import {
   SEED_USERS,
   aggregatePostInsights,
   buildMonthlyReportSnapshot,
+  buildRecycledPostDraft,
   buildUtmUrl,
   projectPublicBioData,
   buildWhatsAppUrl,
@@ -363,5 +364,33 @@ describe('Phase 2 ROI & Growth Engine Helpers', () => {
     expect((bio as unknown as Record<string, unknown>).reportRecipients).toBeUndefined();
 
     expect(projectPublicBioData(nerditBioBrand, bioLinks).published).toBe(false);
+
+    const akrutiOrigLink = bioLinks.find((l) => l.code === 'sc-bio-1')!;
+    const winnerPost = {
+      ...SEED_POSTS[1],
+      id: 'post-win-1',
+      status: 'posted' as const,
+      scheduledPlatforms: ['instagram', 'facebook'] as ('instagram' | 'facebook')[],
+      insightsSyncedAt: '2026-12-09T09:00:00Z',
+      trackedLinkCode: 'ak-old1',
+      instagramCaption: 'Check /l/ak-old1 for details',
+      results: { instagram: { status: 'posted' as const, postId: '123', at: '2026-12-08T10:00:00Z' } },
+    };
+    const { post: recycled, newLink } = buildRecycledPostDraft(
+      winnerPost,
+      'u-admin',
+      akruti,
+      { ...akrutiOrigLink, code: 'ak-old1', brandId: akruti.id },
+      '2026-12-09T12:00:00Z',
+      'xyz99',
+    );
+    expect(recycled.status).toBe('pending');
+    expect(recycled.scheduledPlatforms).toBeUndefined();
+    expect(recycled.insightsSyncedAt).toBeUndefined();
+    expect(recycled.results).toEqual({});
+    expect(recycled.trackedLinkCode).not.toBe('ak-old1');
+    expect(newLink?.code).toBe(recycled.trackedLinkCode);
+    expect(newLink?.postId).toBe(recycled.id);
+    expect(recycled.instagramCaption).toContain(`/l/${newLink!.code}`);
   });
 });
