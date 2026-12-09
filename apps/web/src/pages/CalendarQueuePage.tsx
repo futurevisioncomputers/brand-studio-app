@@ -160,7 +160,8 @@ export default function CalendarQueuePage() {
                     </button>
                   )}
                   {can('publish_now', post.brandId) &&
-                    ['scheduled', 'failed', 'partial'].includes(post.status) &&
+                    ['scheduled', 'partial', 'failed'].includes(post.status) &&
+                    Boolean(post.approvedBy) &&
                     !post.requiresManualPost && (
                       <button
                         type="button"
@@ -209,6 +210,12 @@ export default function CalendarQueuePage() {
               <p className="mt-3 rounded-xl bg-stone-50 p-3 text-xs whitespace-pre-line text-slate-700">
                 {post.instagramCaption || post.facebookText || post.linkedinText}
               </p>
+
+              {post.errorAlert && (
+                <div className="mt-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+                  {post.errorAlert}
+                </div>
+              )}
 
               {Object.keys(post.results ?? {}).length > 0 && (
                 <div className="mt-2.5 flex flex-wrap gap-2 text-[11px]">

@@ -191,7 +191,14 @@ interface StudioContextValue {
   seedStarterWorkspace: () => Promise<void>;
   addBrand: (input: NewBrandInput) => BrandProfile;
   updateBrand: (brandId: string, patch: Partial<BrandProfile>) => void;
-  connectSocial: (brandId: string, platform: SocialPlatform, accountLabel: string, accountId: string, token: string) => void;
+  connectSocial: (
+    brandId: string,
+    platform: SocialPlatform,
+    accountLabel: string,
+    accountId: string,
+    token: string,
+    extra?: { boardId?: string; mode?: 'trial' | 'standard' | 'test' | 'live' },
+  ) => void;
   disconnectSocial: (brandId: string, platform: SocialPlatform) => void;
   createPost: (draft: Omit<SocialPost, 'id' | 'createdBy' | 'createdAt' | 'updatedAt' | 'results'>) => SocialPost;
   approvePost: (postId: string, scheduledAt?: string, forceManualQueue?: boolean) => void;
@@ -588,8 +595,17 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     runCloud(() => cloudUpdateBrand(brandId, patch));
   }
 
-  function connectSocial(brandId: string, platform: SocialPlatform, accountLabel: string, accountId: string, token: string) {
+  function connectSocial(
+    brandId: string,
+    platform: SocialPlatform,
+    accountLabel: string,
+    accountId: string,
+    token: string,
+    extra?: { boardId?: string; mode?: 'trial' | 'standard' | 'test' | 'live' },
+  ) {
     const expiresAt = platform === 'facebook' ? undefined : new Date(Date.now() + 60 * 86_400_000).toISOString();
+    const resolvedMode =
+      extra?.mode ?? (platform === 'pinterest' ? 'standard' : platform === 'youtube' ? 'live' : undefined);
     setConnections((prev) => {
       const list = prev[brandId] ?? [];
       const next: SocialConnectionSummary = {
@@ -600,7 +616,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         lastFour: token.slice(-4),
         expiresAt,
         daysLeft: expiresAt ? 60 : null,
-        mode: platform === 'pinterest' ? 'standard' : platform === 'youtube' ? 'live' : undefined,
+        mode: resolvedMode,
+        ...(extra?.boardId ? { boardId: extra.boardId } : {}),
         updatedAt: new Date().toISOString(),
       };
       const exists = list.some((c) => c.platform === platform);
@@ -609,7 +626,16 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         [brandId]: exists ? list.map((c) => (c.platform === platform ? next : c)) : [...list, next],
       };
     });
-    runCloud(() => cloudConnectSocial(brandId, platform, { accessToken: token, accountId, accountLabel, expiresAt }));
+    runCloud(() =>
+      cloudConnectSocial(brandId, platform, {
+        accessToken: token,
+        accountId,
+        accountLabel,
+        expiresAt,
+        mode: resolvedMode,
+        boardId: extra?.boardId,
+      }),
+    );
   }
 
   function disconnectSocial(brandId: string, platform: SocialPlatform) {

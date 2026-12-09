@@ -207,6 +207,7 @@ export interface SocialConnectionSummary {
   expiresAt?: string;
   daysLeft?: number | null;
   mode?: 'trial' | 'standard' | 'test' | 'live';
+  boardId?: string;
   updatedAt?: string;
 }
 
@@ -259,6 +260,8 @@ export interface SocialPost {
   isAiGeneratedImage?: boolean;
   packId?: string;
   scheduledAt?: string;
+  postingStartedAt?: string;
+  errorAlert?: string;
   results: Partial<Record<SocialPlatform, PlatformResult>>;
   createdBy: string;
   approvedBy?: string;

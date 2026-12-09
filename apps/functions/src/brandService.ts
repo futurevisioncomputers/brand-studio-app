@@ -38,6 +38,7 @@ export function maskSecretSummary(platform: SocialPlatform, secret?: Partial<Sec
     expiresAt: secret.expiresAt,
     daysLeft: daysLeft(secret.expiresAt),
     mode: secret.mode,
+    ...(secret.boardId ? { boardId: secret.boardId } : {}),
     updatedAt: secret.updatedAt,
   };
 }
@@ -102,6 +103,53 @@ export function preparePostApproval(
       updatedAt: nowIso,
     },
   };
+}
+
+export const STUCK_POSTING_MS = 15 * 60_000;
+export const SCHEDULER_BUDGET_MS = 7 * 60_000;
+
+/** Validates that a post is approved, passes all brand rulebook checks, and is eligible for Publish Now. */
+export function validatePublishNowCandidate(
+  post: SocialPost,
+  brand: BrandProfile,
+): { ok: true } | { ok: false; status: number; error: string } {
+  if (!brand.active) {
+    return { ok: false, status: 400, error: `Brand ${brand.name} is inactive.` };
+  }
+  if (brand.publishingPaused) {
+    return { ok: false, status: 409, error: `Auto-publishing is paused for ${brand.name}. Unpause it in Social Accounts first.` };
+  }
+  if (post.requiresManualPost || post.status === 'manual_queue') {
+    return { ok: false, status: 400, error: 'Manual-audio Reels and Stories must be published through Poster Manual Queue.' };
+  }
+  if (post.status === 'posting') {
+    return { ok: false, status: 409, error: 'Post is already currently publishing.' };
+  }
+  if (post.status === 'posted') {
+    return { ok: false, status: 409, error: 'Post has already been published.' };
+  }
+  if (post.status !== 'scheduled' && post.status !== 'partial' && post.status !== 'failed') {
+    return { ok: false, status: 400, error: 'Only approved (scheduled) posts can be published immediately.' };
+  }
+  if (!post.approvedBy) {
+    return { ok: false, status: 400, error: 'Post must be approved by a Manager before publishing.' };
+  }
+  const ruleErrors = validateSocialPost(post, brand);
+  if (ruleErrors.length > 0) {
+    return { ok: false, status: 400, error: ruleErrors.join(' ') };
+  }
+  return { ok: true };
+}
+
+/** Returns true when a post has been stuck in `posting` state for more than 15 minutes. */
+export function isPostStuckInPosting(
+  post: Pick<SocialPost, 'status' | 'postingStartedAt' | 'updatedAt'>,
+  nowMs: number = Date.now(),
+): boolean {
+  if (post.status !== 'posting') return false;
+  const startedMs = Date.parse(post.postingStartedAt || post.updatedAt || '');
+  if (!Number.isFinite(startedMs)) return true;
+  return nowMs - startedMs >= STUCK_POSTING_MS;
 }
 
 /** Marks a Poster manual-queue item as posted with optional live URL and note. */

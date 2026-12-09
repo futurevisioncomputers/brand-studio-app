@@ -6,17 +6,25 @@ import { useStudio } from '../context/StudioContext';
 export default function SocialAccountsPage() {
   const { visibleBrands, activeBrand, connections, can, updateBrand, connectSocial, disconnectSocial } = useStudio();
   const brand = activeBrand ?? visibleBrands[0];
-  const [inputs, setInputs] = useState<Record<string, { label: string; accountId: string; token: string }>>({});
+  const [inputs, setInputs] = useState<
+    Record<string, { label: string; accountId: string; token: string; boardId: string; mode: 'standard' | 'trial' }>
+  >({});
 
   if (!brand) return null;
   const brandConns = connections[brand.id] ?? [];
   const paused = Boolean(brand.publishingPaused);
 
   function save(platform: SocialPlatform) {
-    const entry = inputs[platform] ?? { label: '', accountId: '', token: '' };
+    const entry = inputs[platform] ?? { label: '', accountId: '', token: '', boardId: '', mode: 'standard' as const };
     if (!entry.accountId.trim() || entry.token.trim().length < 8) return;
-    connectSocial(brand.id, platform, entry.label.trim(), entry.accountId.trim(), entry.token.trim());
-    setInputs((prev) => ({ ...prev, [platform]: { label: '', accountId: '', token: '' } }));
+    if (platform === 'pinterest' && !entry.boardId.trim()) return;
+    connectSocial(brand.id, platform, entry.label.trim(), entry.accountId.trim(), entry.token.trim(), {
+      ...(platform === 'pinterest' ? { boardId: entry.boardId.trim(), mode: entry.mode } : {}),
+    });
+    setInputs((prev) => ({
+      ...prev,
+      [platform]: { label: '', accountId: '', token: '', boardId: '', mode: entry.mode },
+    }));
   }
 
   return (
@@ -54,7 +62,13 @@ export default function SocialAccountsPage() {
       <div className="grid gap-4 md:grid-cols-2">
         {SOCIAL_PLATFORMS.map((platform) => {
           const conn = brandConns.find((c) => c.platform === platform);
-          const draft = inputs[platform] ?? { label: '', accountId: '', token: '' };
+          const draft = inputs[platform] ?? {
+            label: '',
+            accountId: '',
+            token: '',
+            boardId: '',
+            mode: 'standard' as const,
+          };
           return (
             <div key={platform} className="rounded-2xl border border-stone-200 bg-white p-5">
               <div className="flex items-center justify-between">
@@ -79,6 +93,7 @@ export default function SocialAccountsPage() {
               {conn?.connected && (
                 <p className="mt-1.5 text-xs text-slate-500">
                   {conn.accountLabel} ({conn.accountId}) · token …{conn.lastFour}
+                  {conn.boardId ? ` · Board ${conn.boardId}` : ''}
                 </p>
               )}
 
@@ -90,11 +105,43 @@ export default function SocialAccountsPage() {
                   className="rounded-xl border border-stone-300 px-3 py-2"
                 />
                 <input
-                  placeholder="Platform ID / URN / Channel ID"
+                  placeholder={
+                    platform === 'linkedin'
+                      ? 'Personal Profile URN (urn:li:person:...) or Org URN'
+                      : platform === 'instagram'
+                        ? 'Instagram Business Account ID'
+                        : platform === 'facebook'
+                          ? 'Facebook Page ID'
+                          : platform === 'youtube'
+                            ? 'YouTube Channel ID'
+                            : 'Pinterest Username / Account ID'
+                  }
                   value={draft.accountId}
                   onChange={(e) => setInputs((p) => ({ ...p, [platform]: { ...draft, accountId: e.target.value } }))}
                   className="rounded-xl border border-stone-300 px-3 py-2"
                 />
+                {platform === 'pinterest' && (
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      required
+                      placeholder="Pinterest Board ID (required)"
+                      value={draft.boardId}
+                      onChange={(e) => setInputs((p) => ({ ...p, [platform]: { ...draft, boardId: e.target.value } }))}
+                      className="col-span-2 rounded-xl border border-stone-300 px-3 py-2"
+                    />
+                    <select
+                      aria-label="Pinterest API mode"
+                      value={draft.mode}
+                      onChange={(e) =>
+                        setInputs((p) => ({ ...p, [platform]: { ...draft, mode: e.target.value as 'standard' | 'trial' } }))
+                      }
+                      className="rounded-xl border border-stone-300 bg-white px-2 py-2"
+                    >
+                      <option value="standard">Standard</option>
+                      <option value="trial">Trial Sandbox</option>
+                    </select>
+                  </div>
+                )}
                 <input
                   type="password"
                   placeholder="Access token / OAuth credential"

@@ -322,7 +322,14 @@ export async function cloudUpdateBrand(brandId: string, patch: Partial<BrandProf
 export async function cloudConnectSocial(
   brandId: string,
   platform: SocialPlatform,
-  payload: { accessToken: string; accountId: string; accountLabel: string; expiresAt?: string; mode?: string },
+  payload: {
+    accessToken: string;
+    accountId: string;
+    accountLabel: string;
+    expiresAt?: string;
+    mode?: string;
+    boardId?: string;
+  },
 ): Promise<void> {
   await callCloudFunction('socialApi', {
     action: 'set-connection',

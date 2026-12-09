@@ -8,13 +8,20 @@ import {
 } from '@brand-studio/shared';
 import {
   computePostStatus,
+  isPostStuckInPosting,
   markManualPostComplete,
   maskSecretSummary,
   platformsToPublish,
   preparePostApproval,
+  validatePublishNowCandidate,
 } from '../src/brandService';
 import { unwiredPublishAdapter } from '../src/index';
-import { createLivePublishAdapter, escapeLinkedInText, instagramApiBase } from '../src/livePublisher';
+import {
+  createLivePublishAdapter,
+  escapeLinkedInText,
+  instagramApiBase,
+  parseStorageObjectLocation,
+} from '../src/livePublisher';
 import {
   assertNotAdminSelfLockout,
   buildFirstAdminProfile,
@@ -111,7 +118,15 @@ describe('Multi-Brand Scheduler (Fail-Closed)', () => {
       '2026-12-09T19:00:00+05:30',
     );
 
-    expect(summary).toEqual({ processed: 1, posted: 0, partial: 0, failed: 1, skippedPaused: 0 });
+    expect(summary).toEqual({
+      processed: 1,
+      posted: 0,
+      partial: 0,
+      failed: 1,
+      skippedPaused: 0,
+      skippedClaimed: 0,
+      stoppedForBudget: false,
+    });
     expect((saved[fvPost.id] as { status: string }).status).toBe('failed');
   });
 
@@ -122,21 +137,105 @@ describe('Multi-Brand Scheduler (Fail-Closed)', () => {
     const summary = await processDuePosts(
       [nerditPost],
       async () => nerdit,
-      async () => ({ accessToken: 'LI_TEST_TOKEN_123456', accountId: 'urn:li:organization:123', updatedAt: '2026-12-08T10:00:00Z' }),
+      async () => ({ accessToken: 'LI_TEST_TOKEN_123456', accountId: 'urn:li:person:123', updatedAt: '2026-12-08T10:00:00Z' }),
       async () => {},
       { publish: publishSpy },
     );
     expect(nerdit.publishingPaused).toBe(true);
-    expect(summary).toEqual({ processed: 1, posted: 0, partial: 0, failed: 0, skippedPaused: 1 });
+    expect(summary).toEqual({
+      processed: 1,
+      posted: 0,
+      partial: 0,
+      failed: 0,
+      skippedPaused: 1,
+      skippedClaimed: 0,
+      stoppedForBudget: false,
+    });
     expect(publishSpy).not.toHaveBeenCalled();
   });
 
-  it('routes livePublishAdapter across Meta Instagram/Facebook, LinkedIn (426 fallback), Pinterest & YouTube', async () => {
+  it('prevents duplicate posting via atomic claimPost, persists per-platform immediately, recovers >15m stuck & stops at budget', async () => {
     const fv = SEED_BRANDS.find((b) => b.id === 'futurevision')!;
-    const calls: string[] = [];
+    const saves: Array<Record<string, unknown>> = [];
+    const post1 = {
+      ...SEED_POSTS[0],
+      id: 'post-multi',
+      status: 'scheduled' as const,
+      platforms: ['instagram', 'facebook'] as ('instagram' | 'facebook')[],
+      scheduledPlatforms: ['instagram', 'facebook'] as ('instagram' | 'facebook')[],
+    };
+    const post2 = { ...SEED_POSTS[0], id: 'post-budget', status: 'scheduled' as const };
+    let tick = 1_700_000_000_000;
+
+    // First post already claimed? Verify skippedClaimed skips it; second test checks immediate save + budget cap.
+    const claimedSet = new Set<string>(['post-multi']);
+    const skipRes = await processDuePosts(
+      [post1],
+      async () => fv,
+      async () => ({ accessToken: 'TOK_123456789012', accountId: '1', updatedAt: '' }),
+      async () => {},
+      { publish: async () => ({ postId: 'never' }) },
+      '2026-12-09T10:00:00Z',
+      { claimPost: async (id) => !claimedSet.has(id) },
+    );
+    expect(skipRes.skippedClaimed).toBe(1);
+    expect(skipRes.processed).toBe(0);
+
+    const runRes = await processDuePosts(
+      [post1, post2],
+      async () => fv,
+      async () => ({ accessToken: 'TOK_123456789012', accountId: '1', updatedAt: '' }),
+      async (_id, patch) => {
+        saves.push(patch as Record<string, unknown>);
+      },
+      {
+        publish: async (_b, _p, plat) => {
+          if (plat === 'facebook') {
+            tick += 8 * 60_000; // exceed 7-min soft budget before post2 starts
+            throw new Error('FB error');
+          }
+          return { postId: 'ig-ok' };
+        },
+      },
+      '2026-12-09T10:00:00Z',
+      {
+        claimPost: async () => true,
+        deadlineMs: tick + 7 * 60_000,
+        nowMs: () => tick,
+      },
+    );
+    expect(runRes.stoppedForBudget).toBe(true);
+    expect(runRes.partial).toBe(1);
+    // First save persisted Instagram right after Instagram succeeded, before Facebook ran
+    expect((saves[0].results as Record<string, { status: string }>).instagram.status).toBe('posted');
+    expect((saves[0].results as Record<string, unknown>).facebook).toBeUndefined();
+
+    // Stuck posting >15 min detection
+    expect(
+      isPostStuckInPosting({ status: 'posting', postingStartedAt: '2026-12-09T10:00:00Z', updatedAt: '' }, Date.parse('2026-12-09T10:16:00Z')),
+    ).toBe(true);
+    expect(
+      isPostStuckInPosting({ status: 'posting', postingStartedAt: '2026-12-09T10:05:00Z', updatedAt: '' }, Date.parse('2026-12-09T10:16:00Z')),
+    ).toBe(false);
+
+    // Publish Now blocks unapproved drafts & banned words
+    const pendingDraft = { ...SEED_POSTS[0], status: 'pending' as const, approvedBy: undefined };
+    expect(validatePublishNowCandidate(pendingDraft, fv).ok).toBe(false);
+    const badWordsScheduled = {
+      ...SEED_POSTS[0],
+      status: 'scheduled' as const,
+      approvedBy: 'u-manager',
+      instagramCaption: 'Get FREE certificate today!',
+    };
+    expect(validatePublishNowCandidate(badWordsScheduled, fv).ok).toBe(false);
+  });
+
+  it('routes livePublishAdapter across IG, FB Reels (/video_reels), LinkedIn person URN, strict Pinterest board, YouTube refresh & signed URLs', async () => {
+    const fv = SEED_BRANDS.find((b) => b.id === 'futurevision')!;
+    const calls: Array<{ method: string; url: string; body?: string }> = [];
     const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
-      calls.push(`${init?.method || 'GET'} ${url}`);
+      calls.push({ method: init?.method || 'GET', url, body: typeof init?.body === 'string' ? init.body : undefined });
       if (url.includes('graph.instagram.com') && url.endsWith('/media')) {
         return new Response(JSON.stringify({ id: 'ig-cont-1' }), { status: 200 });
       }
@@ -149,6 +248,16 @@ describe('Multi-Brand Scheduler (Fail-Closed)', () => {
       if (url.includes('graph.facebook.com') && url.endsWith('/photos')) {
         return new Response(JSON.stringify({ post_id: 'fb-post-77' }), { status: 200 });
       }
+      if (url.includes('graph.facebook.com') && url.endsWith('/video_reels')) {
+        const bodyText = String(init?.body || '');
+        if (bodyText.includes('upload_phase=start')) {
+          return new Response(JSON.stringify({ video_id: 'fb-reel-vid-1', upload_url: 'https://rupload.facebook.test/reel' }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ success: true, post_id: 'fb-reel-99' }), { status: 200 });
+      }
+      if (url === 'https://rupload.facebook.test/reel') {
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }
       if (url.includes('/rest/images?action=initializeUpload')) {
         const ver = (init?.headers as Record<string, string>)['LinkedIn-Version'];
         if (ver === '202610') return new Response(JSON.stringify({ message: 'old version' }), { status: 426 });
@@ -160,11 +269,11 @@ describe('Multi-Brand Scheduler (Fail-Closed)', () => {
       if (url === 'https://api.linkedin.com/rest/posts') {
         return new Response('', { status: 201, headers: { 'x-restli-id': 'urn:li:share:555' } });
       }
-      if (url.startsWith('https://api.pinterest.com/v5/boards')) {
-        return new Response(JSON.stringify({ items: [{ id: 'board-1', name: fv.name }] }), { status: 200 });
-      }
       if (url === 'https://api.pinterest.com/v5/pins') {
         return new Response(JSON.stringify({ id: 'pin-88' }), { status: 200 });
+      }
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return new Response(JSON.stringify({ access_token: 'YT_FRESH_TOKEN', expires_in: 3600 }), { status: 200 });
       }
       if (url.includes('youtube/v3/videos')) {
         return new Response('', { status: 200, headers: { location: 'https://upload.youtube.test/session' } });
@@ -172,26 +281,64 @@ describe('Multi-Brand Scheduler (Fail-Closed)', () => {
       if (url === 'https://upload.youtube.test/session') {
         return new Response(JSON.stringify({ id: 'yt-short-42' }), { status: 200 });
       }
-      if (url.startsWith('https://cdn.test/')) {
+      if (url.startsWith('https://signed.test/')) {
         return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
       }
       return new Response('{}', { status: 404 });
     }) as unknown as typeof fetch;
 
-    const adapter = createLivePublishAdapter({ fetch: mockFetch, sleep: async () => {} });
+    expect(parseStorageObjectLocation('gs://fv-brand-studio.firebasestorage.app/brands/fv/reel.mp4')).toEqual({
+      bucket: 'fv-brand-studio.firebasestorage.app',
+      path: 'brands/fv/reel.mp4',
+    });
+    expect(
+      parseStorageObjectLocation('https://firebasestorage.googleapis.com/v0/b/fv-brand-studio.firebasestorage.app/o/brands%2Ffv%2Fcard.jpg?alt=media'),
+    ).toEqual({
+      bucket: 'fv-brand-studio.firebasestorage.app',
+      path: 'brands/fv/card.jpg',
+    });
+
+    const refreshedSpy = vi.fn();
+    const adapter = createLivePublishAdapter({
+      fetch: mockFetch,
+      sleep: async () => {},
+      signMediaUrl: async (u) => u.replace('gs://bucket/', 'https://signed.test/'),
+    });
     expect(instagramApiBase('IG123')).toContain('graph.instagram.com');
     expect(instagramApiBase('EAA123')).toContain('graph.facebook.com');
     expect(escapeLinkedInText('Learn #Python (2026)')).toBe('Learn {hashtag|\\#|Python} \\(2026\\)');
 
-    const imgPost = { ...SEED_POSTS[0], format: 'feed' as const, mediaUrls: ['https://cdn.test/card.jpg'] };
-    const vidPost = { ...SEED_POSTS[0], format: 'reel' as const, mediaUrls: ['https://cdn.test/reel.mp4'] };
+    const imgPost = { ...SEED_POSTS[0], format: 'feed' as const, mediaUrls: ['gs://bucket/card.jpg'] };
+    const vidPost = { ...SEED_POSTS[0], format: 'reel' as const, mediaUrls: ['gs://bucket/reel.mp4'] };
 
     expect(await adapter.publish(fv, imgPost, 'instagram', { accessToken: 'IGQ_TEST_1234', accountId: '1784', updatedAt: '' })).toEqual({ postId: 'ig-pub-99' });
     expect(await adapter.publish(fv, imgPost, 'facebook', { accessToken: 'EAA_TEST_1234', accountId: '9988', updatedAt: '' })).toEqual({ postId: 'fb-post-77' });
+    expect(await adapter.publish(fv, vidPost, 'facebook', { accessToken: 'EAA_TEST_1234', accountId: '9988', updatedAt: '' })).toEqual({ postId: 'fb-reel-99' });
+
+    // LinkedIn defaults bare IDs to urn:li:person:
     expect(await adapter.publish(fv, imgPost, 'linkedin', { accessToken: 'LI_TEST_1234', accountId: '12345', updatedAt: '' })).toEqual({ postId: 'urn:li:share:555' });
-    expect(await adapter.publish(fv, imgPost, 'pinterest', { accessToken: 'PINA_TEST_1234', accountId: 'pin-user', mode: 'standard', updatedAt: '' })).toEqual({ postId: 'pin-88' });
-    expect(await adapter.publish(fv, vidPost, 'youtube', { accessToken: 'YT_TEST_1234', accountId: 'UC123', updatedAt: '' })).toEqual({ postId: 'yt-short-42' });
-    expect(calls.some((c) => c.includes('api.pinterest.com/v5/pins'))).toBe(true);
+    const liInit = calls.find((c) => c.url.includes('initializeUpload') && c.body?.includes('urn:li:person:12345'));
+    expect(liInit).toBeDefined();
+
+    // Pinterest requires explicit boardId (never guesses client's first board)
+    await expect(
+      adapter.publish(fv, imgPost, 'pinterest', { accessToken: 'PINA_TEST_1234', accountId: 'pin-user', mode: 'standard', updatedAt: '' }),
+    ).rejects.toThrow(/Board ID is required/i);
+    expect(await adapter.publish(fv, imgPost, 'pinterest', { accessToken: 'PINA_TEST_1234', accountId: 'pin-user', boardId: 'board-1', mode: 'standard', updatedAt: '' })).toEqual({ postId: 'pin-88' });
+
+    // YouTube refreshes even when expiresAt is absent
+    expect(
+      await adapter.publish(
+        fv,
+        vidPost,
+        'youtube',
+        { accessToken: 'YT_OLD', refreshToken: 'REF_123', clientId: 'cid', clientSecret: 'csec', accountId: 'UC123', updatedAt: '' },
+        refreshedSpy,
+      ),
+    ).toEqual({ postId: 'yt-short-42' });
+    expect(refreshedSpy).toHaveBeenCalledTimes(1);
+    expect(calls.some((c) => c.url === 'https://api.pinterest.com/v5/pins')).toBe(true);
+    expect(calls.some((c) => c.url.endsWith('/video_reels'))).toBe(true);
   });
 });
 

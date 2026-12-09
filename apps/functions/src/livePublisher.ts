@@ -1,3 +1,5 @@
+import { getApps } from 'firebase-admin/app';
+import { getStorage } from 'firebase-admin/storage';
 import type { BrandProfile, SocialPlatform, SocialPost } from '@brand-studio/shared';
 import type { SecretPayload } from './brandService';
 import type { PublishAdapter } from './scheduler';
@@ -11,6 +13,57 @@ export type FetchLike = typeof fetch;
 export interface PublisherDeps {
   fetch?: FetchLike;
   sleep?: (ms: number) => Promise<void>;
+  signMediaUrl?: (urlOrPath: string) => Promise<string>;
+  onSecretRefresh?: (patch: Partial<SecretPayload>) => Promise<void>;
+}
+
+/** Parses gs://, firebasestorage.googleapis.com, storage.googleapis.com, or bare `brands/...` Storage refs. */
+export function parseStorageObjectLocation(urlOrPath: string): { bucket?: string; path: string } | null {
+  const raw = String(urlOrPath || '').trim();
+  if (!raw) return null;
+  if (raw.startsWith('gs://')) {
+    const rest = raw.slice(5);
+    const slash = rest.indexOf('/');
+    if (slash <= 0) return null;
+    return { bucket: rest.slice(0, slash), path: rest.slice(slash + 1) };
+  }
+  if (raw.startsWith('brands/')) {
+    return { path: raw };
+  }
+  try {
+    const parsed = new URL(raw);
+    if (parsed.hostname === 'firebasestorage.googleapis.com') {
+      const match = /^\/v0\/b\/([^/]+)\/o\/(.+)$/.exec(parsed.pathname);
+      if (match) return { bucket: match[1], path: decodeURIComponent(match[2]) };
+    }
+    if (parsed.hostname === 'storage.googleapis.com') {
+      const parts = parsed.pathname.replace(/^\/+/, '').split('/');
+      if (parts.length >= 2) return { bucket: parts[0], path: decodeURIComponent(parts.slice(1).join('/')) };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** Creates a short-lived (60-minute) signed HTTPS URL for Firebase Storage assets at posting time. */
+export async function signStorageUrlIfNeeded(urlOrPath: string): Promise<string> {
+  const loc = parseStorageObjectLocation(urlOrPath);
+  if (!loc || !getApps().length) return urlOrPath;
+  const bucket = loc.bucket ? getStorage().bucket(loc.bucket) : getStorage().bucket();
+  const [signedUrl] = await bucket.file(loc.path).getSignedUrl({
+    version: 'v4',
+    action: 'read',
+    expires: Date.now() + 60 * 60_000,
+  });
+  return signedUrl;
+}
+
+async function resolvePostMedia(post: SocialPost, deps: PublisherDeps): Promise<SocialPost> {
+  const signer = deps.signMediaUrl ?? signStorageUrlIfNeeded;
+  const mediaUrls = await Promise.all((post.mediaUrls ?? []).map((u) => signer(u)));
+  const coverUrl = post.coverUrl ? await signer(post.coverUrl) : undefined;
+  return { ...post, mediaUrls, coverUrl };
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -260,7 +313,39 @@ export async function publishToFacebook(
     return { postId: String(body.id) };
   }
 
-  const isVid = post.format === 'reel' || isVideoUrl(primary, post);
+  const isReel = post.format === 'reel' && isVideoUrl(primary, post);
+  if (isReel) {
+    const reelsUrl = `${FACEBOOK_GRAPH}/${page}/video_reels`;
+    const start = await f(reelsUrl, {
+      method: 'POST',
+      body: new URLSearchParams({ upload_phase: 'start', access_token: secret.accessToken }),
+    });
+    const started = await readJson(start);
+    if (!start.ok || !started.video_id || !started.upload_url) throw apiError('Facebook', start, started, secret);
+
+    const up = await f(String(started.upload_url), {
+      method: 'POST',
+      headers: { Authorization: `OAuth ${secret.accessToken}`, file_url: primary },
+    });
+    const sent = await readJson(up);
+    if (!up.ok || sent.success === false) throw apiError('Facebook', up, sent, secret);
+
+    const finish = await f(reelsUrl, {
+      method: 'POST',
+      body: new URLSearchParams({
+        upload_phase: 'finish',
+        video_id: String(started.video_id),
+        video_state: 'PUBLISHED',
+        description: message,
+        access_token: secret.accessToken,
+      }),
+    });
+    const done = await readJson(finish);
+    if (!finish.ok || (!done.success && !done.post_id && !done.id)) throw apiError('Facebook', finish, done, secret);
+    return { postId: String(done.post_id || done.id || started.video_id) };
+  }
+
+  const isVid = isVideoUrl(primary, post);
   const res = isVid
     ? await f(`https://graph-video.facebook.com/v23.0/${page}/videos`, {
         method: 'POST',
@@ -284,7 +369,7 @@ export async function publishToLinkedIn(
   const f = deps.fetch ?? fetch;
   const author = secret.accountId.startsWith('urn:li:')
     ? secret.accountId
-    : `urn:li:organization:${secret.accountId}`;
+    : `urn:li:person:${secret.accountId}`;
   const text = post.linkedinText || post.facebookText || post.instagramCaption || post.title;
   const headers = (version: string) => ({
     Authorization: `Bearer ${secret.accessToken}`,
@@ -372,25 +457,9 @@ export async function publishToPinterest(
   const mediaUrls = post.mediaUrls ?? [];
   if (mediaUrls.length === 0) throw new Error('Pinterest requires at least one image or video URL in mediaUrls.');
 
-  let boardId = secret.boardId;
+  const boardId = secret.boardId?.trim();
   if (!boardId) {
-    const boardsRes = await f(`${base}/boards?page_size=50`, { headers: { Authorization: `Bearer ${secret.accessToken}` } });
-    const boardsBody = await readJson(boardsRes);
-    if (!boardsRes.ok) throw apiError('Pinterest', boardsRes, boardsBody, secret);
-    const items = (boardsBody.items as { id?: string; name?: string }[] | undefined) ?? [];
-    const hit = items.find((b) => b.name?.toLowerCase() === brand.name.toLowerCase()) ?? items[0];
-    if (hit?.id) {
-      boardId = String(hit.id);
-    } else {
-      const created = await f(`${base}/boards`, {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({ name: brand.name.slice(0, 50), description: brand.industryLabel, privacy: 'PUBLIC' }),
-      });
-      const createdBody = await readJson(created);
-      if (!created.ok || !createdBody.id) throw apiError('Pinterest', created, createdBody, secret);
-      boardId = String(createdBody.id);
-    }
+    throw new Error(`Pinterest Board ID is required for ${brand.name}. Set it in Social Accounts before publishing.`);
   }
 
   const title = (post.pinterestTitle || post.title).slice(0, 100);
@@ -472,8 +541,9 @@ export async function publishToYouTube(
 
   let accessToken = secret.accessToken;
   if (secret.refreshToken && secret.clientId && secret.clientSecret) {
-    const expired = secret.expiresAt ? Date.parse(secret.expiresAt) - Date.now() < 5 * 60_000 : false;
-    if (expired) {
+    const parsedExpiry = secret.expiresAt ? Date.parse(secret.expiresAt) : NaN;
+    const needsRefresh = !Number.isFinite(parsedExpiry) || parsedExpiry - Date.now() < 5 * 60_000;
+    if (needsRefresh) {
       const tokRes = await f('https://oauth2.googleapis.com/token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -485,7 +555,13 @@ export async function publishToYouTube(
         }).toString(),
       });
       const tokBody = await readJson(tokRes);
-      if (tokRes.ok && tokBody.access_token) accessToken = String(tokBody.access_token);
+      if (!tokRes.ok || !tokBody.access_token) {
+        throw apiError('YouTube', tokRes, tokBody, secret);
+      }
+      accessToken = String(tokBody.access_token);
+      const ttlSec = Number(tokBody.expires_in) || 3600;
+      const nextExpiresAt = new Date(Date.now() + ttlSec * 1000).toISOString();
+      await deps.onSecretRefresh?.({ accessToken, expiresAt: nextExpiresAt });
     }
   }
 
@@ -527,18 +603,26 @@ export async function publishToYouTube(
 /** Creates a live multi-platform PublishAdapter wired to Meta, LinkedIn, Pinterest, and YouTube. */
 export function createLivePublishAdapter(deps: PublisherDeps = {}): PublishAdapter {
   return {
-    async publish(brand: BrandProfile, post: SocialPost, platform: SocialPlatform, secret: SecretPayload) {
+    async publish(
+      brand: BrandProfile,
+      post: SocialPost,
+      platform: SocialPlatform,
+      secret: SecretPayload,
+      onSecretRefresh?: (patch: Partial<SecretPayload>) => Promise<void>,
+    ) {
+      const resolvedPost = await resolvePostMedia(post, deps);
+      const callDeps: PublisherDeps = { ...deps, onSecretRefresh };
       switch (platform) {
         case 'instagram':
-          return publishToInstagram(post, secret, deps);
+          return publishToInstagram(resolvedPost, secret, callDeps);
         case 'facebook':
-          return publishToFacebook(post, secret, deps);
+          return publishToFacebook(resolvedPost, secret, callDeps);
         case 'linkedin':
-          return publishToLinkedIn(post, secret, deps);
+          return publishToLinkedIn(resolvedPost, secret, callDeps);
         case 'pinterest':
-          return publishToPinterest(brand, post, secret, deps);
+          return publishToPinterest(brand, resolvedPost, secret, callDeps);
         case 'youtube':
-          return publishToYouTube(post, secret, deps);
+          return publishToYouTube(resolvedPost, secret, callDeps);
       }
     },
   };

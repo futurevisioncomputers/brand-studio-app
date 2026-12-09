@@ -5,7 +5,7 @@ service firebase.storage {
       return /databases/(default)/documents/users/$(request.auth.uid);
     }
 
-    function canUploadToBrand(brandId) {
+    function canAccessBrandMedia(brandId) {
       let existsDoc = firestore.exists(userPath());
       let user = firestore.get(userPath()).data;
       let effectiveRole = user.globalRole == 'admin'
@@ -23,8 +23,8 @@ service firebase.storage {
     }
 
     match /brands/{brandId}/{allPaths=**} {
-      allow read: if true;
-      allow write: if canUploadToBrand(brandId)
+      allow read: if canAccessBrandMedia(brandId);
+      allow write: if canAccessBrandMedia(brandId)
         && request.resource.size < 100 * 1024 * 1024
         && request.resource.contentType.matches('image/.*|video/.*');
     }

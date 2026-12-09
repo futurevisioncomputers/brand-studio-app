@@ -1,5 +1,5 @@
 import type { BrandProfile, PlatformResult, SocialPlatform, SocialPost } from '@brand-studio/shared';
-import { computePostStatus, platformsToPublish, type SecretPayload } from './brandService';
+import { SCHEDULER_BUDGET_MS, computePostStatus, platformsToPublish, type SecretPayload } from './brandService';
 
 export interface PublishAdapter {
   publish(
@@ -7,12 +7,22 @@ export interface PublishAdapter {
     post: SocialPost,
     platform: SocialPlatform,
     secret: SecretPayload,
+    onSecretRefresh?: (patch: Partial<SecretPayload>) => Promise<void>,
   ): Promise<{ postId: string }>;
 }
 
+export interface ProcessDueOptions {
+  claimPost?: (postId: string, nowIso: string) => Promise<boolean>;
+  saveRefreshedSecret?: (brandId: string, platform: SocialPlatform, patch: Partial<SecretPayload>) => Promise<void>;
+  deadlineMs?: number;
+  nowMs?: () => number;
+}
+
 /**
- * Pure multi-brand scheduler runner: processes due scheduled posts across all brands,
- * skips platforms that already succeeded, and updates per-platform results cleanly.
+ * Pure multi-brand scheduler runner:
+ * - Enforces a ~7-minute soft budget so new posts never start right before the 540s hard limit
+ * - Atomically claims each post (`status: 'posting'`) via `claimPost` before touching external APIs
+ * - Persists each platform's result immediately after it completes so retries skip succeeded platforms.
  */
 export async function processDuePosts(
   duePosts: readonly SocialPost[],
@@ -21,49 +31,93 @@ export async function processDuePosts(
   savePostResult: (postId: string, patch: Partial<SocialPost>) => Promise<void>,
   adapter: PublishAdapter,
   nowIso: string = new Date().toISOString(),
-): Promise<{ processed: number; posted: number; partial: number; failed: number; skippedPaused: number }> {
+  options: ProcessDueOptions = {},
+): Promise<{
+  processed: number;
+  posted: number;
+  partial: number;
+  failed: number;
+  skippedPaused: number;
+  skippedClaimed: number;
+  stoppedForBudget: boolean;
+}> {
+  let processed = 0;
   let posted = 0;
   let partial = 0;
   let failed = 0;
   let skippedPaused = 0;
+  let skippedClaimed = 0;
+  let stoppedForBudget = false;
+  const clock = options.nowMs ?? (() => Date.now());
+  const deadlineMs = options.deadlineMs ?? clock() + SCHEDULER_BUDGET_MS;
 
   for (const post of duePosts) {
+    if (clock() >= deadlineMs) {
+      stoppedForBudget = true;
+      break;
+    }
+
     const brand = await loadBrand(post.brandId);
     if (!brand || !brand.active) {
+      processed += 1;
       await savePostResult(post.id, { status: 'failed', updatedAt: nowIso });
       failed += 1;
       continue;
     }
 
     if (brand.publishingPaused) {
+      processed += 1;
       skippedPaused += 1;
       continue;
     }
 
+    if (options.claimPost) {
+      const claimed = await options.claimPost(post.id, nowIso);
+      if (!claimed) {
+        skippedClaimed += 1;
+        continue;
+      }
+    }
+
+    processed += 1;
     const targets = platformsToPublish(post);
     const nextResults: Partial<Record<SocialPlatform, PlatformResult>> = { ...post.results };
 
     for (const platform of targets) {
       const secret = await loadSecret(post.brandId, platform);
+      const stepIso = new Date().toISOString();
       if (!secret?.accessToken) {
         nextResults[platform] = {
           status: 'failed',
           error: `${platform} is not connected for ${brand.name}.`,
-          at: nowIso,
+          at: stepIso,
         };
-        continue;
+      } else {
+        try {
+          const res = await adapter.publish(
+            brand,
+            post,
+            platform,
+            secret,
+            options.saveRefreshedSecret
+              ? (patch) => options.saveRefreshedSecret!(post.brandId, platform, patch)
+              : undefined,
+          );
+          nextResults[platform] = { status: 'posted', postId: res.postId, at: stepIso };
+        } catch (err) {
+          nextResults[platform] = {
+            status: 'failed',
+            error: err instanceof Error ? err.message : String(err),
+            at: stepIso,
+          };
+        }
       }
 
-      try {
-        const res = await adapter.publish(brand, post, platform, secret);
-        nextResults[platform] = { status: 'posted', postId: res.postId, at: nowIso };
-      } catch (err) {
-        nextResults[platform] = {
-          status: 'failed',
-          error: err instanceof Error ? err.message : String(err),
-          at: nowIso,
-        };
-      }
+      // Persist per-platform result right away so retries never duplicate a platform that already succeeded.
+      await savePostResult(post.id, {
+        results: { ...nextResults },
+        updatedAt: new Date().toISOString(),
+      });
     }
 
     const allTargets = post.scheduledPlatforms?.length ? post.scheduledPlatforms : post.platforms;
@@ -75,9 +129,10 @@ export async function processDuePosts(
     await savePostResult(post.id, {
       status: finalStatus,
       results: nextResults,
-      updatedAt: nowIso,
+      postingStartedAt: '',
+      updatedAt: new Date().toISOString(),
     });
   }
 
-  return { processed: duePosts.length, posted, partial, failed, skippedPaused };
+  return { processed, posted, partial, failed, skippedPaused, skippedClaimed, stoppedForBudget };
 }

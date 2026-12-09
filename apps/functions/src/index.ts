@@ -28,7 +28,15 @@ import {
   buildUserProfileDoc,
   resolveAuthActionForExistingUser,
 } from './team';
-import { markManualPostComplete, maskSecretSummary, preparePostApproval, type SecretPayload } from './brandService';
+import {
+  SCHEDULER_BUDGET_MS,
+  isPostStuckInPosting,
+  markManualPostComplete,
+  maskSecretSummary,
+  preparePostApproval,
+  validatePublishNowCandidate,
+  type SecretPayload,
+} from './brandService';
 import { livePublishAdapter } from './livePublisher';
 import {
   dailyClickDocId,
@@ -50,6 +58,39 @@ if (!getApps().length) {
 setGlobalOptions({ region: 'asia-south1' });
 
 const db = () => getFirestore();
+
+async function claimPostTransaction(
+  postId: string,
+  allowedStatuses: readonly SocialPost['status'][],
+  nowIso: string,
+): Promise<boolean> {
+  const ref = db().doc(`socialPosts/${postId}`);
+  return db().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return false;
+    const data = snap.data() as SocialPost;
+    if (!allowedStatuses.includes(data.status)) return false;
+    tx.update(ref, {
+      status: 'posting',
+      postingStartedAt: nowIso,
+      errorAlert: '',
+      updatedAt: nowIso,
+    });
+    return true;
+  });
+}
+
+async function saveRefreshedSecretDoc(
+  brandId: string,
+  platform: SocialPlatform,
+  patch: Partial<SecretPayload>,
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await db().doc(`brands/${brandId}/socialSecrets/${platform}`).set({ ...patch, updatedAt: nowIso }, { merge: true });
+  if (patch.expiresAt) {
+    await db().doc(`brands/${brandId}/socialConnectionStatus/${platform}`).set({ expiresAt: patch.expiresAt, updatedAt: nowIso }, { merge: true });
+  }
+}
 
 function sendError(res: { status: (code: number) => { json: (body: unknown) => void } }, err: unknown) {
   if (err instanceof HttpError) {
@@ -152,7 +193,9 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
 });
 
 /** Per-brand social connection, manager approval, and poster manual-queue completion API. */
-export const socialApi = onRequest({ cors: true, invoker: 'public' }, async (req, res) => {
+export const socialApi = onRequest(
+  { cors: true, invoker: 'public', timeoutSeconds: 540, memory: '1GiB' },
+  async (req, res) => {
   try {
     const brandId = String(req.body?.brandId || '');
     const action = String(req.body?.action || '');
@@ -164,8 +207,12 @@ export const socialApi = onRequest({ cors: true, invoker: 'public' }, async (req
       if (!SOCIAL_PLATFORMS.includes(platform)) throw new HttpError(400, 'Invalid social platform.');
       const accessToken = String(req.body?.accessToken || '').trim();
       const accountId = String(req.body?.accountId || '').trim();
+      const boardId = req.body?.boardId ? String(req.body.boardId).trim() : '';
       if (accessToken.length < 16 || !accountId) {
         throw new HttpError(400, 'Account ID and full access token are required.');
+      }
+      if (platform === 'pinterest' && !boardId) {
+        throw new HttpError(400, 'Pinterest Board ID is required so pins never land on the wrong board.');
       }
 
       const secret: SecretPayload = {
@@ -208,14 +255,13 @@ export const socialApi = onRequest({ cors: true, invoker: 'public' }, async (req
       ]);
       if (!brandSnap.exists || !postSnap.exists) throw new HttpError(404, 'Brand or post not found.');
       const brand = brandSnap.data() as BrandProfile;
-      if (brand.publishingPaused) {
-        throw new HttpError(409, `Auto-publishing is paused for ${brand.name}. Unpause it in Social Accounts first.`);
-      }
       const post = { id: postSnap.id, ...(postSnap.data() as Omit<SocialPost, 'id'>) };
       if (post.brandId !== brandId) throw new HttpError(403, 'Post does not belong to this brand.');
-      if (post.requiresManualPost || post.status === 'manual_queue') {
-        throw new HttpError(400, 'Manual-audio Reels and Stories must be published through Poster Manual Queue.');
-      }
+
+      const check = validatePublishNowCandidate(post, brand);
+      if (!check.ok) throw new HttpError(check.status, check.error);
+
+      const nowIso = new Date().toISOString();
       const summary = await processDuePosts(
         [post],
         async () => brand,
@@ -224,7 +270,15 @@ export const socialApi = onRequest({ cors: true, invoker: 'public' }, async (req
           await db().doc(`socialPosts/${id}`).update(patch);
         },
         livePublishAdapter,
+        nowIso,
+        {
+          claimPost: (id, ts) => claimPostTransaction(id, ['scheduled', 'partial', 'failed'], ts),
+          saveRefreshedSecret: saveRefreshedSecretDoc,
+        },
       );
+      if (summary.skippedClaimed > 0) {
+        throw new HttpError(409, 'Post is already being published by another run.');
+      }
       res.status(200).json({ ok: true, summary });
       return;
     }
@@ -273,11 +327,12 @@ export const socialApi = onRequest({ cors: true, invoker: 'public' }, async (req
   } catch (err) {
     sendError(res, err);
   }
-});
+},
+);
 
 /**
  * Fail-closed publisher guard: NEVER mark a scheduled post as `posted` without calling real
- * platform APIs (port Meta/LinkedIn/Pinterest/YouTube calls from nerdit/functions/src/socialPublish.ts).
+ * platform APIs (used in tests and unconfigured fallback).
  */
 export const unwiredPublishAdapter: PublishAdapter = {
   async publish(_brand, _post, platform) {
@@ -287,28 +342,57 @@ export const unwiredPublishAdapter: PublishAdapter = {
   },
 };
 
-/** 15-minute multi-brand scheduler: posts due scheduled items across all active brands. */
-export const runScheduledSocialPosts = onSchedule('every 15 minutes', async () => {
-  const nowIso = new Date().toISOString();
-  const snap = await db()
-    .collection('socialPosts')
-    .where('status', '==', 'scheduled')
-    .where('scheduledAt', '<=', nowIso)
-    .limit(50)
-    .get();
+/** 15-minute multi-brand scheduler: recovers stuck `posting` items, atomically claims `scheduled` posts, and enforces a 7m budget. */
+export const runScheduledSocialPosts = onSchedule(
+  { schedule: 'every 15 minutes', timeoutSeconds: 540, memory: '1GiB' },
+  async () => {
+    const startMs = Date.now();
+    const nowIso = new Date(startMs).toISOString();
 
-  const due = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
-  await processDuePosts(
-    due,
-    async (brandId) => (await db().doc(`brands/${brandId}`).get()).data() as BrandProfile | undefined,
-    async (brandId, platform) => (await db().doc(`brands/${brandId}/socialSecrets/${platform}`).get()).data() as SecretPayload | undefined,
-    async (postId, patch) => {
-      await db().doc(`socialPosts/${postId}`).update(patch);
-    },
-    livePublishAdapter,
-    nowIso,
-  );
-});
+    // 1. Recover any posts stuck in `posting` > 15 minutes as `failed` with an alert (never auto-reposted).
+    const stuckSnap = await db()
+      .collection('socialPosts')
+      .where('status', '==', 'posting')
+      .limit(50)
+      .get();
+    for (const d of stuckSnap.docs) {
+      const p = { id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) };
+      if (isPostStuckInPosting(p, startMs)) {
+        await d.ref.update({
+          status: 'failed',
+          errorAlert: 'Timed out while posting (>15 min). Inspect results before manually retrying.',
+          postingStartedAt: '',
+          updatedAt: nowIso,
+        });
+      }
+    }
+
+    // 2. Process due `scheduled` posts with atomic transaction claims and a 7-minute soft time budget.
+    const snap = await db()
+      .collection('socialPosts')
+      .where('status', '==', 'scheduled')
+      .where('scheduledAt', '<=', nowIso)
+      .limit(20)
+      .get();
+
+    const due = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
+    await processDuePosts(
+      due,
+      async (brandId) => (await db().doc(`brands/${brandId}`).get()).data() as BrandProfile | undefined,
+      async (brandId, platform) => (await db().doc(`brands/${brandId}/socialSecrets/${platform}`).get()).data() as SecretPayload | undefined,
+      async (postId, patch) => {
+        await db().doc(`socialPosts/${postId}`).update(patch);
+      },
+      livePublishAdapter,
+      nowIso,
+      {
+        claimPost: (id, ts) => claimPostTransaction(id, ['scheduled'], ts),
+        saveRefreshedSecret: saveRefreshedSecretDoc,
+        deadlineMs: startMs + SCHEDULER_BUDGET_MS,
+      },
+    );
+  },
+);
 
 /** Public tracked-link redirector (`/l/:code`): ignores preview bots and aggregates one doc per link per day. */
 export const trackRedirect = onRequest({ invoker: 'public' }, async (req, res) => {
