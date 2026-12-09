@@ -224,7 +224,7 @@ export interface PostInsightsMetrics {
 }
 
 export interface PlatformResult {
-  status: 'posted' | 'failed';
+  status: 'started' | 'posted' | 'failed';
   postId?: string;
   postUrl?: string;
   error?: string;

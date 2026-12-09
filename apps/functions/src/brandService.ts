@@ -43,10 +43,13 @@ export function maskSecretSummary(platform: SocialPlatform, secret?: Partial<Sec
   };
 }
 
-/** Determines which platforms still need publishing (skips already-succeeded platforms on retry). */
+/** Determines which platforms still need publishing (skips already-posted or started/timed-out platforms). */
 export function platformsToPublish(post: Pick<SocialPost, 'platforms' | 'scheduledPlatforms' | 'results'>): SocialPlatform[] {
   const targets = post.scheduledPlatforms?.length ? post.scheduledPlatforms : post.platforms;
-  return targets.filter((platform) => post.results?.[platform]?.status !== 'posted');
+  return targets.filter((platform) => {
+    const st = post.results?.[platform]?.status;
+    return st !== 'posted' && st !== 'started';
+  });
 }
 
 /** Computes aggregate post status from per-platform publish outcomes. */
@@ -130,6 +133,13 @@ export function validatePublishNowCandidate(
   }
   if (post.status !== 'scheduled' && post.status !== 'partial' && post.status !== 'failed') {
     return { ok: false, status: 400, error: 'Only approved (scheduled) posts can be published immediately.' };
+  }
+  if (platformsToPublish(post).length === 0) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'All target platforms have already started uploading or completed. Verify live social profiles before retrying.',
+    };
   }
   if (!post.approvedBy) {
     return { ok: false, status: 400, error: 'Post must be approved by a Manager before publishing.' };

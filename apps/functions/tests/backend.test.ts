@@ -208,9 +208,36 @@ describe('Multi-Brand Scheduler (Fail-Closed)', () => {
     );
     expect(runRes.stoppedForBudget).toBe(true);
     expect(runRes.partial).toBe(1);
-    // First save persisted Instagram right after Instagram succeeded, before Facebook ran
-    expect((saves[0].results as Record<string, { status: string }>).instagram.status).toBe('posted');
+    // Save 0 persists the 'started' marker BEFORE Instagram upload begins; Save 1 persists 'posted' before Facebook runs
+    expect((saves[0].results as Record<string, { status: string }>).instagram.status).toBe('started');
     expect((saves[0].results as Record<string, unknown>).facebook).toBeUndefined();
+    expect((saves[1].results as Record<string, { status: string }>).instagram.status).toBe('posted');
+    expect((saves[1].results as Record<string, unknown>).facebook).toBeUndefined();
+
+    // Retrying a timed-out post with an existing 'started' platform skips that platform cleanly
+    const timedOutPost = {
+      ...post1,
+      status: 'failed' as const,
+      approvedBy: 'u-manager',
+      results: {
+        instagram: { status: 'started' as const, at: '2026-12-09T10:00:00Z' },
+        facebook: { status: 'failed' as const, error: 'Temporary error', at: '2026-12-09T10:01:00Z' },
+      },
+    };
+    expect(platformsToPublish(timedOutPost)).toEqual(['facebook']);
+    expect(validatePublishNowCandidate(timedOutPost, fv).ok).toBe(true);
+
+    const allStartedPost = {
+      ...post1,
+      status: 'failed' as const,
+      approvedBy: 'u-manager',
+      results: {
+        instagram: { status: 'started' as const, at: '2026-12-09T10:00:00Z' },
+        facebook: { status: 'started' as const, at: '2026-12-09T10:01:00Z' },
+      },
+    };
+    expect(platformsToPublish(allStartedPost)).toEqual([]);
+    expect(validatePublishNowCandidate(allStartedPost, fv).ok).toBe(false);
 
     // Stuck posting >15 min detection
     expect(

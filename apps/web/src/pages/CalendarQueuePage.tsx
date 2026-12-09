@@ -223,10 +223,19 @@ export default function CalendarQueuePage() {
                     <span
                       key={plat}
                       className={`rounded-lg px-2.5 py-1 font-bold ${
-                        res?.status === 'posted' ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-800'
+                        res?.status === 'posted'
+                          ? 'bg-emerald-50 text-emerald-800'
+                          : res?.status === 'started'
+                            ? 'bg-amber-50 text-amber-800'
+                            : 'bg-rose-50 text-rose-800'
                       }`}
                     >
-                      {plat}: {res?.status === 'posted' ? `posted (${res.postId})` : res?.error || 'failed'}
+                      {plat}:{' '}
+                      {res?.status === 'posted'
+                        ? `posted (${res.postId})`
+                        : res?.status === 'started'
+                          ? 'upload started — verify on platform before retry'
+                          : res?.error || 'failed'}
                     </span>
                   ))}
                 </div>

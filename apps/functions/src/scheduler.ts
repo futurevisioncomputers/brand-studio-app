@@ -84,6 +84,10 @@ export async function processDuePosts(
     const nextResults: Partial<Record<SocialPlatform, PlatformResult>> = { ...post.results };
 
     for (const platform of targets) {
+      if (clock() >= deadlineMs) {
+        stoppedForBudget = true;
+        break;
+      }
       const secret = await loadSecret(post.brandId, platform);
       const stepIso = new Date().toISOString();
       if (!secret?.accessToken) {
@@ -93,6 +97,14 @@ export async function processDuePosts(
           at: stepIso,
         };
       } else {
+        // Save a 'started' marker BEFORE calling external upload APIs so a timed-out/crashed run
+        // cannot re-upload or double-post to this platform on retry.
+        nextResults[platform] = { status: 'started', at: stepIso };
+        await savePostResult(post.id, {
+          results: { ...nextResults },
+          updatedAt: stepIso,
+        });
+
         try {
           const res = await adapter.publish(
             brand,
@@ -103,17 +115,17 @@ export async function processDuePosts(
               ? (patch) => options.saveRefreshedSecret!(post.brandId, platform, patch)
               : undefined,
           );
-          nextResults[platform] = { status: 'posted', postId: res.postId, at: stepIso };
+          nextResults[platform] = { status: 'posted', postId: res.postId, at: new Date().toISOString() };
         } catch (err) {
           nextResults[platform] = {
             status: 'failed',
             error: err instanceof Error ? err.message : String(err),
-            at: stepIso,
+            at: new Date().toISOString(),
           };
         }
       }
 
-      // Persist per-platform result right away so retries never duplicate a platform that already succeeded.
+      // Persist per-platform final result right away so retries skip completed platforms.
       await savePostResult(post.id, {
         results: { ...nextResults },
         updatedAt: new Date().toISOString(),
