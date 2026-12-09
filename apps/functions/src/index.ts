@@ -13,6 +13,7 @@ import {
   SEED_TRACKED_LINKS,
   SOCIAL_PLATFORMS,
   buildMonthlyReportSnapshot,
+  projectPublicBioData,
   toSlug,
   type BrandArticle,
   type BrandProfile,
@@ -119,7 +120,11 @@ function applyAllowedEnquiryCors(
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  const allowed = new Set<string>(envAllowed);
+  const allowed = new Set<string>([
+    'https://fv-brand-studio.web.app',
+    'https://fv-brand-studio.firebaseapp.com',
+    ...envAllowed,
+  ]);
   if (brandWebsite) {
     try {
       allowed.add(new URL(brandWebsite).origin);
@@ -443,6 +448,33 @@ export const trackRedirect = onRequest({ invoker: 'public' }, async (req, res) =
   }
 
   res.redirect(302, redirectUrl);
+});
+
+/** Public read-only Link-in-Bio projection (`/api/publicBio?slug=shaurya-creation`). Zero secrets exposed. */
+export const publicBio = onRequest({ cors: true, invoker: 'public' }, async (req, res) => {
+  try {
+    const rawSlug = String(req.query.slug || req.body?.slug || req.path.split('/').pop() || '').trim();
+    const slug = toSlug(rawSlug);
+    if (!slug) throw new HttpError(400, 'Brand slug is required.');
+
+    let brandSnap = await db().doc(`brands/${slug}`).get();
+    if (!brandSnap.exists) {
+      const bySlug = await db().collection('brands').where('slug', '==', slug).limit(1).get();
+      if (!bySlug.empty) brandSnap = bySlug.docs[0];
+    }
+    if (!brandSnap.exists) throw new HttpError(404, 'Brand mini-site not found.');
+
+    const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+    if (!brand.active) throw new HttpError(404, 'Brand mini-site is inactive.');
+
+    const linksSnap = await db().collection('trackedLinks').where('brandId', '==', brand.id).limit(20).get();
+    const links = linksSnap.docs.map((d) => ({ code: d.id, ...(d.data() as Omit<TrackedLink, 'code'>) }));
+
+    res.set('Cache-Control', 'public, max-age=60, s-maxage=120');
+    res.status(200).json({ ok: true, bio: projectPublicBioData(brand, links) });
+  } catch (err) {
+    sendError(res, err);
+  }
 });
 
 /** Public Link-in-Bio / website enquiry intake with restricted CORS, honeypot, length caps & IP rate limit. */

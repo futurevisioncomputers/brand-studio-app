@@ -1,10 +1,11 @@
-import { useState } from 'react';
-import { buildWhatsAppUrl, type SocialPlatform } from '@brand-studio/shared';
-import { ExternalLink, MessageCircle, MousePointerClick, Plus } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { buildWhatsAppUrl, type LinkInBioItem, type SocialPlatform } from '@brand-studio/shared';
+import { Check, Copy, ExternalLink, MessageCircle, MousePointerClick, Plus, Trash2 } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 
 export default function LinkInBioPage() {
-  const { visibleBrands, activeBrand, trackedLinks, createTrackedLink, recordTrackedClick } = useStudio();
+  const { visibleBrands, activeBrand, trackedLinks, can, updateBrand, createTrackedLink, recordTrackedClick } =
+    useStudio();
   const brand = activeBrand ?? visibleBrands[0];
 
   const [label, setLabel] = useState('');
@@ -14,9 +15,34 @@ export default function LinkInBioPage() {
   const [prefill, setPrefill] = useState('');
   const [platform, setPlatform] = useState<SocialPlatform>('instagram');
 
+  const [whatsappNumber, setWhatsappNumber] = useState('');
+  const [headline, setHeadline] = useState('');
+  const [bioText, setBioText] = useState('');
+  const [ctaLabel, setCtaLabel] = useState('');
+  const [items, setItems] = useState<LinkInBioItem[]>([]);
+  const [newItemTitle, setNewItemTitle] = useState('');
+  const [newItemTag, setNewItemTag] = useState('');
+  const [newItemPrice, setNewItemPrice] = useState('');
+  const [newItemAction, setNewItemAction] = useState('');
+  const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [copiedPublicUrl, setCopiedPublicUrl] = useState(false);
+
+  useEffect(() => {
+    if (!brand) return;
+    setWhatsappNumber(brand.whatsappNumber ?? '');
+    setHeadline(brand.linkInBio.headline);
+    setBioText(brand.linkInBio.bio);
+    setCtaLabel(brand.linkInBio.whatsappCtaLabel);
+    setItems(brand.linkInBio.items);
+    setSavedMsg(null);
+  }, [brand?.id]);
+
   if (!brand) return null;
 
   const brandLinks = trackedLinks.filter((l) => l.brandId === brand.id);
+  const canEditMiniSite = can('edit_brand_settings', brand.id);
+  const publicPath = `/b/${brand.slug}`;
+  const publicUrl = `${typeof window !== 'undefined' ? window.location.origin : 'https://fv-brand-studio.web.app'}${publicPath}`;
 
   function addLink(e: React.FormEvent) {
     e.preventDefault();
@@ -26,7 +52,7 @@ export default function LinkInBioPage() {
       label,
       targetType,
       destinationUrl: destUrl || brand.website,
-      whatsappPhone: phone,
+      whatsappPhone: phone || whatsappNumber,
       prefillMessage: prefill,
       platform,
     });
@@ -35,15 +61,154 @@ export default function LinkInBioPage() {
     setPrefill('');
   }
 
+  function handleAddShowcaseItem() {
+    if (!newItemTitle.trim()) return;
+    const actionVal = newItemAction.trim();
+    const isUrl = /^https?:\/\//i.test(actionVal);
+    const created: LinkInBioItem = {
+      id: `item-${Date.now().toString(36)}`,
+      title: newItemTitle.trim(),
+      ...(newItemTag.trim() ? { tag: newItemTag.trim() } : {}),
+      ...(newItemPrice.trim() ? { priceLabel: newItemPrice.trim() } : {}),
+      ...(actionVal ? (isUrl ? { url: actionVal } : { whatsappText: actionVal }) : {}),
+    };
+    setItems((prev) => [...prev, created]);
+    setNewItemTitle('');
+    setNewItemTag('');
+    setNewItemPrice('');
+    setNewItemAction('');
+  }
+
+  function saveMiniSite(e: React.FormEvent) {
+    e.preventDefault();
+    if (!canEditMiniSite) return;
+    updateBrand(brand.id, {
+      whatsappNumber: whatsappNumber.trim() || undefined,
+      linkInBio: {
+        headline: headline.trim() || brand.name,
+        bio: bioText.trim(),
+        whatsappCtaLabel: ctaLabel.trim() || 'Message on WhatsApp',
+        items,
+      },
+    });
+    setSavedMsg(`Saved live mini-site changes for ${publicPath}`);
+  }
+
+  function copyPublicUrl() {
+    navigator.clipboard?.writeText(publicUrl).catch(() => {});
+    setCopiedPublicUrl(true);
+    window.setTimeout(() => setCopiedPublicUrl(false), 1800);
+  }
+
   return (
     <div className="grid gap-6 lg:grid-cols-5">
       <div className="space-y-5 lg:col-span-3">
         <div>
-          <h1 className="text-xl font-extrabold text-slate-900">Tracked Links & WhatsApp Buttons — {brand.name}</h1>
+          <h1 className="text-xl font-extrabold text-slate-900">Link-in-Bio Mini-Site & Tracked Links — {brand.name}</h1>
           <p className="text-xs text-slate-500">
-            Every post link (`/l/code`) records brand, post & platform before redirecting to your website or WhatsApp chat.
+            Public mini-site at <code>{publicPath}</code> works without sign-in as a client storefront & enquiry page, plus tracked <code>/l/code</code> links.
           </p>
         </div>
+
+        {canEditMiniSite && (
+          <form onSubmit={saveMiniSite} className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3 text-xs">
+            <h2 className="text-sm font-extrabold text-slate-900">Edit Hosted Mini-Site ({publicPath})</h2>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block font-bold text-slate-700">
+                Mini-Site Headline
+                <input
+                  value={headline}
+                  onChange={(e) => setHeadline(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 font-normal text-slate-900"
+                />
+              </label>
+              <label className="block font-bold text-slate-700">
+                Official WhatsApp Number (+91...)
+                <input
+                  placeholder="+919876543210"
+                  value={whatsappNumber}
+                  onChange={(e) => setWhatsappNumber(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 font-normal text-slate-900"
+                />
+              </label>
+            </div>
+            <label className="block font-bold text-slate-700">
+              Bio / Storefront Description
+              <input
+                value={bioText}
+                onChange={(e) => setBioText(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 font-normal text-slate-900"
+              />
+            </label>
+            <label className="block font-bold text-slate-700">
+              WhatsApp CTA Button Text
+              <input
+                value={ctaLabel}
+                onChange={(e) => setCtaLabel(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 font-normal text-slate-900"
+              />
+            </label>
+
+            <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 space-y-2">
+              <p className="font-extrabold text-slate-800">Showcase Cards ({items.length})</p>
+              {items.map((item) => (
+                <div key={item.id} className="flex items-center justify-between gap-2 rounded-lg bg-white px-3 py-2">
+                  <div>
+                    <span className="font-bold text-slate-900">{item.title}</span>
+                    {item.tag && <span className="ml-2 text-slate-500">[{item.tag}]</span>}
+                    {item.priceLabel && <span className="ml-2 font-semibold text-amber-800">{item.priceLabel}</span>}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${item.title}`}
+                    onClick={() => setItems((prev) => prev.filter((x) => x.id !== item.id))}
+                    className="rounded-lg p-1 text-rose-700 hover:bg-rose-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+              <div className="grid gap-2 pt-1 sm:grid-cols-4">
+                <input
+                  placeholder="Card title (e.g. Haldi Saree)"
+                  value={newItemTitle}
+                  onChange={(e) => setNewItemTitle(e.target.value)}
+                  className="rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 sm:col-span-2"
+                />
+                <input
+                  placeholder="Tag (New Drop)"
+                  value={newItemTag}
+                  onChange={(e) => setNewItemTag(e.target.value)}
+                  className="rounded-xl border border-stone-300 bg-white px-2.5 py-1.5"
+                />
+                <input
+                  placeholder="Price (₹3,499)"
+                  value={newItemPrice}
+                  onChange={(e) => setNewItemPrice(e.target.value)}
+                  className="rounded-xl border border-stone-300 bg-white px-2.5 py-1.5"
+                />
+                <input
+                  placeholder="WhatsApp pre-fill text OR https:// link"
+                  value={newItemAction}
+                  onChange={(e) => setNewItemAction(e.target.value)}
+                  className="rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 sm:col-span-3"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddShowcaseItem}
+                  className="inline-flex items-center justify-center gap-1 rounded-xl border border-stone-300 bg-white px-3 py-1.5 font-bold text-slate-800 hover:bg-stone-100"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add Card
+                </button>
+              </div>
+            </div>
+
+            {savedMsg && <p className="font-semibold text-emerald-700">{savedMsg}</p>}
+            <button type="submit" className="rounded-xl bg-teal-700 px-4 py-2 font-bold text-white hover:bg-teal-800">
+              Save Mini-Site Settings
+            </button>
+          </form>
+        )}
 
         <form onSubmit={addLink} className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3 text-xs">
           <h2 className="text-sm font-extrabold text-slate-900">Create Tracked Link / WhatsApp CTA</h2>
@@ -139,13 +304,34 @@ export default function LinkInBioPage() {
         </div>
       </div>
 
-      {/* Live Link-in-Bio / Mini-Site Preview */}
-      <div className="rounded-2xl border border-stone-200 bg-white p-5 lg:col-span-2">
-        <p className="text-xs font-extrabold uppercase tracking-wide text-slate-500">
-          Hosted Link-in-Bio Mini-Site (/b/{brand.slug})
-        </p>
+      {/* Live Public Link-in-Bio / Mini-Site Preview */}
+      <div className="rounded-2xl border border-stone-200 bg-white p-5 lg:col-span-2 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-extrabold uppercase tracking-wide text-slate-500">
+            Hosted Link-in-Bio Mini-Site ({publicPath})
+          </p>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={copyPublicUrl}
+              className="inline-flex items-center gap-1 rounded-lg border border-stone-300 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-stone-50"
+            >
+              {copiedPublicUrl ? <Check className="h-3 w-3 text-emerald-700" /> : <Copy className="h-3 w-3" />}
+              {copiedPublicUrl ? 'Copied' : 'Copy URL'}
+            </button>
+            <a
+              href={publicPath}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-slate-800"
+            >
+              Open Live <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+        </div>
+
         <div
-          className="mt-3 rounded-3xl border border-stone-200 p-5 space-y-4"
+          className="rounded-3xl border border-stone-200 p-5 space-y-4"
           style={{ backgroundColor: brand.creative.backgroundColor }}
         >
           <div className="text-center space-y-1">
@@ -156,20 +342,23 @@ export default function LinkInBioPage() {
               {brand.name.slice(0, 2).toUpperCase()}
             </div>
             <h2 className="text-base font-black" style={{ color: brand.creative.primaryColor }}>
-              {brand.linkInBio.headline}
+              {headline || brand.linkInBio.headline}
             </h2>
-            <p className="text-xs text-slate-600">{brand.linkInBio.bio}</p>
+            <p className="text-xs text-slate-600">{bioText || brand.linkInBio.bio}</p>
           </div>
 
           <div className="space-y-2.5">
-            {brand.linkInBio.items.map((item) => (
+            {items.map((item) => (
               <div
                 key={item.id}
                 className="flex items-center justify-between rounded-2xl border border-stone-200 bg-white p-3 text-xs shadow-xs"
               >
                 <div>
                   <p className="font-bold text-slate-900">{item.title}</p>
-                  {item.tag && <span className="text-[11px] font-semibold text-slate-500">{item.tag}</span>}
+                  <div className="flex gap-1.5">
+                    {item.tag && <span className="text-[11px] font-semibold text-slate-500">{item.tag}</span>}
+                    {item.priceLabel && <span className="text-[11px] font-bold text-amber-800">{item.priceLabel}</span>}
+                  </div>
                 </div>
                 {item.whatsappText ? (
                   <MessageCircle className="h-4 w-4 text-emerald-700" />
@@ -180,13 +369,12 @@ export default function LinkInBioPage() {
             ))}
           </div>
 
-          <button
-            type="button"
+          <div
             className="flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3 text-xs font-extrabold text-white"
             style={{ backgroundColor: brand.creative.primaryColor }}
           >
-            <MessageCircle className="h-4 w-4" /> {brand.linkInBio.whatsappCtaLabel}
-          </button>
+            <MessageCircle className="h-4 w-4" /> {ctaLabel || brand.linkInBio.whatsappCtaLabel}
+          </div>
         </div>
       </div>
     </div>

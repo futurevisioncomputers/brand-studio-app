@@ -391,3 +391,30 @@ export interface ReportSnapshot {
   emailStatus?: 'not_configured' | 'sent' | 'failed';
   emailedTo?: string[];
 }
+
+export interface PublicBioData {
+  id: string;
+  name: string;
+  slug: string;
+  industryLabel: string;
+  website: string;
+  handle: string;
+  cta: string;
+  whatsappNumber?: string;
+  locations?: string[];
+  logoLightUrl?: string;
+  logoDarkUrl?: string;
+  linkInBio: LinkInBioConfig;
+  creative: {
+    primaryColor: string;
+    accentColor: string;
+    backgroundColor: string;
+    headingFont: string;
+    bodyFont: string;
+  };
+  trackedLinks: {
+    code: string;
+    label: string;
+    targetType: 'url' | 'whatsapp';
+  }[];
+}

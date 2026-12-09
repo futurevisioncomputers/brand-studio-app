@@ -187,4 +187,15 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.submit(screen.getByRole('button', { name: /Save Email Automation Settings/i }).closest('form')!);
     expect(await screen.findByText(/Saved 2 client report recipient\(s\)/i)).toBeInTheDocument();
   });
+
+  it('renders public Link-in-Bio mini-site at /b/shaurya-creation without login and lets editors customize showcase items', async () => {
+    render(<App initialPathname="/b/shaurya-creation" />);
+    expect(screen.getByRole('heading', { name: /Shaurya Creation — Designer Ethnic Wear/i })).toBeInTheDocument();
+    expect(screen.getByText(/Haldi & Mehendi Festive Edit/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/Your Name/i), { target: { value: 'Kavita Shah' } });
+    fireEvent.change(screen.getByPlaceholderText(/WhatsApp Number or Email/i), { target: { value: '+91 98989 11223' } });
+    fireEvent.submit(screen.getByPlaceholderText(/Your Name/i).closest('form')!);
+    expect(await screen.findByText(/Thanks Kavita Shah! Your enquiry has been sent to Shaurya Creation/i)).toBeInTheDocument();
+  });
 });

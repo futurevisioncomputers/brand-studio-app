@@ -3,6 +3,7 @@ import type {
   BrandProfile,
   Enquiry,
   MediaMeta,
+  PublicBioData,
   ReportSnapshot,
   ReportTopPost,
   ShopifyProductInput,
@@ -347,5 +348,46 @@ export function buildMonthlyReportSnapshot(
     bestTimeSlot: insights.bestTimeSlot,
     recommendationNote: insights.recommendationNote,
     topPosts: insights.topPosts,
+  };
+}
+
+/** Projects only public-safe brand fields and active tracked links for the unauthenticated `/b/:slug` mini-site. */
+export function projectPublicBioData(
+  brand: BrandProfile,
+  trackedLinks: readonly TrackedLink[] = [],
+): PublicBioData {
+  return {
+    id: brand.id,
+    name: brand.name,
+    slug: brand.slug,
+    industryLabel: brand.industryLabel,
+    website: brand.website,
+    handle: brand.handle,
+    cta: brand.cta,
+    ...(brand.whatsappNumber ? { whatsappNumber: brand.whatsappNumber } : {}),
+    ...(brand.locations?.length ? { locations: brand.locations } : {}),
+    ...(brand.logoLightUrl ? { logoLightUrl: brand.logoLightUrl } : {}),
+    ...(brand.logoDarkUrl ? { logoDarkUrl: brand.logoDarkUrl } : {}),
+    linkInBio: {
+      headline: brand.linkInBio.headline,
+      bio: brand.linkInBio.bio,
+      whatsappCtaLabel: brand.linkInBio.whatsappCtaLabel,
+      items: brand.linkInBio.items.map((item) => ({ ...item })),
+    },
+    creative: {
+      primaryColor: brand.creative.primaryColor,
+      accentColor: brand.creative.accentColor,
+      backgroundColor: brand.creative.backgroundColor,
+      headingFont: brand.creative.headingFont,
+      bodyFont: brand.creative.bodyFont,
+    },
+    trackedLinks: trackedLinks
+      .filter((l) => l.brandId === brand.id)
+      .slice(0, 12)
+      .map((l) => ({
+        code: l.code,
+        label: l.label,
+        targetType: l.targetType,
+      })),
   };
 }

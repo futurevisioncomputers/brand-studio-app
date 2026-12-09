@@ -13,6 +13,7 @@ import EnquiriesPage from './pages/EnquiriesPage';
 import FestivalsCatalogPage from './pages/FestivalsCatalogPage';
 import LinkInBioPage from './pages/LinkInBioPage';
 import PosterQueuePage from './pages/PosterQueuePage';
+import PublicBioPage, { extractPublicBioSlug } from './pages/PublicBioPage';
 import ReportsPage from './pages/ReportsPage';
 import SocialAccountsPage from './pages/SocialAccountsPage';
 import TeamPage from './pages/TeamPage';
@@ -109,7 +110,14 @@ function StudioShell() {
   );
 }
 
-export default function App() {
+export default function App({ initialPathname, initialSearch }: { initialPathname?: string; initialSearch?: string } = {}) {
+  const path = initialPathname ?? (typeof window !== 'undefined' ? window.location.pathname : '/');
+  const search = initialSearch ?? (typeof window !== 'undefined' ? window.location.search : '');
+  const publicBioSlug = extractPublicBioSlug(path, search);
+  if (publicBioSlug) {
+    return <PublicBioPage slug={publicBioSlug} />;
+  }
+
   return (
     <StudioProvider>
       <StudioShell />

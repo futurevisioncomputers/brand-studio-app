@@ -9,6 +9,7 @@ import {
   aggregatePostInsights,
   buildMonthlyReportSnapshot,
   buildUtmUrl,
+  projectPublicBioData,
   buildWhatsAppUrl,
   canAccessBrand,
   canPerformAction,
@@ -325,5 +326,12 @@ describe('Phase 2 ROI & Growth Engine Helpers', () => {
     expect(snapshot.bestTimeSlot).toBe('19:00');
     expect(snapshot.totalTrackedClicks).toBe(42);
     expect(snapshot.totalEnquiries).toBeGreaterThan(0);
+
+    const shaurya = SEED_BRANDS.find((b) => b.id === 'shaurya-creation')!;
+    const bio = projectPublicBioData(shaurya, testLinks);
+    expect(bio.slug).toBe('shaurya-creation');
+    expect(bio.linkInBio.items.length).toBeGreaterThan(0);
+    expect((bio as unknown as Record<string, unknown>).shopifyIntegration).toBeUndefined();
+    expect((bio as unknown as Record<string, unknown>).reportRecipients).toBeUndefined();
   });
 });
