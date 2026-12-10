@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Calendar, Clock, Plus, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Calendar, ChevronLeft, ChevronRight, Clock, Plus, X } from 'lucide-react';
 
 /**
  * Opens the browser's visual calendar/clock/month popup immediately when any part of a
@@ -52,11 +52,265 @@ export function istMonthKeyOffset(monthsOffset = 0): string {
 }
 
 const DEFAULT_TIME_PRESETS = ['09:30', '11:30', '14:00', '18:30', '19:00', '20:30'] as const;
+const WEEKDAY_LABELS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as const;
+const PICKER_HOURS = [
+  { val: '07', label: '7 AM' },
+  { val: '08', label: '8 AM' },
+  { val: '09', label: '9 AM' },
+  { val: '10', label: '10 AM' },
+  { val: '11', label: '11 AM' },
+  { val: '12', label: '12 PM' },
+  { val: '13', label: '1 PM' },
+  { val: '14', label: '2 PM' },
+  { val: '15', label: '3 PM' },
+  { val: '16', label: '4 PM' },
+  { val: '17', label: '5 PM' },
+  { val: '18', label: '6 PM' },
+  { val: '19', label: '7 PM' },
+  { val: '20', label: '8 PM' },
+  { val: '21', label: '9 PM' },
+  { val: '22', label: '10 PM' },
+] as const;
+const PICKER_MINUTES = ['00', '15', '30', '45'] as const;
+
+/**
+ * Interactive Date input with an in-page clickable Calendar popup grid (`type="date"` + visual grid fallback)
+ * so picking a date works visually in every browser and embedded webview.
+ */
+export function DatePickerWithCalendar({
+  value,
+  onChange,
+  ariaLabel = 'Select date',
+}: {
+  value: string;
+  onChange: (nextDateKey: string) => void;
+  ariaLabel?: string;
+}) {
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const initialMonth = value && /^\d{4}-\d{2}/.test(value) ? value.slice(0, 7) : istMonthKeyOffset(0);
+  const [viewMonth, setViewMonth] = useState(initialMonth);
+  const todayKey = istDateKeyOffset(0);
+
+  const calendarGrid = useMemo(() => {
+    const [y, m] = viewMonth.split('-').map(Number);
+    const year = Number.isFinite(y) ? y : 2026;
+    const monthIdx = Number.isFinite(m) ? m - 1 : 11;
+    const firstWeekday = new Date(Date.UTC(year, monthIdx, 1)).getUTCDay();
+    const daysInMonth = new Date(Date.UTC(year, monthIdx + 1, 0)).getUTCDate();
+    const label = new Date(Date.UTC(year, monthIdx, 1)).toLocaleDateString('en-IN', {
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
+    const cells: (null | { day: number; dateKey: string })[] = [];
+    for (let i = 0; i < firstWeekday; i += 1) cells.push(null);
+    for (let d = 1; d <= daysInMonth; d += 1) {
+      cells.push({
+        day: d,
+        dateKey: `${year}-${String(monthIdx + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+      });
+    }
+    return { label, year, monthIdx, cells };
+  }, [viewMonth]);
+
+  function shiftMonth(delta: number) {
+    const d = new Date(Date.UTC(calendarGrid.year, calendarGrid.monthIdx + delta, 1));
+    setViewMonth(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`);
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-1.5">
+        <input
+          type="date"
+          aria-label={ariaLabel}
+          value={value}
+          onClick={(e) => openNativePicker(e.currentTarget)}
+          onChange={(e) => {
+            onChange(e.target.value);
+            if (e.target.value && /^\d{4}-\d{2}/.test(e.target.value)) {
+              setViewMonth(e.target.value.slice(0, 7));
+            }
+          }}
+          className="w-full cursor-pointer rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 hover:border-teal-600"
+        />
+        <button
+          type="button"
+          aria-label="Open calendar grid"
+          onClick={() => {
+            if (value && /^\d{4}-\d{2}/.test(value)) setViewMonth(value.slice(0, 7));
+            setCalendarOpen((o) => !o);
+          }}
+          className={`inline-flex h-10 shrink-0 items-center gap-1 rounded-xl border px-3 text-xs font-bold transition ${
+            calendarOpen
+              ? 'border-teal-700 bg-teal-700 text-white'
+              : 'border-stone-300 bg-stone-50 text-slate-700 hover:border-teal-600 hover:bg-teal-50'
+          }`}
+        >
+          <Calendar className="h-3.5 w-3.5" />
+          <span>Calendar</span>
+        </button>
+      </div>
+
+      {calendarOpen && (
+        <div className="rounded-2xl border border-stone-200 bg-white p-3 shadow-lg space-y-2.5">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              aria-label="Previous calendar month"
+              onClick={() => shiftMonth(-1)}
+              className="rounded-lg border border-stone-200 p-1 text-slate-600 hover:bg-stone-100"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <span className="text-xs font-extrabold text-slate-900">{calendarGrid.label}</span>
+            <button
+              type="button"
+              aria-label="Next calendar month"
+              onClick={() => shiftMonth(1)}
+              className="rounded-lg border border-stone-200 p-1 text-slate-600 hover:bg-stone-100"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-extrabold text-slate-400">
+            {WEEKDAY_LABELS.map((w) => (
+              <span key={w}>{w}</span>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-7 gap-1 text-center">
+            {calendarGrid.cells.map((cell, idx) =>
+              cell ? (
+                <button
+                  key={cell.dateKey}
+                  type="button"
+                  onClick={() => {
+                    onChange(cell.dateKey);
+                    setCalendarOpen(false);
+                  }}
+                  className={`h-8 rounded-lg text-xs font-bold transition ${
+                    value === cell.dateKey
+                      ? 'bg-teal-700 text-white'
+                      : cell.dateKey === todayKey
+                        ? 'border border-teal-500 bg-teal-50 text-teal-900 hover:bg-teal-100'
+                        : 'text-slate-700 hover:bg-stone-100'
+                  }`}
+                >
+                  {cell.day}
+                </button>
+              ) : (
+                <span key={`empty-${idx}`} />
+              ),
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Interactive Time input with an in-page clickable Hour & Minute clock grid (IST).
+ */
+export function TimePickerWithClock({
+  value,
+  onChange,
+  ariaLabel = 'Select time',
+}: {
+  value: string;
+  onChange: (nextTime: string) => void;
+  ariaLabel?: string;
+}) {
+  const [clockOpen, setClockOpen] = useState(false);
+  const currentHour = value && value.includes(':') ? value.slice(0, 2) : '19';
+  const currentMin = value && value.includes(':') ? value.slice(3, 5) : '00';
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-1.5">
+        <input
+          type="time"
+          aria-label={ariaLabel}
+          value={value}
+          onClick={(e) => openNativePicker(e.currentTarget)}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-full cursor-pointer rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 hover:border-teal-600"
+        />
+        <button
+          type="button"
+          aria-label="Open clock time selector"
+          onClick={() => setClockOpen((o) => !o)}
+          className={`inline-flex h-10 shrink-0 items-center gap-1 rounded-xl border px-3 text-xs font-bold transition ${
+            clockOpen
+              ? 'border-slate-900 bg-slate-900 text-white'
+              : 'border-stone-300 bg-stone-50 text-slate-700 hover:border-teal-600 hover:bg-teal-50'
+          }`}
+        >
+          <Clock className="h-3.5 w-3.5" />
+          <span>Time</span>
+        </button>
+      </div>
+
+      {clockOpen && (
+        <div className="rounded-2xl border border-stone-200 bg-white p-3 shadow-lg space-y-2.5">
+          <div>
+            <p className="mb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+              Hour (IST)
+            </p>
+            <div className="grid grid-cols-4 gap-1">
+              {PICKER_HOURS.map((h) => (
+                <button
+                  key={h.val}
+                  type="button"
+                  onClick={() => onChange(`${h.val}:${PICKER_MINUTES.includes(currentMin as '00') ? currentMin : '00'}`)}
+                  className={`rounded-lg py-1.5 text-[11px] font-bold transition ${
+                    currentHour === h.val
+                      ? 'bg-slate-900 text-white'
+                      : 'border border-stone-200 bg-stone-50 text-slate-700 hover:bg-teal-50'
+                  }`}
+                >
+                  {h.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <p className="mb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+              Minutes
+            </p>
+            <div className="grid grid-cols-4 gap-1">
+              {PICKER_MINUTES.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => {
+                    onChange(`${currentHour}:${m}`);
+                    setClockOpen(false);
+                  }}
+                  className={`rounded-lg py-1.5 text-xs font-bold transition ${
+                    currentMin === m
+                      ? 'bg-teal-700 text-white'
+                      : 'border border-stone-200 bg-stone-50 text-slate-700 hover:bg-teal-50'
+                  }`}
+                >
+                  :{m}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 /**
  * Interactive Date & Time selector (IST).
- * Lets users tap quick date chips, click visual Calendar (type="date") or Clock (type="time")
- * pickers instead of typing, while keeping a synced `datetime-local` input for accessibility.
+ * Combines quick date chips, visual Calendar grid (`DatePickerWithCalendar`), visual Clock grid (`TimePickerWithClock`),
+ * and Best Time slot chips while keeping a synced `datetime-local` input for accessibility.
  */
 export function ScheduleDateTimePicker({
   value,
@@ -129,31 +383,25 @@ export function ScheduleDateTimePicker({
         })}
       </div>
 
-      {/* Clickable Visual Date + Time Pickers */}
+      {/* Clickable Visual Calendar Date + Clock Time Pickers */}
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="block space-y-1 text-xs font-bold text-slate-600">
-          <span>Select date (click to open calendar)</span>
-          <input
-            type="date"
-            aria-label="Select publish date"
+        <div className="space-y-1 text-xs font-bold text-slate-600">
+          <span>Select date (Calendar)</span>
+          <DatePickerWithCalendar
             value={datePart}
-            onClick={(e) => openNativePicker(e.currentTarget)}
-            onChange={(e) => updateDate(e.target.value)}
-            className="w-full cursor-pointer rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 hover:border-teal-600"
+            onChange={updateDate}
+            ariaLabel="Select publish date"
           />
-        </label>
+        </div>
 
-        <label className="block space-y-1 text-xs font-bold text-slate-600">
-          <span>Select time in IST (click to pick clock)</span>
-          <input
-            type="time"
-            aria-label="Select publish time"
+        <div className="space-y-1 text-xs font-bold text-slate-600">
+          <span>Select time in IST</span>
+          <TimePickerWithClock
             value={timePart}
-            onClick={(e) => openNativePicker(e.currentTarget)}
-            onChange={(e) => updateTime(e.target.value)}
-            className="w-full cursor-pointer rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 hover:border-teal-600"
+            onChange={updateTime}
+            ariaLabel="Select publish time"
           />
-        </label>
+        </div>
       </div>
 
       {/* Recommended Best Times */}

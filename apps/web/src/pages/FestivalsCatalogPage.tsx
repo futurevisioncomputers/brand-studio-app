@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { CalendarHeart, Plus, ShoppingBag } from 'lucide-react';
 import { BrandAvatar } from '../components/ui/BrandAvatar';
-import { formatShortIstDateChip, istDateKeyOffset, openNativePicker } from '../components/ui/DateTimeControls';
+import { DatePickerWithCalendar, formatShortIstDateChip, istDateKeyOffset } from '../components/ui/DateTimeControls';
 import { InfoTip } from '../components/ui/InfoTip';
 import { EmptyStateCard, Field, SlideOverDrawer } from '../components/ui/StudioControls';
 import { InteractiveToggleCard } from '../components/interactive/StudioOptionCards';
@@ -210,14 +210,7 @@ export default function FestivalsCatalogPage() {
           </Field>
 
           <Field label="Event date" helpId="festivals.eventDate" showHelpIcons={showHelpIcons}>
-            <input
-              type="date"
-              aria-label="Event date"
-              value={festDate}
-              onClick={(e) => openNativePicker(e.currentTarget)}
-              onChange={(e) => setFestDate(e.target.value)}
-              className="w-full cursor-pointer rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 font-semibold text-slate-900 hover:border-teal-600"
-            />
+            <DatePickerWithCalendar value={festDate} onChange={setFestDate} ariaLabel="Event date" />
             <div className="mt-2 flex flex-wrap gap-1.5">
               {[
                 { label: 'Today', key: istDateKeyOffset(0) },

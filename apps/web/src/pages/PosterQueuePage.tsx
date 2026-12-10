@@ -1,7 +1,9 @@
 import { useState } from 'react';
-import { Check, CheckCircle2, Copy, Download, ExternalLink, Hand, MapPin, Music, Pencil, ShieldCheck } from 'lucide-react';
+import { toIstDatetimeLocalValue, toIstIsoString } from '@brand-studio/shared';
+import { CalendarDays, Check, CheckCircle2, Copy, Download, ExternalLink, Hand, MapPin, Music, Pencil, ShieldCheck } from 'lucide-react';
 import { MANUAL_REEL_AUDIO_PRESETS, SocialMediaFrame } from '../components/SocialPostPreview';
 import { BrandAvatar } from '../components/ui/BrandAvatar';
+import { ScheduleDateTimePicker } from '../components/ui/DateTimeControls';
 import { InfoTip } from '../components/ui/InfoTip';
 import { EmptyStateCard, Field } from '../components/ui/StudioControls';
 import { formatHumanSchedule } from '../components/ui/StudioStatus';
@@ -32,6 +34,8 @@ export default function PosterQueuePage() {
   const [cueDrafts, setCueDrafts] = useState<Record<string, string>>({});
   const [savedCueId, setSavedCueId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [reschedulingId, setReschedulingId] = useState<string | null>(null);
+  const [rescheduleDraft, setRescheduleDraft] = useState('');
   const [localGbpChecks, setLocalGbpChecks] = useState<Record<string, string[]>>({});
 
   const queue = posts.filter((p) => p.status === 'manual_queue' && (!activeBrand || p.brandId === activeBrand.id));
@@ -83,10 +87,58 @@ export default function PosterQueuePage() {
                         </span>
                       </div>
                       <h2 className="text-lg font-extrabold text-slate-900">{post.title}</h2>
-                      {post.scheduledAt && (
-                        <p className="text-xs text-slate-500">
-                          Target time: <strong>{formatHumanSchedule(post.scheduledAt)}</strong>
-                        </p>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span>
+                          Target time: <strong>{post.scheduledAt ? formatHumanSchedule(post.scheduledAt) : 'Not set yet'}</strong>
+                        </span>
+                        {can('approve_schedule', post.brandId) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (reschedulingId === post.id) {
+                                setReschedulingId(null);
+                              } else {
+                                setReschedulingId(post.id);
+                                setRescheduleDraft(toIstDatetimeLocalValue(post.scheduledAt));
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-stone-50 px-2 py-0.5 text-[11px] font-bold text-slate-700 hover:border-teal-600 hover:text-teal-900"
+                          >
+                            <CalendarDays className="h-3 w-3" /> Change date &amp; time
+                          </button>
+                        )}
+                      </div>
+                      {reschedulingId === post.id && (
+                        <div className="mt-3 rounded-2xl border border-stone-200 bg-stone-50 p-4 space-y-3">
+                          <ScheduleDateTimePicker
+                            value={rescheduleDraft}
+                            onChange={setRescheduleDraft}
+                            bestTimes={brand?.creative.rulebook.schedule.exactTimes ?? []}
+                            accessibleLabel={`Target date and time for ${post.title}`}
+                          />
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setReschedulingId(null)}
+                              className="rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const iso = toIstIsoString(rescheduleDraft);
+                                if (!iso) return;
+                                updatePost(post.id, { scheduledAt: iso });
+                                setReschedulingId(null);
+                                showToast({ message: `Updated target time to ${formatHumanSchedule(iso)}.` });
+                              }}
+                              className="inline-flex items-center gap-1 rounded-xl bg-teal-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-teal-800"
+                            >
+                              <Check className="h-3.5 w-3.5" /> Save date &amp; time
+                            </button>
+                          </div>
+                        </div>
                       )}
                     </div>
                   </div>

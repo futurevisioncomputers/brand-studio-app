@@ -1,6 +1,8 @@
 import { useState } from 'react';
+import { toIstIsoString } from '@brand-studio/shared';
 import { Cloud, Layers, Sparkles, Terminal, X } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
+import { ScheduleDateTimePicker, istDateKeyOffset } from './ui/DateTimeControls';
 
 export default function AutoGenerateModal({
   onClose,
@@ -21,6 +23,9 @@ export default function AutoGenerateModal({
   const targetBrand = activeBrand ?? visibleBrands[0];
   const [topicPrompt, setTopicPrompt] = useState('');
   const [postCount, setPostCount] = useState(3);
+  const [startAt, setStartAt] = useState(
+    () => `${istDateKeyOffset(1)}T${targetBrand?.creative.rulebook.schedule.exactTimes[0] || '19:00'}`,
+  );
   const [includeArticle, setIncludeArticle] = useState(defaultIncludeArticle);
   const [referencePhotosDir, setReferencePhotosDir] = useState('');
   const [engineMode, setEngineMode] = useState<'cloud' | 'cli_bridge' | 'plugin_pack'>(
@@ -41,6 +46,7 @@ export default function AutoGenerateModal({
       const res = await autoGenerateCampaign(targetBrand.id, {
         topicPrompt,
         postCount,
+        startAt: toIstIsoString(startAt),
         includeArticle,
         mode: engineMode,
         referencePhotosDir,
@@ -123,6 +129,16 @@ export default function AutoGenerateModal({
               />
               Also generate SEO Article
             </label>
+          </div>
+
+          <div className="space-y-1.5 rounded-2xl border border-stone-200 bg-stone-50/70 p-3.5">
+            <p className="text-xs font-bold text-slate-700">Start Date &amp; Time (IST)</p>
+            <ScheduleDateTimePicker
+              value={startAt}
+              onChange={setStartAt}
+              bestTimes={targetBrand.creative.rulebook.schedule.exactTimes}
+              accessibleLabel="Auto-generate start date and time"
+            />
           </div>
 
           <div className="space-y-2">

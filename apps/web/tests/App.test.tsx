@@ -617,9 +617,17 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
     fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
 
-    fireEvent.change(screen.getByLabelText(/Select publish date/i), { target: { value: '2026-12-15' } });
-    fireEvent.change(screen.getByLabelText(/Select publish time/i), { target: { value: '18:30' } });
+    fireEvent.change(screen.getByLabelText(/^Select publish date$/i), { target: { value: '2026-12-15' } });
+    fireEvent.change(screen.getByLabelText(/^Select publish time$/i), { target: { value: '18:30' } });
     expect((screen.getByLabelText(/^Proposed Date & Time$/i) as HTMLInputElement).value).toBe('2026-12-15T18:30');
+
+    // Open in-page visual Calendar grid & Clock picker without relying on native OS popups
+    fireEvent.click(screen.getByRole('button', { name: /Open calendar grid/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^18$/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Open clock time selector/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^7 PM$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^:30$/i }));
+    expect((screen.getByLabelText(/^Proposed Date & Time$/i) as HTMLInputElement).value).toBe('2026-12-18T19:30');
 
     // Also verify Brand Settings TimeSlotsPicker lets users click preset time pills
     fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));

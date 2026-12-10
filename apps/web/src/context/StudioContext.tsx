@@ -344,6 +344,7 @@ interface StudioContextValue {
     input: {
       topicPrompt?: string;
       postCount?: number;
+      startAt?: string;
       includeArticle?: boolean;
       mode?: 'cloud' | 'cli_bridge' | 'plugin_pack';
       referencePhotosDir?: string;
@@ -1423,6 +1424,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     input: {
       topicPrompt?: string;
       postCount?: number;
+      startAt?: string;
       includeArticle?: boolean;
       mode?: 'cloud' | 'cli_bridge' | 'plugin_pack';
       referencePhotosDir?: string;
@@ -1637,11 +1639,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const times = brand.creative.rulebook.schedule.exactTimes.length
       ? brand.creative.rulebook.schedule.exactTimes
       : ['11:30', '19:00'];
+    const baseMs = input.startAt && Number.isFinite(Date.parse(input.startAt)) ? Date.parse(input.startAt) : Date.now() + 86_400_000;
     for (let i = 0; i < count; i += 1) {
       const fmt: SocialFormat = i % 3 === 1 ? 'reel' : i % 2 === 0 ? 'carousel' : 'feed';
       const needsManual = shouldRouteToManualQueue({ format: fmt, requiresManualPost: false }, brand);
-      const dayDate = new Date(Date.now() + (i + 1) * 86_400_000).toISOString().slice(0, 10);
-      const scheduledAt = toIstIsoString(`${dayDate}T${times[i % times.length]}`);
+      const scheduledAt =
+        i === 0 && input.startAt
+          ? input.startAt
+          : toIstIsoString(`${new Date(baseMs + i * 86_400_000).toISOString().slice(0, 10)}T${times[i % times.length]}`);
       createPost({
         brandId: brand.id,
         title: count > 1 ? `${topic} — ${fmt.toUpperCase()} #${i + 1}` : topic,
