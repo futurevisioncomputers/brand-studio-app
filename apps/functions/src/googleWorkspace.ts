@@ -8,6 +8,7 @@ import {
   toSlug,
   type BrandArticle,
   type BrandProfile,
+  type DesignRequest,
   type ReportSnapshot,
   type SocialFormat,
   type SocialPlatform,
@@ -303,7 +304,10 @@ function guessMimeFromUrlOrName(name: string, fallbackType?: string | null): str
   return 'application/octet-stream';
 }
 
-/** Downloads media bytes from Firebase Storage / HTTPS URL and uploads them to Google Drive via multipart v3. */
+/**
+ * Streams media bytes from Firebase Storage / HTTPS URL into Google Drive using `uploadType=resumable`
+ * in 5 MB chunks so large 30-100 MB Reels upload without exceeding memory or Google's 5 MB multipart cap.
+ */
 export async function uploadUrlToGoogleDrive(
   accessToken: string,
   targetFolderId: string,
@@ -316,39 +320,89 @@ export async function uploadUrlToGoogleDrive(
   if (!mediaRes.ok) {
     throw new Error(`Could not fetch media asset for Drive backup (${mediaRes.status}).`);
   }
-  const arrayBuf = await mediaRes.arrayBuffer();
   const mimeType = guessMimeFromUrlOrName(filename, mediaRes.headers.get('content-type'));
+  const declaredLen = Number(mediaRes.headers.get('content-length') || 0);
 
-  const boundary = `bs_drive_${Date.now().toString(36)}`;
-  const metadataPart =
-    `--${boundary}\r\n` +
-    'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
-    `${JSON.stringify({ name: filename, parents: [targetFolderId] })}\r\n` +
-    `--${boundary}\r\n` +
-    `Content-Type: ${mimeType}\r\n\r\n`;
-  const closingPart = `\r\n--${boundary}--`;
-
-  const headBytes = Buffer.from(metadataPart, 'utf8');
-  const fileBytes = Buffer.from(arrayBuf);
-  const tailBytes = Buffer.from(closingPart, 'utf8');
-  const bodyBuffer = Buffer.concat([headBytes, fileBytes, tailBytes]);
-
-  const uploadRes = await f(
-    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink&supportsAllDrives=true',
+  const initRes = await f(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,webViewLink&supportsAllDrives=true',
     {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${accessToken}`,
-        'Content-Type': `multipart/related; boundary=${boundary}`,
-        'Content-Length': String(bodyBuffer.length),
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': mimeType,
+        ...(declaredLen > 0 ? { 'X-Upload-Content-Length': String(declaredLen) } : {}),
       },
-      body: bodyBuffer,
+      body: JSON.stringify({ name: filename, parents: [targetFolderId] }),
     },
   );
-  const uploadBody = await readJsonSafe(uploadRes);
-  if (!uploadRes.ok || !uploadBody.id) {
-    const errMsg = (uploadBody.error as { message?: string } | undefined)?.message || uploadRes.statusText;
-    throw new Error(`Google Drive upload failed (${uploadRes.status}): ${maskSecrets(String(errMsg), secret)}`);
+  if (!initRes.ok) {
+    const errBody = await readJsonSafe(initRes);
+    const errMsg = (errBody.error as { message?: string } | undefined)?.message || initRes.statusText;
+    throw new Error(`Google Drive resumable init failed (${initRes.status}): ${maskSecrets(String(errMsg), secret)}`);
+  }
+  const sessionUri =
+    initRes.headers.get('location') ||
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable';
+
+  const CHUNK_SIZE = 5 * 1024 * 1024; // 5 MiB (exact multiple of 256 KiB required by Drive resumable API)
+  let uploadBody: Record<string, unknown> = {};
+  let offset = 0;
+
+  async function sendChunk(chunkBuf: Uint8Array, start: number, totalOrStar: string): Promise<Response> {
+    const end = start + chunkBuf.byteLength - 1;
+    const putRes = await f(sessionUri, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': mimeType,
+        'Content-Length': String(chunkBuf.byteLength),
+        'Content-Range': `bytes ${start}-${end}/${totalOrStar}`,
+      },
+      body: chunkBuf as unknown as BodyInit,
+    });
+    return putRes;
+  }
+
+  if (mediaRes.body && typeof mediaRes.body.getReader === 'function') {
+    const reader = mediaRes.body.getReader();
+    let pending = Buffer.alloc(0);
+    let doneReading = false;
+    while (!doneReading) {
+      const { value, done } = await reader.read();
+      if (value) {
+        pending = Buffer.concat([pending, Buffer.from(value)]);
+      }
+      if (done) doneReading = true;
+      while (pending.length >= CHUNK_SIZE || (doneReading && pending.length > 0)) {
+        const take = doneReading && pending.length <= CHUNK_SIZE ? pending.length : CHUNK_SIZE;
+        const slice = pending.subarray(0, take);
+        pending = pending.subarray(take);
+        const isLast = doneReading && pending.length === 0;
+        const totalStr = isLast ? String(offset + slice.length) : declaredLen > 0 ? String(declaredLen) : '*';
+        const chunkRes = await sendChunk(slice, offset, totalStr);
+        offset += slice.length;
+        if (chunkRes.status === 308) continue;
+        const chunkJson = await readJsonSafe(chunkRes);
+        if (!chunkRes.ok) {
+          const errMsg = (chunkJson.error as { message?: string } | undefined)?.message || chunkRes.statusText;
+          throw new Error(`Google Drive upload failed (${chunkRes.status}): ${maskSecrets(String(errMsg), secret)}`);
+        }
+        uploadBody = chunkJson;
+      }
+    }
+  } else {
+    const bytes = new Uint8Array(await mediaRes.arrayBuffer());
+    const chunkRes = await sendChunk(bytes, 0, String(bytes.byteLength));
+    uploadBody = await readJsonSafe(chunkRes);
+    if (!chunkRes.ok) {
+      const errMsg = (uploadBody.error as { message?: string } | undefined)?.message || chunkRes.statusText;
+      throw new Error(`Google Drive upload failed (${chunkRes.status}): ${maskSecrets(String(errMsg), secret)}`);
+    }
+  }
+
+  if (!uploadBody.id) {
+    throw new Error('Google Drive resumable upload completed without a file ID.');
   }
 
   return {
@@ -521,7 +575,7 @@ export async function writeSheetValues(
 
   const putRange = encodeURIComponent(`'${tabName}'!A1`);
   const res = await f(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encSheet}/values/${putRange}?valueInputOption=USER_ENTERED`,
+    `https://sheets.googleapis.com/v4/spreadsheets/${encSheet}/values/${putRange}?valueInputOption=RAW`,
     {
       method: 'PUT',
       headers: {
@@ -762,7 +816,7 @@ export async function markBriefRowsGenerated(
   for (const rowNum of rowNumbers) {
     const range = encodeURIComponent(`'Content Briefs'!G${rowNum}`);
     await f(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encSheet}/values/${range}?valueInputOption=USER_ENTERED`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${encSheet}/values/${range}?valueInputOption=RAW`,
       {
         method: 'PUT',
         headers: {
@@ -830,27 +884,77 @@ export interface AutoGenerationInput {
 export interface AutoGenerationResult {
   engine: 'gemini_cloud' | 'rulebook_briefs';
   posts: SocialPost[];
+  designRequests: DesignRequest[];
   articles: BrandArticle[];
 }
 
-function padArticleBodyToRulebookMin(title: string, brand: BrandProfile, keyword: string, body: string): string {
+function hasPublishableSocialMedia(mediaUrl?: string): boolean {
+  const clean = String(mediaUrl || '').trim();
+  if (!clean) return false;
+  if (!/^https?:\/\//i.test(clean)) return false;
+  if (/drive\.google\.com/i.test(clean)) return false;
+  return true;
+}
+
+async function validateOrRegenerateArticleBody(
+  title: string,
+  brand: BrandProfile,
+  keyword: string,
+  body: string,
+  geminiApiKey: string | undefined,
+  f: FetchLike,
+): Promise<{ markdown: string; needsWriting: boolean; needsWritingReason?: string }> {
   let md = sanitizeBannedText(body.trim(), brand.creative.bannedPhrases);
   const minWords = brand.creative.rulebook.articles.minWords || 600;
-  const words = () => (md.trim() ? md.trim().split(/\s+/).length : 0);
-  if (words() >= minWords) return md;
+  const countWords = (text: string) => (text.trim() ? text.trim().split(/\s+/).length : 0);
 
-  const paddingBlocks = [
-    `\n\n## What Makes ${title} Stand Out at ${brand.name}\n\nReaders exploring **${keyword}** want clear, practical guidance instead of vague hype. Across ${brand.industryLabel}, ${brand.name} focuses on real deliverables, transparent guidance, and actionable next steps tailored for audiences in ${brand.branches || 'India'}.`,
-    `\n\n## Step-by-Step Checklist Before You Choose\n\n- Define your goal and timeline around **${keyword}** before comparing options.\n- Review real examples, sample outcomes, or verified portfolio pieces from ${brand.name}.\n- Compare formats, quality benchmarks, and ongoing support cleanly so there are zero surprises.\n- Save this checklist and reach out via ${brand.cta || brand.website || 'our official channel'} when ready.`,
-    `\n\n## Frequently Asked Questions on ${keyword}\n\n### Who is this guide designed for?\nAnyone evaluating ${keyword} who wants verified details, transparent comparisons, and a direct path to get started with ${brand.name}.\n\n### How do I take the next step?\nVisit ${brand.website || brand.name} or message ${brand.handle || brand.name} directly (${brand.cta}) for current availability, batch slots, or sizing details.`,
-  ];
-
-  let idx = 0;
-  while (words() < minWords && idx < paddingBlocks.length * 3) {
-    md += paddingBlocks[idx % paddingBlocks.length];
-    idx += 1;
+  if (countWords(md) < minWords && geminiApiKey?.trim()) {
+    try {
+      const retryPrompt = [
+        `Write a complete, non-repetitive Markdown guide titled "${title}" for ${brand.name} (${brand.industryLabel}).`,
+        `Target SEO keyword: ${keyword}. Minimum word count required: ${minWords} words.`,
+        'Include distinct, practical sections (implementation walkthrough, real examples, comparison table, and FAQs). Never repeat paragraphs.',
+        'Return ONLY JSON: {"markdown":"# ..."}',
+      ].join('\n');
+      const retryRes = await f(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiApiKey.trim())}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: retryPrompt }] }],
+            generationConfig: { responseMimeType: 'application/json' },
+          }),
+        },
+      );
+      if (retryRes.ok) {
+        const retryBody = await readJsonSafe(retryRes);
+        const candidates = Array.isArray(retryBody.candidates)
+          ? (retryBody.candidates as { content?: { parts?: { text?: string }[] } }[])
+          : [];
+        const raw = candidates[0]?.content?.parts?.[0]?.text || '';
+        const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+        if (cleaned.startsWith('{')) {
+          const parsed = JSON.parse(cleaned) as { markdown?: string };
+          if (parsed.markdown && countWords(parsed.markdown) > countWords(md)) {
+            md = sanitizeBannedText(parsed.markdown.trim(), brand.creative.bannedPhrases);
+          }
+        }
+      }
+    } catch {
+      // Keep original non-padded draft and mark needsWriting below.
+    }
   }
-  return sanitizeBannedText(md, brand.creative.bannedPhrases);
+
+  const finalWords = countWords(md);
+  if (finalWords < minWords) {
+    return {
+      markdown: md,
+      needsWriting: true,
+      needsWritingReason: `Too short (${finalWords} words < ${minWords} required), needs writing`,
+    };
+  }
+  return { markdown: md, needsWriting: false };
 }
 
 /** Auto-generates rulebook-checked `pending` SocialPosts and `proposed` BrandArticles. */
@@ -954,7 +1058,10 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
   }
 
   const brandTag = cleanHashtagTag(input.brand.name);
-  const generatedPosts: SocialPost[] = seedTopics.map((seed, idx) => {
+  const generatedPosts: SocialPost[] = [];
+  const designRequests: DesignRequest[] = [];
+
+  seedTopics.forEach((seed, idx) => {
     const aiPost = aiItems?.posts?.[idx];
     const format: SocialFormat =
       aiPost?.format && ['feed', 'carousel', 'reel', 'story'].includes(aiPost.format) ? aiPost.format : seed.format;
@@ -970,6 +1077,31 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
     const fallbackIg = `${title} — curated by ${input.brand.name}.\n\n${input.brand.cta}${input.brand.website ? ` · ${input.brand.website}` : ''}\n\n${tags.join(' ')}`;
     const fallbackFb = `${title} from ${input.brand.name} (${input.brand.industryLabel}).\n\nExplore complete details and message us directly: ${input.brand.cta}${input.brand.website ? ` at ${input.brand.website}` : ''}.`;
     const fallbackLi = `${title} | Key takeaways from ${input.brand.name} in ${input.brand.industryLabel}.\n\n${input.brand.cta}${input.brand.website ? ` — ${input.brand.website}` : ''}`;
+    const instagramCaption = sanitizeBannedText(aiPost?.instagramCaption || fallbackIg, input.brand.creative.bannedPhrases);
+    const facebookText = sanitizeBannedText(aiPost?.facebookText || fallbackFb, input.brand.creative.bannedPhrases);
+    const linkedinText = sanitizeBannedText(aiPost?.linkedinText || fallbackLi, input.brand.creative.bannedPhrases);
+
+    // Path A (Fix 1): Never create a finished SocialPost without real publishable media (Drive viewer links don't work on IG/FB).
+    if (!hasPublishableSocialMedia(seed.mediaUrl)) {
+      designRequests.push({
+        id: `dreq-${Date.now().toString(36)}-${idx}`,
+        brandId: input.brand.id,
+        topic: title,
+        format,
+        targetKeyword: seed.keyword || title,
+        ...(musicCue ? { audioCue: musicCue } : {}),
+        ...(seed.mediaUrl ? { mediaUrl: seed.mediaUrl } : {}),
+        ...(seed.driveFile ? { driveFileId: seed.driveFile.id, driveWebViewLink: seed.driveFile.webViewLink } : {}),
+        captions: { instagramCaption, facebookText, linkedinText },
+        status: 'waiting_for_pc',
+        ...(seed.scheduledAt ? { scheduledAt: seed.scheduledAt } : {}),
+        source: (input.sheetBriefs?.length ?? 0) > 0 ? 'sheet_brief' : 'auto_generate',
+        createdBy: input.createdBy,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      return;
+    }
 
     const candidate: SocialPost = {
       id: `post-auto-${Date.now().toString(36)}-${idx}`,
@@ -982,10 +1114,11 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
       ...(musicCue ? { manualMusicCue: musicCue } : {}),
       rulebookVersion: input.brand.creative.rulebook.version,
       checkedChecklistIds: [],
-      instagramCaption: sanitizeBannedText(aiPost?.instagramCaption || fallbackIg, input.brand.creative.bannedPhrases),
-      facebookText: sanitizeBannedText(aiPost?.facebookText || fallbackFb, input.brand.creative.bannedPhrases),
-      linkedinText: sanitizeBannedText(aiPost?.linkedinText || fallbackLi, input.brand.creative.bannedPhrases),
-      mediaUrls: seed.mediaUrl ? [seed.mediaUrl] : [],
+      searchKeyword: seed.keyword || title,
+      instagramCaption,
+      facebookText,
+      linkedinText,
+      mediaUrls: [seed.mediaUrl],
       ...(seed.driveFile ? { driveFileId: seed.driveFile.id, driveWebViewLink: seed.driveFile.webViewLink } : {}),
       ...(seed.scheduledAt ? { scheduledAt: seed.scheduledAt } : {}),
       results: {},
@@ -994,9 +1127,8 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
       updatedAt: nowIso,
     };
 
-    // Ensure non-checklist automatic rulebook validation passes cleanly; surface note only if scheduling constraints exist.
     evaluateSocialPostRules(candidate, input.brand, input.existingPosts);
-    return candidate;
+    generatedPosts.push(candidate);
   });
 
   const generatedArticles: BrandArticle[] = [];
@@ -1011,6 +1143,14 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
       aiArt?.markdown ||
       `# ${artTitle}\n\n${input.brand.name} presents a practical breakdown of **${keyword}** across ${input.brand.industryLabel}.\n\n## Key Highlights\n\n- Built specifically around ${keyword}\n- Clear recommendations from ${input.brand.name}\n- Next steps: ${input.brand.cta}`;
 
+    const checkedBody = await validateOrRegenerateArticleBody(
+      artTitle,
+      input.brand,
+      keyword,
+      rawMd,
+      input.geminiApiKey,
+      f,
+    );
     generatedArticles.push({
       id: `art-auto-${Date.now().toString(36)}`,
       brandId: input.brand.id,
@@ -1020,7 +1160,10 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
       targetKeyword: keyword,
       secondaryKeywords: Array.isArray(aiArt?.secondaryKeywords) ? aiArt.secondaryKeywords.slice(0, 6) : [input.brand.name, input.brand.industryLabel],
       researchSources: input.brand.website ? [{ url: input.brand.website, quote: `${input.brand.name} official reference` }] : [],
-      markdown: padArticleBodyToRulebookMin(artTitle, input.brand, keyword, rawMd),
+      markdown: checkedBody.markdown,
+      ...(checkedBody.needsWriting
+        ? { needsWriting: true, needsWritingReason: checkedBody.needsWritingReason }
+        : {}),
       status: 'proposed',
       rulebookVersion: input.brand.creative.rulebook.version,
       syndicationLinks: {},
@@ -1030,7 +1173,7 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
     });
   }
 
-  return { engine, posts: generatedPosts, articles: generatedArticles };
+  return { engine, posts: generatedPosts, designRequests, articles: generatedArticles };
 }
 
 /** Picks the next un-used topic from `brand.dailyArticleTopics` (falling back safely by industry). */
@@ -1136,7 +1279,8 @@ export function pickNextDailyPostTopic(
 }
 
 /**
- * Generates 1 daily multi-platform social post queued as `pending` with `scheduledAt` (IST) ready for Manager Approval.
+ * Builds either a `pending` SocialPost (when a valid publishable non-Drive mediaUrl is provided)
+ * or a Path A `DesignRequest` (`waiting_for_pc`) so cloud auto-posts never reach approval without a Canva visual.
  */
 export async function buildDailyScheduledPost(
   brand: BrandProfile,
@@ -1146,9 +1290,10 @@ export async function buildDailyScheduledPost(
     istDateKey?: string;
     createdBy?: string;
     nowIso?: string;
+    mediaUrl?: string;
     fetch?: FetchLike;
   } = {},
-): Promise<SocialPost> {
+): Promise<{ post?: SocialPost; designRequest?: DesignRequest }> {
   const nowIso = options.nowIso ?? new Date().toISOString();
   const topic = pickNextDailyPostTopic(brand, existingPosts);
   const fallbackSlot = brand.creative.rulebook.schedule.exactTimes[0] || '09:30';
@@ -1163,6 +1308,7 @@ export async function buildDailyScheduledPost(
     scheduledAt = toIstIsoString(`${nextDateKey}T${hhmm}:00`) || todaySlotIso;
   }
 
+  const cleanMedia = String(options.mediaUrl || '').trim();
   const gen = await generateAutomatedCampaignContent({
     brand,
     existingPosts,
@@ -1170,15 +1316,42 @@ export async function buildDailyScheduledPost(
     postCount: 1,
     includeArticle: false,
     createdBy: options.createdBy || 'scheduler-daily-post',
+    ...(cleanMedia
+      ? {
+          sheetBriefs: [
+            {
+              rowNumber: 2,
+              scheduledAtRaw: scheduledAt,
+              format: 'feed',
+              topic,
+              keyword: topic,
+              audioCue: '',
+              mediaUrl: cleanMedia,
+            },
+          ],
+        }
+      : {}),
     geminiApiKey: options.geminiApiKey,
     nowIso,
     fetch: options.fetch,
   });
 
-  const post = gen.posts[0];
+  if (gen.posts[0]) {
+    return {
+      post: {
+        ...gen.posts[0],
+        status: 'pending',
+        scheduledAt,
+      },
+    };
+  }
+  const req = gen.designRequests[0];
   return {
-    ...post,
-    status: 'pending',
-    scheduledAt,
+    designRequest: {
+      ...req,
+      status: 'waiting_for_pc',
+      source: 'daily_post',
+      scheduledAt,
+    },
   };
 }

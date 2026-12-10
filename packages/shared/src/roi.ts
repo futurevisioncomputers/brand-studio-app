@@ -299,6 +299,7 @@ export function aggregatePostInsights(
   }
 
   const topPostsByRewards = [...scoredPosts]
+    .filter((p) => p.reach > 0)
     .sort((a, b) => (b.rewardScore ?? 0) - (a.rewardScore ?? 0))
     .slice(0, 5);
   scoredPosts.sort((a, b) => b.score - a.score);

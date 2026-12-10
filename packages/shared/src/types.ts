@@ -275,6 +275,16 @@ export interface BrandProfile {
   autoQueueArticlePinterest?: boolean;
   /** Keyword -> DM automation rules evaluated inside the 15-min scheduler for IG comments. */
   commentAutomationRules?: CommentDmRule[];
+  /** Last Comment-to-DM automation summary & error message surfaced in Settings. */
+  commentAutomationStatus?: {
+    lastRunAt: string;
+    checkedComments: number;
+    sentDms: number;
+    skippedSelf?: number;
+    errors: string[];
+  };
+  /** Timestamp when Instagram comment & messaging permissions were last verified via Test button. */
+  dmPermissionsVerifiedAt?: string;
   reportRecipients?: string[];
   googleWorkspace?: GoogleWorkspaceConfig;
   /** When true, both 15-min auto-scheduler and Publish Now refuse to post for this brand. */
@@ -429,6 +439,9 @@ export interface BrandArticle {
   scheduledPublishAt?: string;
   shopifyArticleId?: string;
   status: ArticleStatus;
+  /** Flagged when AI/fallback draft did not reach rulebook minimum word count (no boilerplate padding). */
+  needsWriting?: boolean;
+  needsWritingReason?: string;
   rulebookVersion?: number;
   syndicationLinks: Partial<Record<ArticleSyndicationTarget, string>>;
   humanScore?: number;
@@ -556,6 +569,29 @@ export interface PublicBioData {
     label: string;
     targetType: 'url' | 'whatsapp';
   }[];
+}
+
+export interface DesignRequest {
+  id: string;
+  brandId: string;
+  topic: string;
+  format: SocialFormat;
+  targetKeyword: string;
+  audioCue?: string;
+  mediaUrl?: string;
+  driveFileId?: string;
+  driveWebViewLink?: string;
+  captions?: {
+    instagramCaption: string;
+    facebookText: string;
+    linkedinText: string;
+  };
+  status: 'waiting_for_pc' | 'completed' | 'failed';
+  scheduledAt?: string;
+  source: 'sheet_brief' | 'daily_post' | 'auto_generate';
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface PluginPackPostInput {

@@ -3,18 +3,23 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   SEED_ARTICLES,
   SEED_BRANDS,
+  SEED_FESTIVALS,
   SEED_POSTS,
   SEED_USERS,
+  aggregatePostInsights,
   buildMonthlyReportSnapshot,
   canPerformAction,
+  evaluateSocialPostRules,
 } from '@brand-studio/shared';
 import { publishArticleViaConnector } from '../src/articleConnectors';
 import { maskSyndicationSummary, pingIndexNow, syndicateArticleToTarget } from '../src/articleSyndication';
-import { matchCommentDmRule, processInstagramCommentAutomationsForBrand } from '../src/commentAutomation';
+import { matchCommentDmRule, processInstagramCommentAutomationsForBrand, testInstagramCommentPermissions } from '../src/commentAutomation';
 import {
   publishToBluesky,
   publishToInstagram,
   publishToLinkedIn,
+  publishToThreads,
+  truncateBlueskyText,
 } from '../src/livePublisher';
 import {
   computePostStatus,
@@ -1223,10 +1228,17 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
               headers: { 'Content-Type': url.endsWith('.mp4') ? 'video/mp4' : 'image/png' },
             });
           }
-          if (url.startsWith('https://www.googleapis.com/upload/drive/v3/files')) {
-            const payloadStr = Buffer.from(init?.body as Buffer).toString('utf8');
-            uploadedNames.push(payloadStr);
-            const id = `drive-file-${uploadedNames.length}`;
+          if (url.startsWith('https://www.googleapis.com/upload/drive/v3/files') && init?.method === 'POST') {
+            const meta = JSON.parse(String(init.body || '{}')) as { name?: string };
+            uploadedNames.push(meta.name || '');
+            return new Response('', {
+              status: 200,
+              headers: { Location: `https://upload.drive.test/session/${uploadedNames.length}` },
+            });
+          }
+          if (url.startsWith('https://upload.drive.test/session/')) {
+            const idx = url.split('/').pop();
+            const id = `drive-file-${idx}`;
             return new Response(
               JSON.stringify({ id, webViewLink: `https://drive.google.com/file/d/${id}/view` }),
               { status: 200 },
@@ -1240,6 +1252,7 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     expect(createdFolders).toEqual(['Images', 'Clips & Reels']);
     expect(driveSummary.patches[0].driveWebViewLink).toContain('drive-file-1');
 
+    // Fix 1 & Fix 5: briefs without publishable HTTPS URL create DesignRequest (waiting_for_pc), never media-less posts, and articles never add filler padding
     const autoRes = await generateAutomatedCampaignContent({
       brand: shaurya,
       existingPosts: [],
@@ -1257,15 +1270,16 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
       ],
     });
     expect(autoRes.engine).toBe('rulebook_briefs');
-    expect(autoRes.posts).toHaveLength(2);
-    expect(autoRes.posts[0].format).toBe('reel');
-    expect(autoRes.posts[0].manualMusicCue).toContain('Trending Instagram Reels audio');
-    expect(autoRes.posts[0].driveFileId).toBe('df-1');
+    expect(autoRes.posts).toHaveLength(0);
+    expect(autoRes.designRequests).toHaveLength(2);
+    expect(autoRes.designRequests[0].status).toBe('waiting_for_pc');
+    expect(autoRes.designRequests[0].format).toBe('reel');
+    expect(autoRes.designRequests[0].driveFileId).toBe('df-1');
     expect(autoRes.articles).toHaveLength(1);
     expect(autoRes.articles[0].status).toBe('proposed');
-    expect(autoRes.articles[0].markdown.split(/\s+/).length).toBeGreaterThanOrEqual(
-      shaurya.creative.rulebook.articles.minWords,
-    );
+    expect(autoRes.articles[0].needsWriting).toBe(true);
+    expect(autoRes.articles[0].needsWritingReason).toContain('Too short');
+    expect(autoRes.articles[0].markdown).not.toContain('Frequently Asked Questions on');
   });
 
   it('cross-posts articles to Hashnode, Dev.to, WordPress, Blogger, Tumblr, Legacy Medium & pings IndexNow', async () => {
@@ -1401,29 +1415,45 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
 
     const sentPayloads: Array<{ recipient?: { comment_id?: string }; message?: { text?: string } }> = [];
     const loggedEnquiries: string[] = [];
+    const failedLogs: string[] = [];
     const nowMs = Date.parse('2026-12-10T12:00:00Z');
     const dmOutcome = await processInstagramCommentAutomationsForBrand(
       fv,
-      { accessToken: 'IGQWRP_TEST_TOKEN_123456', accountId: '17841400', updatedAt: '2026-12-10T00:00:00Z' },
+      { accessToken: 'IGQWRP_TEST_TOKEN_123456', accountId: '17841400', accountLabel: '@futurevisioncomputers', updatedAt: '2026-12-10T00:00:00Z' },
       {
-        hasProcessedComment: async (id) => id === 'c-dup',
+        getCommentState: async (id) =>
+          id === 'c-dup'
+            ? { status: 'sent', attempts: 1 }
+            : id === 'c-exhausted'
+              ? { status: 'failed', attempts: 3 }
+              : null,
         recordProcessedAndEnquiry: async (_comment, _rule, _dmText, enquiry) => {
           loggedEnquiries.push(enquiry.id);
         },
+        recordDmFailure: async (c) => {
+          failedLogs.push(c.id);
+        },
         nowMs,
         fetchImpl: (async (url: string, init?: RequestInit) => {
+          if (url.includes('fields=username')) {
+            return new Response(JSON.stringify({ username: 'futurevisioncomputers' }), { status: 200 });
+          }
           if (url.includes('/media?')) {
             return new Response(
               JSON.stringify({
                 data: [
                   {
                     id: 'm-1',
+                    timestamp: '2026-12-10T08:00:00Z',
                     comments: {
                       data: [
+                        { id: 'c-self', text: 'Comment PYTHON for full syllabus', username: 'futurevisioncomputers', timestamp: '2026-12-10T09:00:00Z' },
                         { id: 'c-new', text: 'PYTHON details please', username: 'rahul_surat', timestamp: '2026-12-10T10:00:00Z' },
                         { id: 'c-dup', text: 'PYTHON', username: 'dup_user', timestamp: '2026-12-10T10:05:00Z' },
+                        { id: 'c-exhausted', text: 'PYTHON', username: 'fail_user', timestamp: '2026-12-10T10:06:00Z' },
                         { id: 'c-old', text: 'PYTHON', username: 'old_user', timestamp: '2026-11-20T10:00:00Z' },
                       ],
+                      paging: { cursors: { after: 'cur-2' } },
                     },
                   },
                 ],
@@ -1431,8 +1461,22 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
               { status: 200 },
             );
           }
+          if (url.includes('/m-1/comments') && url.includes('after=cur-2')) {
+            return new Response(
+              JSON.stringify({
+                data: [
+                  { id: 'c-page2', text: 'PYTHON fee', username: 'page2_user', timestamp: '2026-12-10T10:15:00Z' },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
           if (url.includes('/messages')) {
-            sentPayloads.push(JSON.parse(String(init?.body || '{}')));
+            const parsed = JSON.parse(String(init?.body || '{}')) as { recipient?: { comment_id?: string }; message?: { text?: string } };
+            if (parsed.recipient?.comment_id === 'c-page2') {
+              return new Response(JSON.stringify({ error: { message: 'Missing permission' } }), { status: 403 });
+            }
+            sentPayloads.push(parsed);
             return new Response(JSON.stringify({ message_id: 'mid-1' }), { status: 200 });
           }
           return new Response('{}', { status: 404 });
@@ -1440,13 +1484,16 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
       },
     );
     expect(dmOutcome.sentDms).toBe(1);
-    expect(dmOutcome.skippedDuplicate).toBe(1);
+    expect(dmOutcome.skippedSelf).toBe(1);
+    expect(dmOutcome.skippedDuplicate).toBe(2); // c-dup + c-exhausted
     expect(dmOutcome.skippedExpired).toBe(1);
+    expect(dmOutcome.errors).toHaveLength(1);
+    expect(failedLogs).toEqual(['c-page2']);
     expect(sentPayloads[0]?.recipient?.comment_id).toBe('c-new');
     expect(sentPayloads[0]?.message?.text).toContain('https://fv-brand-studio.web.app/l/fv-py-ig');
     expect(loggedEnquiries).toEqual(['enq-igc-c-new']);
 
-    // Verify Instagram Alt Text + Collaborators + Trial Reel + First Comment
+    // Verify Instagram Reels NEVER receive alt_text
     const igCalls: Array<{ url: string; body: string }> = [];
     const igMock = (async (url: string, init?: RequestInit) => {
       igCalls.push({ url, body: String(init?.body || '') });
@@ -1463,6 +1510,7 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
         ...SEED_POSTS[0],
         format: 'reel',
         mediaUrls: ['https://cdn.test/reel.mp4'],
+        imageAltTexts: ['Should never be sent on Reels'],
         collaborators: ['@nerdit.in'],
         isTrialReel: true,
         firstComment: 'Full syllabus here: https://fv-brand-studio.web.app/l/fv-py-ig',
@@ -1474,6 +1522,7 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     expect(igRes.firstCommentId).toBe('cmt-1');
     expect(igCalls[0].body).toContain('collaborators=');
     expect(igCalls[0].body).toContain('trial_params=');
+    expect(igCalls[0].body).not.toContain('alt_text=');
 
     // Verify LinkedIn PDF Carousel + First Comment
     const liRes = await publishToLinkedIn(
@@ -1539,13 +1588,82 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     expect(built.status).toBe('proposed');
     expect(built.scheduledPublishAt).toBe('2026-12-10T04:30:00.000Z');
 
-    // Daily scheduled social post + Service Account zero-token IAMCredentials fallback
-    const post = await buildDailyScheduledPost(nerdit, SEED_POSTS.filter((p) => p.brandId === 'nerdit'), {
+    // Daily scheduled Path A designRequest + SocialPost with media + Service Account zero-token IAMCredentials fallback
+    const postOrReq = await buildDailyScheduledPost(nerdit, SEED_POSTS.filter((p) => p.brandId === 'nerdit'), {
       nowIso: '2026-12-10T03:00:00Z',
     });
-    expect(post.brandId).toBe('nerdit');
-    expect(post.status).toBe('pending');
-    expect(post.scheduledAt).toBe('2026-12-10T04:00:00.000Z'); // 09:30 IST = 04:00 UTC
+    expect(postOrReq.designRequest?.brandId).toBe('nerdit');
+    expect(postOrReq.designRequest?.status).toBe('waiting_for_pc');
+    expect(postOrReq.designRequest?.scheduledAt).toBe('2026-12-10T04:00:00.000Z'); // 09:30 IST = 04:00 UTC
+
+    const directPost = await buildDailyScheduledPost(nerdit, SEED_POSTS.filter((p) => p.brandId === 'nerdit'), {
+      nowIso: '2026-12-10T03:00:00Z',
+      mediaUrl: 'https://cdn.test/daily-card.png',
+    });
+    expect(directPost.post?.status).toBe('pending');
+    expect(directPost.post?.mediaUrls).toEqual(['https://cdn.test/daily-card.png']);
+
+    // Fix 17: Threads IMAGE waits ~30s and polls container status before threads_publish
+    const thSleeps: number[] = [];
+    let thPolls = 0;
+    const thRes = await publishToThreads(
+      { ...SEED_POSTS[0], mediaUrls: ['https://cdn.test/th.png'], threadsText: 'Threads test' },
+      { accessToken: 'th-tok', accountId: '12345', updatedAt: '2026-12-10T00:00:00Z' },
+      {
+        sleep: async (ms) => {
+          thSleeps.push(ms);
+        },
+        fetch: (async (url: string) => {
+          if (url.endsWith('/threads')) return new Response(JSON.stringify({ id: 'th-c1' }), { status: 200 });
+          if (url.includes('th-c1?fields=status')) {
+            thPolls += 1;
+            return new Response(JSON.stringify({ status: thPolls === 1 ? 'IN_PROGRESS' : 'FINISHED' }), { status: 200 });
+          }
+          if (url.endsWith('/threads_publish')) return new Response(JSON.stringify({ id: 'th-pub-1' }), { status: 200 });
+          return new Response('{}', { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    expect(thRes.postId).toBe('th-pub-1');
+    expect(thSleeps[0]).toBe(30_000);
+    expect(thPolls).toBe(2);
+
+    // Fix 18 & 19: Top by rewards excludes reach=0, SEO keyword checked on line 1, festival guard warns >2d early, Bluesky truncates safely
+    const insSnap = aggregatePostInsights([
+      { ...SEED_POSTS[0], id: 'p-noreach', brandId: 'nerdit', status: 'posted', results: { instagram: { status: 'posted', postId: 'p0', at: '2026-12-01', insights: { reach: 0, saves: 99, shares: 99 } } } },
+      { ...SEED_POSTS[0], id: 'p-reach', brandId: 'nerdit', status: 'posted', results: { instagram: { status: 'posted', postId: 'p1', at: '2026-12-02', insights: { reach: 1000, saves: 10, shares: 5 } } } },
+    ], 'Asia/Kolkata');
+    expect(insSnap.topPostsByRewards.map((p) => p.postId)).toEqual(['p-reach']);
+
+    const seoAndFestEval = evaluateSocialPostRules(
+      {
+        brandId: 'nerdit',
+        title: 'Happy New Year 2027',
+        format: 'reel',
+        platforms: ['instagram'],
+        isFestivalSlot: true,
+        scheduledAt: '2026-12-12T06:42:00Z',
+        searchKeyword: 'python surat',
+        instagramCaption: 'Join our coding batch!\nLearn python surat here.',
+      },
+      nerdit,
+      [],
+      [{ id: 'ny', brandId: 'nerdit', name: 'New Year 2027', date: '2027-01-01', category: 'festival', extraSlots: 1 }],
+    );
+    expect(seoAndFestEval.softWarnings.some((w) => w.includes('first line'))).toBe(true);
+    expect(seoAndFestEval.softWarnings.some((w) => w.includes('more than 2 days'))).toBe(true);
+    expect(truncateBlueskyText('Check this out https://nerdit.in/very-long-path-that-should-not-split-in-half', 25)).toBe('Check this out');
+
+    const permTest = await testInstagramCommentPermissions(
+      { accessToken: 'ig-tok', accountId: '123', updatedAt: '2026-12-10T00:00:00Z' },
+      (async (url: string) => {
+        if (url.includes('fields=id,username')) return new Response(JSON.stringify({ id: '123', username: 'nerdit.in' }), { status: 200 });
+        if (url.includes('/conversations')) return new Response(JSON.stringify({ data: [] }), { status: 403 });
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }) as typeof fetch,
+    );
+    expect(permTest.ok).toBe(false);
+    expect(permTest.message).toContain('instagram_manage_messages');
 
     const saToken = await resolveGoogleWorkspaceAccessToken(
       { authMode: 'service_account', updatedAt: '2026-12-10T00:00:00Z' },

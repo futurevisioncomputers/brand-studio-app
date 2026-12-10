@@ -83,6 +83,7 @@ export default function ComposerPage() {
     visibleBrands,
     activeBrand,
     posts,
+    festivals,
     connections,
     trackedLinks,
     cliBridgeOnline,
@@ -303,6 +304,7 @@ export default function ComposerPage() {
       },
       targetBrand,
       brandPosts,
+      festivals.filter((f) => f.brandId === targetBrand.id),
     );
     return {
       hardErrors: [...base.hardErrors, ...mediaEval.hardErrors],
@@ -312,6 +314,7 @@ export default function ComposerPage() {
     editingPost?.id,
     targetBrand,
     brandPosts,
+    festivals,
     mediaEval,
     title,
     format,

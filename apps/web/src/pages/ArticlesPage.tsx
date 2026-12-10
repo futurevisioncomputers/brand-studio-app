@@ -509,6 +509,11 @@ export default function ArticlesPage() {
                       >
                         {art.coverImageUrl ? 'Cover ✓' : 'Cover missing'} · {embeddedCount} body img
                       </span>
+                      {art.needsWriting && (
+                        <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-900">
+                          Too short · Needs writing
+                        </span>
+                      )}
                       {art.scheduledPublishAt && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-800">
                           <CalendarClock className="h-3 w-3" />

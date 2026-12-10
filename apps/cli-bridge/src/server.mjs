@@ -1,10 +1,12 @@
-import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   APP_ROOT,
+  CANVA_CATALOG_PATH,
+  PATH_A_DEFAULT_TIMEOUT_MS,
   WORKSPACE_ROOT,
   buildArticleDraftPrompt,
   buildAutoCampaignPrompt,
@@ -14,8 +16,10 @@ import {
   executeLocalCliPrompt,
   executeWorkspaceCliJob,
   parseCliJsonResponse,
+  resolvePathAProvider,
   resolveProvider,
   runNerditCraftAudit,
+  validateCanvaPackManifest,
 } from './runner.mjs';
 
 const DEFAULT_PORT = Number(process.env.PORT || 4319);
@@ -115,11 +119,38 @@ function readJsonBody(req, maxBytes = 64 * 1024) {
 export function createCliBridgeServer(deps = {}) {
   const getProviders = deps.detectAvailableProviders ?? detectAvailableProviders;
   const pickProvider = deps.resolveProvider ?? resolveProvider;
+  const pickPathAProvider = deps.resolvePathAProvider ?? resolvePathAProvider;
   const runCli = deps.executeLocalCliPrompt ?? executeLocalCliPrompt;
   const runWorkspaceJob = deps.executeWorkspaceCliJob ?? executeWorkspaceCliJob;
   const auditCraft = deps.runNerditCraftAudit ?? runNerditCraftAudit;
+  const checkCanvaPack = deps.validateCanvaPackManifest ?? ((pack) => validateCanvaPackManifest(pack, deps.canvaCatalogPath ?? CANVA_CATALOG_PATH));
   const packsRoot = deps.packsRoot ?? resolve(APP_ROOT, 'packs');
+  const jobsDir = deps.jobsDir ?? resolve(APP_ROOT, 'apps', 'cli-bridge', '.jobs');
   const jobs = new Map();
+
+  function saveJobRecord(record) {
+    jobs.set(record.id, record);
+    try {
+      mkdirSync(jobsDir, { recursive: true });
+      writeFileSync(resolve(jobsDir, `${record.id}.json`), JSON.stringify(record, null, 2));
+    } catch {
+      // ignore disk write issues in constrained test environments
+    }
+  }
+
+  function loadJobRecord(jobId) {
+    if (jobs.has(jobId)) return jobs.get(jobId);
+    if (!/^[a-z0-9-]+$/i.test(jobId)) return null;
+    const diskPath = resolve(jobsDir, `${jobId}.json`);
+    if (!existsSync(diskPath)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync(diskPath, 'utf8'));
+      jobs.set(jobId, parsed);
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
 
   return createServer(async (req, res) => {
     applyBridgeCors(req, res);
@@ -265,12 +296,11 @@ export function createCliBridgeServer(deps = {}) {
       try {
         const body = await readJsonBody(req);
         const availableProviders = getProviders();
-        const requested = typeof body.provider === 'string' ? body.provider : process.env.CLI_PROVIDER;
-        const provider = pickProvider(requested, availableProviders);
+        const provider = pickPathAProvider(availableProviders);
         if (!provider) {
           sendJson(res, 503, {
             ok: false,
-            error: 'No matching local AI CLI is installed on PATH (codex, claude, or gemini).',
+            error: 'Path A Canva jobs require Claude CLI (`claude`) with Canva + Chrome connectors.',
           });
           return;
         }
@@ -281,23 +311,26 @@ export function createCliBridgeServer(deps = {}) {
         const packDir = resolve(packsRoot, `${brandSlug}-${jobId}`);
         mkdirSync(packDir, { recursive: true });
 
-        const jobRecord = {
+        let jobRecord = {
           id: jobId,
           status: 'running',
           provider,
           brandId: brandSlug,
           packDir,
-          step: 'Running Brand Studio Plugin + NERDIT Social Craft via CLI...',
+          step: 'Starting Path A Canva + NERDIT Social Craft job via Claude...',
           createdAt: new Date().toISOString(),
         };
-        jobs.set(jobId, jobRecord);
+        saveJobRecord(jobRecord);
 
         const prompt = buildPluginPackJobPrompt({ ...body, packDir });
-        void runWorkspaceJob(provider, prompt)
+        void runWorkspaceJob(provider, prompt, PATH_A_DEFAULT_TIMEOUT_MS, (progressStep) => {
+          jobRecord = { ...jobRecord, step: progressStep, updatedAt: new Date().toISOString() };
+          saveJobRecord(jobRecord);
+        })
           .then(async () => {
             const manifestPath = resolve(packDir, 'social-pack.json');
             if (!existsSync(manifestPath)) {
-              jobs.set(jobId, {
+              saveJobRecord({
                 ...jobRecord,
                 status: 'failed',
                 error: 'Plugin job finished without creating social-pack.json inside packDir.',
@@ -306,17 +339,27 @@ export function createCliBridgeServer(deps = {}) {
               return;
             }
             const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+            const canvaCheck = checkCanvaPack(manifest);
+            if (!canvaCheck.ok) {
+              saveJobRecord({
+                ...jobRecord,
+                status: 'failed',
+                error: canvaCheck.error,
+                finishedAt: new Date().toISOString(),
+              });
+              return;
+            }
             const craftAudit = await auditCraft({ posts: Array.isArray(manifest.posts) ? manifest.posts : [] });
-            jobs.set(jobId, {
+            saveJobRecord({
               ...jobRecord,
               status: 'completed',
-              step: 'Pack ready — importing creatives for Manager approval',
+              step: 'Canva pack verified — importing creatives for Manager approval',
               craftAudit,
               finishedAt: new Date().toISOString(),
             });
           })
           .catch((err) => {
-            jobs.set(jobId, {
+            saveJobRecord({
               ...jobRecord,
               status: 'failed',
               error: err instanceof Error ? err.message : 'Plugin pack job failed.',
@@ -337,7 +380,7 @@ export function createCliBridgeServer(deps = {}) {
 
     if (req.method === 'GET' && url.pathname.startsWith('/jobs/')) {
       const jobId = decodeURIComponent(url.pathname.slice('/jobs/'.length)).trim();
-      const job = jobs.get(jobId);
+      const job = loadJobRecord(jobId);
       if (!job) {
         sendJson(res, 404, { ok: false, error: 'Job not found.' });
         return;
@@ -361,6 +404,11 @@ export function createCliBridgeServer(deps = {}) {
           return;
         }
         const pack = JSON.parse(readFileSync(target, 'utf8'));
+        const canvaCheck = checkCanvaPack(pack);
+        if (!canvaCheck.ok) {
+          sendJson(res, 400, { ok: false, error: canvaCheck.error });
+          return;
+        }
         const posts = Array.isArray(pack) ? pack : Array.isArray(pack?.posts) ? pack.posts : [];
         const fileRefs = new Set();
         for (const p of posts) {

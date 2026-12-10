@@ -19,10 +19,10 @@ export default function FestivalsCatalogPage() {
   const [festCategory, setFestCategory] = useState<'festival' | 'admission' | 'batch' | 'sale'>('festival');
   const [extraSlots, setExtraSlots] = useState(2);
 
-  const [prodTitle, setProdTitle] = useState('Royal Maroon Katan Silk Saree');
-  const [prodHandle, setProdHandle] = useState('royal-maroon-katan-silk');
-  const [prodPrice, setProdPrice] = useState('7,800');
-  const [prodTag, setProdTag] = useState('Pure Katan Silk');
+  const [prodTitle, setProdTitle] = useState('');
+  const [prodHandle, setProdHandle] = useState('');
+  const [prodPrice, setProdPrice] = useState('');
+  const [prodTag, setProdTag] = useState('');
   const [inStock, setInStock] = useState(true);
 
   if (!brand) return null;

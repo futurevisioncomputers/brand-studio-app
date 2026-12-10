@@ -8,8 +8,10 @@ import {
   buildPluginPackJobPrompt,
   buildPostDraftPrompt,
   parseCliJsonResponse,
+  resolvePathAProvider,
   resolveProvider,
   runNerditCraftAudit,
+  validateCanvaPackManifest,
 } from '../src/runner.mjs';
 import { createCliBridgeServer, isAllowedBridgeOrigin, resolveSafePackPath } from '../src/server.mjs';
 
@@ -106,6 +108,7 @@ describe('Local CLI Bridge', () => {
         join(tmpPack, 'social-pack.json'),
         JSON.stringify({
           brandId: 'futurevision',
+          templateSource: 'canva:DAFF0SZaqck',
           posts: [
             {
               title: 'Pilot From Pack',
@@ -120,6 +123,13 @@ describe('Local CLI Bridge', () => {
       writeFileSync(join(tmpPack, 'media', 'card.png'), Buffer.from([137, 80, 78, 71]));
 
       expect(() => resolveSafePackPath(tmpPack, '../outside.txt')).toThrow(/Blocked path outside pack/i);
+      expect(validateCanvaPackManifest({ templateSource: 'local:futurevision-brand-kit' }).ok).toBe(false);
+
+      const badPack = mkdtempSync(join(tmpdir(), 'bs-bad-pack-'));
+      writeFileSync(
+        join(badPack, 'social-pack.json'),
+        JSON.stringify({ brandId: 'futurevision', templateSource: 'local:futurevision-brand-kit', posts: [] }),
+      );
 
       const server = createCliBridgeServer({
         detectAvailableProviders: () => ['codex'],
@@ -128,6 +138,14 @@ describe('Local CLI Bridge', () => {
       servers.push(server);
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
       const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+      const rejectedRes = await fetch(`${base}/load-pack`, {
+        method: 'POST',
+        headers: { Origin: 'https://fv-brand-studio.web.app', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ packDir: badPack }),
+      });
+      expect(rejectedRes.status).toBe(400);
+      rmSync(badPack, { recursive: true, force: true });
 
       const loadRes = await fetch(`${base}/load-pack`, {
         method: 'POST',
@@ -177,14 +195,21 @@ describe('Local CLI Bridge', () => {
         packDir: join(tmpPacksRoot, 'demo'),
         postCount: 2,
       });
-      expect(prompt).toContain('brand-studio-plugin/skills/brand-studio/SKILL.md');
-      expect(prompt).toContain('nerdit-social-craft');
+      expect(prompt).toContain('<brief>');
+      expect(prompt).toContain('canva-template-catalog.md');
+      expect(prompt).not.toContain('Canva CLI');
+      expect(resolvePathAProvider(['codex'])).toBeNull();
+      expect(resolvePathAProvider(['codex', 'claude'])).toBe('claude');
 
+      const jobsDir = join(tmpPacksRoot, '.jobs');
       const server = createCliBridgeServer({
-        detectAvailableProviders: () => ['codex'],
-        resolveProvider: () => 'codex',
+        detectAvailableProviders: () => ['claude'],
+        resolveProvider: () => 'claude',
+        resolvePathAProvider: () => 'claude',
         packsRoot: tmpPacksRoot,
-        executeWorkspaceCliJob: async (_provider, jobPrompt) => {
+        jobsDir,
+        executeWorkspaceCliJob: async (_provider, jobPrompt, _timeoutMs, onProgress) => {
+          onProgress?.('Design 1 of 1');
           const match = jobPrompt.match(/Target Output Directory:\s*(.+)/);
           const dir = match ? match[1].trim() : tmpPacksRoot;
           mkdirSync(join(dir, 'media'), { recursive: true });
@@ -193,10 +218,12 @@ describe('Local CLI Bridge', () => {
             join(dir, 'social-pack.json'),
             JSON.stringify({
               brandId: 'futurevision',
+              templateSource: 'canva:DAFF0SZaqck',
               posts: [
                 {
                   title: 'Build 3 Python AI Projects in Surat',
                   format: 'feed',
+                  templateId: 'DAFF0SZaqck',
                   platforms: ['instagram', 'facebook'],
                   instagramCaption: 'Build 3 Python AI apps in Surat.\nDetails at futurevisioncomputers.com',
                   mediaFiles: ['./media/cover.png'],

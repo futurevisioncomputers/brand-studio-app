@@ -71,6 +71,9 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getByText(/Bio page visibility/i)).toBeInTheDocument();
 
     fireEvent.click(within(nav).getByRole('button', { name: /^Festivals & products$/i }));
+    fireEvent.change(screen.getByPlaceholderText(/Royal Maroon Katan Silk Saree/i), {
+      target: { value: 'Royal Maroon Katan Silk Saree' },
+    });
     fireEvent.click(screen.getByRole('button', { name: /Create draft from product/i }));
     expect(screen.getByRole('button', { name: /New Arrival: Royal Maroon Katan Silk Saree/i })).toBeInTheDocument();
   });
@@ -703,7 +706,7 @@ describe('Brand Studio Graphical App', () => {
     expect(await screen.findByText(/Created & connected Google Sheet for NERDIT/i)).toBeInTheDocument();
   });
 
-  it('supports Comment-to-DM rules in Brand Settings, SEO keyword + First Comment + Collabs in Composer, and Reward Rankings', () => {
+  it('supports Comment-to-DM rules in Brand Settings, SEO keyword + First Comment + Collabs in Composer, and Reward Rankings', async () => {
     render(<App />);
     const nav = getSidebarNav();
     fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'futurevision' } });
@@ -711,11 +714,20 @@ describe('Brand Studio Graphical App', () => {
     // 1. Add Comment-to-DM keyword rule in Settings -> 5. Safety & CMS
     fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
     fireEvent.click(screen.getByRole('button', { name: /5\. Safety/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Test IG DM Permissions/i }));
+    expect((await screen.findAllByText(/Verified Instagram comments & DM permissions/i)).length).toBeGreaterThan(0);
     fireEvent.change(screen.getByLabelText(/New comment DM keyword/i), { target: { value: 'PYTHON' } });
     fireEvent.change(screen.getByLabelText(/Private DM message text/i), { target: { value: 'Here is our syllabus: {{link}}' } });
     fireEvent.click(screen.getByRole('button', { name: /\+ Add DM keyword/i }));
     fireEvent.click(screen.getByRole('button', { name: /^Save brand rules$/i }));
     expect(screen.getByText('PYTHON')).toBeInTheDocument();
+
+    // Verify Fix 10: Festivals & Shopify form starts empty (untouched submit creates no post)
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'akruti-sarees' } });
+    fireEvent.click(within(nav).getByRole('button', { name: /^Festivals/i }));
+    expect((screen.getByPlaceholderText(/Royal Maroon Katan Silk Saree/i) as HTMLInputElement).value).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: /Create draft from product/i }));
+    expect(screen.queryByText(/Created draft from/i)).not.toBeInTheDocument();
 
     // 2. Composer SEO keyword, Collaborators, First comment CTA
     fireEvent.click(within(nav).getByRole('button', { name: /^New post$/i }));

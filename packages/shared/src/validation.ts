@@ -4,6 +4,7 @@ import {
   type BrandProfile,
   type ChecklistItem,
   type DayOfWeek,
+  type FestivalEvent,
   type PluginPackPostInput,
   type SocialConnectionSummary,
   type SocialFormat,
@@ -143,6 +144,7 @@ export function evaluateSocialPostRules(
   post: Partial<SocialPost>,
   brand?: BrandProfile,
   existingBrandPosts: readonly SocialPost[] = [],
+  brandFestivals: readonly FestivalEvent[] = [],
 ): ValidationOutcome {
   const hardErrors: string[] = [];
   const softWarnings: string[] = [];
@@ -183,12 +185,13 @@ export function evaluateSocialPostRules(
     hardErrors.push('Instagram allows at most 3 partner collaborator accounts per post.');
   }
 
-  // Zero-cost SEO focus keyword placement checks (Instagram caption/line 1, alt text, Pinterest, Google Business)
+  // Zero-cost SEO focus keyword placement checks (Instagram first line, alt text, Pinterest, Google Business)
   const kw = (post.searchKeyword ?? '').trim().toLowerCase();
   if (kw) {
     const altJoined = (post.imageAltTexts ?? []).join(' ').toLowerCase();
-    if ((post.platforms ?? []).includes('instagram') && ig && !ig.toLowerCase().includes(kw)) {
-      softWarnings.push(`Search keyword "${post.searchKeyword}" is missing from Instagram caption.`);
+    const igFirstLine = (ig.split(/\r?\n/)[0] ?? '').toLowerCase();
+    if ((post.platforms ?? []).includes('instagram') && ig && !igFirstLine.includes(kw)) {
+      softWarnings.push(`Search keyword "${post.searchKeyword}" should appear in the first line of Instagram caption.`);
     }
     if ((post.mediaUrls?.length ?? 0) > 0 && !altJoined.includes(kw)) {
       softWarnings.push(`Search keyword "${post.searchKeyword}" is missing from picture description (alt text).`);
@@ -201,6 +204,27 @@ export function evaluateSocialPostRules(
     }
     if ((post.platforms ?? []).includes('google_business') && !(post.googleBusinessText ?? '').toLowerCase().includes(kw)) {
       softWarnings.push(`Search keyword "${post.searchKeyword}" is missing from Google Business text.`);
+    }
+  }
+
+  // Festival timing guard: warn if a festival slot is scheduled more than 2 days before its festival date
+  if (post.isFestivalSlot && post.scheduledAt && brandFestivals.length > 0) {
+    const schedMs = Date.parse(post.scheduledAt);
+    if (Number.isFinite(schedMs)) {
+      const titleLower = String(post.title || '').toLowerCase();
+      const matchingFest =
+        brandFestivals.find((f) => titleLower.includes(f.name.toLowerCase())) ??
+        brandFestivals
+          .filter((f) => Date.parse(`${f.date}T00:00:00+05:30`) >= schedMs)
+          .sort((a, b) => a.date.localeCompare(b.date))[0];
+      if (matchingFest) {
+        const festStartMs = Date.parse(`${matchingFest.date}T00:00:00+05:30`);
+        if (Number.isFinite(festStartMs) && festStartMs - schedMs > 2 * 86_400_000) {
+          softWarnings.push(
+            `Festival slot is scheduled more than 2 days before "${matchingFest.name}" (${matchingFest.date}).`,
+          );
+        }
+      }
     }
   }
 

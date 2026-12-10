@@ -651,7 +651,7 @@ export async function cloudGenerateDailyArticle(
 
 export async function cloudGenerateDailyPost(
   brandId: string,
-): Promise<{ post: SocialPost; message: string }> {
+): Promise<{ post?: SocialPost; designRequest?: { id: string; topic: string }; message: string }> {
   return callCloudFunction('brandApi', {
     action: 'generate-daily-post',
     brandId,
@@ -666,6 +666,19 @@ export async function cloudTriggerGithubCrosspost(
     action: 'trigger-github-crosspost',
     brandId,
     ...(workflows ? { workflows } : {}),
+  });
+}
+
+export async function cloudTestDmPermissions(brandId: string): Promise<{
+  ok: boolean;
+  username?: string;
+  hasCommentsAccess?: boolean;
+  hasMessagingAccess?: boolean;
+  message: string;
+}> {
+  return callCloudFunction('brandApi', {
+    action: 'test-dm-permissions',
+    brandId,
   });
 }
 

@@ -6,3 +6,5 @@ lib/
 .firebase/
 *.log
 *.tsbuildinfo
+packs/
+apps/cli-bridge/.jobs/

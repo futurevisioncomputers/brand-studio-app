@@ -152,10 +152,26 @@ function withResolvedUrl(
   return { postId, ...(postUrl ? { postUrl } : {}) };
 }
 
-async function downloadBuffer(url: string, f: FetchLike): Promise<Uint8Array> {
+async function downloadBufferWithMeta(url: string, f: FetchLike): Promise<{ bytes: Uint8Array; contentType: string }> {
   const res = await f(url);
   if (!res.ok) throw new Error(`Failed to fetch media asset (HTTP ${res.status}).`);
-  return new Uint8Array(await res.arrayBuffer());
+  const hdrType = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  let contentType = hdrType;
+  if (!contentType || contentType === 'application/octet-stream') {
+    const cleanUrl = url.split('?')[0].toLowerCase();
+    contentType = cleanUrl.endsWith('.png')
+      ? 'image/png'
+      : cleanUrl.endsWith('.webp')
+        ? 'image/webp'
+        : cleanUrl.endsWith('.gif')
+          ? 'image/gif'
+          : 'image/jpeg';
+  }
+  return { bytes: new Uint8Array(await res.arrayBuffer()), contentType };
+}
+
+async function downloadBuffer(url: string, f: FetchLike): Promise<Uint8Array> {
+  return (await downloadBufferWithMeta(url, f)).bytes;
 }
 
 function normalizeCollabs(collaborators?: readonly string[]): string[] {
@@ -840,13 +856,15 @@ export async function publishToThreads(
   deps: PublisherDeps = {},
 ): Promise<{ postId: string; postUrl?: string }> {
   const f = deps.fetch ?? fetch;
+  const sleep = deps.sleep ?? defaultSleep;
   const userId = encodeURIComponent(secret.accountId);
   const text = (post.threadsText || post.linkedinText || post.instagramCaption || post.title).slice(0, 500);
   const primary = post.mediaUrls?.[0];
   const isVid = primary ? isVideoUrl(primary, post) : false;
+  const mediaType = primary ? (isVid ? 'VIDEO' : 'IMAGE') : 'TEXT';
 
   const params = new URLSearchParams({
-    media_type: primary ? (isVid ? 'VIDEO' : 'IMAGE') : 'TEXT',
+    media_type: mediaType,
     text,
     ...(primary ? (isVid ? { video_url: primary } : { image_url: primary }) : {}),
     access_token: secret.accessToken,
@@ -855,13 +873,55 @@ export async function publishToThreads(
   const createBody = await readJson(createRes);
   if (!createRes.ok || !createBody.id) throw apiError('Threads', createRes, createBody, secret);
 
+  const containerId = String(createBody.id);
+  if (mediaType !== 'TEXT') {
+    // Meta Threads docs: wait ~30 seconds and poll container status until FINISHED before threads_publish.
+    await sleep(30_000);
+    let finished = false;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const stRes = await f(
+        `https://graph.threads.net/v1.0/${encodeURIComponent(containerId)}?fields=status,error_message&access_token=${encodeURIComponent(secret.accessToken)}`,
+      );
+      const stBody = await readJson(stRes);
+      if (!stRes.ok || stBody.status === 'FINISHED' || (!stBody.status && stRes.ok)) {
+        finished = true;
+        break;
+      }
+      if (stBody.status === 'ERROR' || stBody.status === 'EXPIRED') {
+        throw new Error(`Threads container ${String(stBody.status)}: ${String(stBody.error_message || 'media processing failed')}`);
+      }
+      await sleep(5_000);
+    }
+    if (!finished) {
+      throw new Error('Threads media container is still processing. Retry Publish Now shortly.');
+    }
+  }
+
   const pubRes = await f(`https://graph.threads.net/v1.0/${userId}/threads_publish`, {
     method: 'POST',
-    body: new URLSearchParams({ creation_id: String(createBody.id), access_token: secret.accessToken }),
+    body: new URLSearchParams({ creation_id: containerId, access_token: secret.accessToken }),
   });
   const pubBody = await readJson(pubRes);
   if (!pubRes.ok || !pubBody.id) throw apiError('Threads', pubRes, pubBody, secret);
   return withResolvedUrl('threads', String(pubBody.id), post.format);
+}
+
+/** Cuts Bluesky text safely on whole Unicode code points without splitting an https:// link in half. */
+export function truncateBlueskyText(raw: string, maxGraphemes = 300): string {
+  const chars = Array.from(String(raw || ''));
+  if (chars.length <= maxGraphemes) return chars.join('');
+  const rough = chars.slice(0, maxGraphemes).join('');
+  // Check if a URL in `raw` crosses the cut boundary; if so, trim before that URL starts.
+  const urlRe = /https?:\/\/[^\s<>()]+/g;
+  let m: RegExpExecArray | null;
+  while ((m = urlRe.exec(raw)) !== null) {
+    const startCharLen = Array.from(raw.slice(0, m.index)).length;
+    const endCharLen = startCharLen + Array.from(m[0]).length;
+    if (startCharLen < maxGraphemes && endCharLen > maxGraphemes) {
+      return raw.slice(0, m.index).trimEnd();
+    }
+  }
+  return rough.trimEnd();
 }
 
 /** Builds UTF-8 byte-offset link facets for AT Protocol (`app.bsky.richtext.facet#link`). */
@@ -889,7 +949,7 @@ export async function publishToBluesky(
   post: SocialPost,
   secret: SecretPayload,
   deps: PublisherDeps = {},
-): Promise<{ postId: string; postUrl?: string }> {
+): Promise<{ postId: string; postUrl?: string; firstCommentWarning?: string }> {
   const f = deps.fetch ?? fetch;
   const sessionRes = await f('https://bsky.social/xrpc/com.atproto.server.createSession', {
     method: 'POST',
@@ -901,26 +961,33 @@ export async function publishToBluesky(
   const did = typeof sessionBody.did === 'string' ? sessionBody.did : '';
   if (!sessionRes.ok || !accessJwt || !did) throw apiError('Bluesky', sessionRes, sessionBody, secret);
 
-  const text = (post.blueskyText || post.linkedinText || post.instagramCaption || post.title).slice(0, 300);
+  const text = truncateBlueskyText(post.blueskyText || post.linkedinText || post.instagramCaption || post.title, 300);
   const facets = extractBlueskyLinkFacets(text);
   const imageUrls = (post.mediaUrls ?? []).filter((u) => !isVideoUrl(u, post)).slice(0, 4);
 
   let embed: Record<string, unknown> | undefined;
+  const droppedWarnings: string[] = [];
   if (imageUrls.length > 0) {
     const uploadedImages: Array<{ alt: string; image: unknown }> = [];
     for (let i = 0; i < imageUrls.length; i += 1) {
-      const bytes = await downloadBuffer(imageUrls[i], f);
+      const { bytes, contentType } = await downloadBufferWithMeta(imageUrls[i], f);
+      if (bytes.byteLength > 1_000_000) {
+        droppedWarnings.push(`Bluesky skipped image #${i + 1} (${Math.round(bytes.byteLength / 1024)} KB > 1 MB limit).`);
+        continue;
+      }
       const blobRes = await f('https://bsky.social/xrpc/com.atproto.repo.uploadBlob', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${accessJwt}`, 'Content-Type': 'image/jpeg' },
+        headers: { Authorization: `Bearer ${accessJwt}`, 'Content-Type': contentType },
         body: bytes as unknown as BodyInit,
       });
       const blobBody = await readJson(blobRes);
       if (blobRes.ok && blobBody.blob) {
         uploadedImages.push({
-          alt: (post.imageAltTexts?.[i] || post.title).slice(0, 300),
+          alt: truncateBlueskyText(post.imageAltTexts?.[i] || post.title, 300),
           image: blobBody.blob,
         });
+      } else {
+        droppedWarnings.push(`Bluesky image #${i + 1} upload rejected (${blobRes.status}).`);
       }
     }
     if (uploadedImages.length > 0) {
@@ -929,7 +996,7 @@ export async function publishToBluesky(
   } else if (post.url) {
     embed = {
       $type: 'app.bsky.embed.external',
-      external: { uri: post.url, title: post.title.slice(0, 120), description: text.slice(0, 200) },
+      external: { uri: post.url, title: truncateBlueskyText(post.title, 120), description: truncateBlueskyText(text, 200) },
     };
   }
 
@@ -950,7 +1017,11 @@ export async function publishToBluesky(
   });
   const recordBody = await readJson(recordRes);
   if (!recordRes.ok || typeof recordBody.uri !== 'string') throw apiError('Bluesky', recordRes, recordBody, secret);
-  return withResolvedUrl('bluesky', recordBody.uri, post.format);
+  const resOut = withResolvedUrl('bluesky', recordBody.uri, post.format);
+  return {
+    ...resOut,
+    ...(droppedWarnings.length > 0 ? { firstCommentWarning: droppedWarnings.join(' ') } : {}),
+  };
 }
 
 /** Creates a live multi-platform PublishAdapter wired to Meta, LinkedIn, Pinterest, YouTube, GBP, Threads & Bluesky. */

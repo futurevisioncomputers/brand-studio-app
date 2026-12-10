@@ -80,6 +80,7 @@ import {
   cloudSyndicateArticle,
   cloudSyncGoogleSheets,
   cloudSyncInsights,
+  cloudTestDmPermissions,
   cloudTriggerGithubCrosspost,
   cloudUpdateArticle,
   cloudUpdateBrand,
@@ -371,7 +372,8 @@ interface StudioContextValue {
     },
   ) => Promise<GoogleWorkspaceConfig>;
   provisionGoogleSheet: (brandId: string, shareEmails?: string[]) => Promise<GoogleWorkspaceConfig>;
-  generateDailyPost: (brandId: string) => Promise<{ post: SocialPost; message: string }>;
+  testDmPermissions: (brandId: string) => Promise<{ ok: boolean; message: string }>;
+  generateDailyPost: (brandId: string) => Promise<{ post?: SocialPost; designRequest?: { id: string; topic: string }; message: string }>;
   disconnectGoogleWorkspace: (brandId: string) => Promise<void>;
   syncBrandToGoogleSheets: (brandId: string) => Promise<{
     syncedTabs: string[];
@@ -1269,10 +1271,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return { article: art, message: `Generated "${art.title}" and scheduled for approval (${nextDay} ${hhmm} IST).` };
   }
 
-  async function generateDailyPost(brandId: string): Promise<{ post: SocialPost; message: string }> {
+  async function generateDailyPost(brandId: string): Promise<{ post?: SocialPost; designRequest?: { id: string; topic: string }; message: string }> {
     if (isFirebaseConfigured) {
       const res = await cloudGenerateDailyPost(brandId);
-      setPosts((prev) => [res.post, ...prev.filter((p) => p.id !== res.post.id)]);
+      if (res.post) {
+        const createdPost = res.post;
+        setPosts((prev) => [createdPost, ...prev.filter((p) => p.id !== createdPost.id)]);
+      }
       return res;
     }
     const brand = brands.find((b) => b.id === brandId);
@@ -1305,6 +1310,19 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     };
     setPosts((prev) => [post, ...prev]);
     return { post, message: `Generated "${post.title}" and scheduled for approval (${nextDay} ${hhmm} IST).` };
+  }
+
+  async function testDmPermissions(brandId: string): Promise<{ ok: boolean; message: string }> {
+    if (isFirebaseConfigured) {
+      const res = await cloudTestDmPermissions(brandId);
+      if (res.ok) {
+        updateBrand(brandId, { dmPermissionsVerifiedAt: new Date().toISOString() });
+      }
+      return res;
+    }
+    const verifiedAt = new Date().toISOString();
+    updateBrand(brandId, { dmPermissionsVerifiedAt: verifiedAt });
+    return { ok: true, message: 'Verified Instagram comments & DM permissions (demo mode).' };
   }
 
   async function triggerGithubCrosspost(brandId: string, workflows?: string[]) {
@@ -1551,6 +1569,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   function importShopifyArrival(brandId: string, product: ShopifyProductInput): SocialPost {
     const brand = brands.find((b) => b.id === brandId);
     if (!brand) throw new Error('Brand not found');
+    const hasShopify = brand.websiteCms.type === 'shopify_blog' || Boolean(brand.shopifyIntegration?.connected);
+    if (!hasShopify) {
+      throw new Error(`${brand.name} does not have Shopify connected — cannot create Shopify product draft.`);
+    }
     const draft = shopifyProductToDraft(product, brand, currentUser.uid);
     const post: SocialPost = {
       ...draft,
@@ -2154,6 +2176,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         saveSyndicationConfig,
         generateDailyArticle,
         generateDailyPost,
+        testDmPermissions,
         triggerGithubCrosspost,
         saveCmsConfig,
         addSyndicationLink,

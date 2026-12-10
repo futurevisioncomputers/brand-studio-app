@@ -168,6 +168,13 @@ service cloud.firestore {
       allow delete: if isBrandAdminOrManager(resource.data.brandId);
     }
 
+    match /designRequests/{requestId} {
+      allow read: if canAccessBrand(resource.data.brandId);
+      allow create: if canAccessBrand(request.resource.data.brandId);
+      allow update: if isBrandAdminOrManager(resource.data.brandId) && request.resource.data.brandId == resource.data.brandId;
+      allow delete: if isBrandAdminOrManager(resource.data.brandId);
+    }
+
     match /publicBios/{slug} {
       allow read: if true;
       allow write: if false;

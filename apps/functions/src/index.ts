@@ -90,7 +90,7 @@ import {
   type ReportEmailSecret,
 } from './insights';
 import { livePublishAdapter } from './livePublisher';
-import { processInstagramCommentAutomationsForBrand } from './commentAutomation';
+import { processInstagramCommentAutomationsForBrand, testInstagramCommentPermissions } from './commentAutomation';
 import {
   dailyClickDocId,
   evaluateRateLimitBucket,
@@ -602,12 +602,48 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
       if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
       const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
       const existingPosts = postsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
-      const post = await buildDailyScheduledPost(brand, existingPosts, {
+      const built = await buildDailyScheduledPost(brand, existingPosts, {
         geminiApiKey: wsSecret?.geminiApiKey,
         createdBy: user.uid,
       });
-      await db().doc(`socialPosts/${post.id}`).set(post);
-      res.status(200).json({ ok: true, post, message: `Generated "${post.title}" and scheduled for approval.` });
+      if (built.post) {
+        await db().doc(`socialPosts/${built.post.id}`).set(built.post);
+        res.status(200).json({ ok: true, post: built.post, message: `Generated "${built.post.title}" and scheduled for approval.` });
+        return;
+      }
+      if (built.designRequest) {
+        await db().doc(`designRequests/${built.designRequest.id}`).set(built.designRequest);
+        res.status(200).json({
+          ok: true,
+          designRequest: built.designRequest,
+          message: `Queued Path A design request "${built.designRequest.topic}" (waiting for PC Canva job).`,
+        });
+        return;
+      }
+      throw new HttpError(500, 'Could not build daily post or design request.');
+    }
+
+    if (req.body?.action === 'test-dm-permissions') {
+      await requireAction(req.headers.authorization, 'manage_connections', brandId);
+      const igSnap = await db().doc(`brands/${brandId}/socialSecrets/instagram`).get();
+      if (!igSnap.exists) {
+        res.status(400).json({ ok: false, message: 'Connect Instagram first before testing DM permissions.' });
+        return;
+      }
+      const igSecret = igSnap.data() as { accessToken?: string; accountId?: string; accountLabel?: string; updatedAt?: string };
+      const testRes = await testInstagramCommentPermissions({
+        accessToken: igSecret.accessToken || '',
+        accountId: igSecret.accountId || '',
+        accountLabel: igSecret.accountLabel,
+        updatedAt: igSecret.updatedAt || new Date().toISOString(),
+      });
+      if (testRes.ok) {
+        await db().doc(`brands/${brandId}`).update({
+          dmPermissionsVerifiedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      res.status(testRes.ok ? 200 : 400).json(testRes);
       return;
     }
 
@@ -904,10 +940,12 @@ export const runScheduledSocialPosts = onSchedule(
         const igSecret = await loadSecretOnce(b.id, 'instagram');
         if (!igSecret?.accessToken || !igSecret?.accountId) continue;
         try {
-          await processInstagramCommentAutomationsForBrand(b, igSecret, {
-            hasProcessedComment: async (commentId) => {
+          const dmRes = await processInstagramCommentAutomationsForBrand(b, igSecret, {
+            getCommentState: async (commentId) => {
               const snap = await db().doc(`brands/${b.id}/dmLog/${commentId}`).get();
-              return snap.exists;
+              if (!snap.exists) return null;
+              const d = snap.data() as { status?: 'sent' | 'failed'; attempts?: number };
+              return { status: d.status || 'sent', attempts: d.attempts ?? 1 };
             },
             recordProcessedAndEnquiry: async (comment, rule, dmText, enquiry) => {
               const batch = db().batch();
@@ -917,14 +955,52 @@ export const runScheduledSocialPosts = onSchedule(
                 ruleId: rule.id,
                 keyword: rule.keyword,
                 dmText,
+                status: 'sent',
                 sentAt: new Date().toISOString(),
               });
               batch.set(db().doc(`enquiries/${enquiry.id}`), enquiry);
               await batch.commit();
             },
+            recordDmFailure: async (comment, rule, errorMsg) => {
+              const ref = db().doc(`brands/${b.id}/dmLog/${comment.id}`);
+              const prev = await ref.get();
+              const prevAttempts = prev.exists ? Number((prev.data() as { attempts?: number })?.attempts ?? 0) : 0;
+              await ref.set(
+                {
+                  commentId: comment.id,
+                  mediaId: comment.mediaId,
+                  ruleId: rule.id,
+                  keyword: rule.keyword,
+                  status: 'failed',
+                  attempts: prevAttempts + 1,
+                  lastError: errorMsg,
+                  lastAttemptAt: new Date().toISOString(),
+                },
+                { merge: true },
+              );
+            },
+          });
+          await db().doc(`brands/${b.id}`).update({
+            commentAutomationStatus: {
+              lastRunAt: nowIso,
+              checkedComments: dmRes.checkedComments,
+              sentDms: dmRes.sentDms,
+              skippedSelf: dmRes.skippedSelf,
+              errors: dmRes.errors.slice(0, 10),
+            },
           });
         } catch (err) {
-          console.warn(`Comment-to-DM poll failed for ${b.id}:`, err instanceof Error ? err.message : err);
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn(`Comment-to-DM poll failed for ${b.id}:`, msg);
+          await db().doc(`brands/${b.id}`).update({
+            commentAutomationStatus: {
+              lastRunAt: nowIso,
+              checkedComments: 0,
+              sentDms: 0,
+              skippedSelf: 0,
+              errors: [msg.slice(0, 180)],
+            },
+          }).catch(() => {});
         }
       }
     }
@@ -1011,41 +1087,44 @@ export const runScheduledSocialPosts = onSchedule(
           if (!b.googleWorkspace?.connected) continue;
           try {
             if (b.googleWorkspace.autoGenerateFromBriefs && b.googleWorkspace.spreadsheetId) {
-              const secret = await loadGoogleWorkspaceSecret(b.id);
-              if (secret && (secret.accessToken || secret.refreshToken)) {
-                const token = await resolveGoogleWorkspaceAccessToken(secret, {
-                  onSecretRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(b.id, patch),
+              const secret = (await loadGoogleWorkspaceSecret(b.id)) ?? {
+                authMode: 'service_account',
+                updatedAt: nowIso,
+              };
+              const token = await resolveGoogleWorkspaceAccessToken(secret, {
+                allowServiceAccountFallback: true,
+                onSecretRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(b.id, patch),
+              });
+              await ensureSpreadsheetTabs(token, b.googleWorkspace.spreadsheetId, fetch, secret);
+              const readyBriefs = await readReadyBriefsFromSheet(token, b.googleWorkspace.spreadsheetId, fetch);
+              if (readyBriefs.length > 0) {
+                const existingSnap = await db().collection('socialPosts').where('brandId', '==', b.id).get();
+                const existingPosts = existingSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
+                const driveFiles = b.googleWorkspace.driveFolderId
+                  ? await listDriveMediaFiles(token, b.googleWorkspace.driveFolderId, fetch, secret)
+                  : [];
+                const gen = await generateAutomatedCampaignContent({
+                  brand: b,
+                  existingPosts,
+                  topicPrompt: readyBriefs[0].topic,
+                  postCount: readyBriefs.length,
+                  includeArticle: true,
+                  createdBy: 'scheduler-nightly',
+                  driveFiles,
+                  sheetBriefs: readyBriefs,
+                  geminiApiKey: secret.geminiApiKey,
                 });
-                await ensureSpreadsheetTabs(token, b.googleWorkspace.spreadsheetId, fetch, secret);
-                const readyBriefs = await readReadyBriefsFromSheet(token, b.googleWorkspace.spreadsheetId, fetch);
-                if (readyBriefs.length > 0) {
-                  const existingSnap = await db().collection('socialPosts').where('brandId', '==', b.id).get();
-                  const existingPosts = existingSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
-                  const driveFiles = b.googleWorkspace.driveFolderId
-                    ? await listDriveMediaFiles(token, b.googleWorkspace.driveFolderId, fetch, secret)
-                    : [];
-                  const gen = await generateAutomatedCampaignContent({
-                    brand: b,
-                    existingPosts,
-                    topicPrompt: readyBriefs[0].topic,
-                    postCount: readyBriefs.length,
-                    includeArticle: true,
-                    createdBy: 'scheduler-nightly',
-                    driveFiles,
-                    sheetBriefs: readyBriefs,
-                    geminiApiKey: secret.geminiApiKey,
-                  });
-                  const batch = db().batch();
-                  for (const p of gen.posts) batch.set(db().doc(`socialPosts/${p.id}`), p);
-                  for (const a of gen.articles) batch.set(db().doc(`articles/${a.id}`), a);
-                  await batch.commit();
-                  await markBriefRowsGenerated(
-                    token,
-                    b.googleWorkspace.spreadsheetId,
-                    readyBriefs.slice(0, gen.posts.length).map((r) => r.rowNumber),
-                    fetch,
-                  );
-                }
+                const batch = db().batch();
+                for (const p of gen.posts) batch.set(db().doc(`socialPosts/${p.id}`), p);
+                for (const dr of gen.designRequests) batch.set(db().doc(`designRequests/${dr.id}`), dr);
+                for (const a of gen.articles) batch.set(db().doc(`articles/${a.id}`), a);
+                await batch.commit();
+                await markBriefRowsGenerated(
+                  token,
+                  b.googleWorkspace.spreadsheetId,
+                  readyBriefs.slice(0, gen.posts.length + gen.designRequests.length).map((r) => r.rowNumber),
+                  fetch,
+                );
               }
             }
             if (b.googleWorkspace.autoBackupMediaToDrive && b.googleWorkspace.driveFolderId) {
@@ -1068,18 +1147,28 @@ export const runScheduledSocialPosts = onSchedule(
           const b = { id: bd.id, ...(bd.data() as Omit<BrandProfile, 'id'>) };
           if (!b.active || b.publishingPaused) continue;
           try {
-            const pSnap = await db().collection('socialPosts').where('brandId', '==', b.id).get();
+            const [pSnap, dSnap] = await Promise.all([
+              db().collection('socialPosts').where('brandId', '==', b.id).get(),
+              db().collection('designRequests').where('brandId', '==', b.id).get(),
+            ]);
             const existingPosts = pSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
-            const alreadyToday = existingPosts.some(
-              (p) => p.createdBy === 'scheduler-daily-post' && istDayAndTime(p.createdAt)?.dateKey === istDateKey,
-            );
+            const alreadyToday =
+              existingPosts.some(
+                (p) => p.createdBy === 'scheduler-daily-post' && istDayAndTime(p.createdAt)?.dateKey === istDateKey,
+              ) ||
+              dSnap.docs.some(
+                (d) =>
+                  String(d.data()?.source || '') === 'daily_post' &&
+                  istDayAndTime(String(d.data()?.createdAt || ''))?.dateKey === istDateKey,
+              );
             if (!alreadyToday) {
               const wsSec = await loadGoogleWorkspaceSecret(b.id);
-              const dailyPost = await buildDailyScheduledPost(b, existingPosts, {
+              const built = await buildDailyScheduledPost(b, existingPosts, {
                 geminiApiKey: wsSec?.geminiApiKey,
                 istDateKey,
               });
-              await db().doc(`socialPosts/${dailyPost.id}`).set(dailyPost);
+              if (built.post) await db().doc(`socialPosts/${built.post.id}`).set(built.post);
+              if (built.designRequest) await db().doc(`designRequests/${built.designRequest.id}`).set(built.designRequest);
             }
           } catch (err) {
             console.warn(`Daily social post auto-generation failed for ${b.id}:`, err instanceof Error ? err.message : err);
@@ -2171,13 +2260,18 @@ export const workspaceApi = onRequest(
         for (const p of generated.posts) {
           batch.set(db().doc(`socialPosts/${p.id}`), p);
         }
+        for (const dr of generated.designRequests) {
+          batch.set(db().doc(`designRequests/${dr.id}`), dr);
+        }
         for (const a of generated.articles) {
           batch.set(db().doc(`articles/${a.id}`), a);
         }
         await batch.commit();
 
         if (accessToken && brand.googleWorkspace?.spreadsheetId && sheetBriefs.length > 0) {
-          const consumedRows = sheetBriefs.slice(0, generated.posts.length).map((b) => b.rowNumber);
+          const consumedRows = sheetBriefs
+            .slice(0, generated.posts.length + generated.designRequests.length)
+            .map((b) => b.rowNumber);
           await markBriefRowsGenerated(accessToken, brand.googleWorkspace.spreadsheetId, consumedRows, fetch).catch(() => {});
         }
         if (brand.googleWorkspace?.connected && brand.googleWorkspace.spreadsheetId) {
@@ -2188,6 +2282,7 @@ export const workspaceApi = onRequest(
           ok: true,
           engine: generated.engine,
           posts: generated.posts,
+          designRequests: generated.designRequests,
           articles: generated.articles,
         });
         return;

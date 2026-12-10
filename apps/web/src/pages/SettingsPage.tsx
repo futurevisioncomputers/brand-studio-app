@@ -970,7 +970,12 @@ export default function SettingsPage() {
                 />
               </Field>
             </div>
-            <Field label="Optional Gemini API Key (24x7 Cloud AI)" helpId="settings.gwGeminiKey" showHelpIcons={showHelpIcons}>
+            <Field
+              label="Optional Gemini API Key (24x7 Cloud AI)"
+              helpId="settings.gwGeminiKey"
+              showHelpIcons={showHelpIcons}
+              hint="Note: Google may use free-tier Gemini API prompts to improve products. Use local PC CLI Bridge (Claude/Codex) for private drafts."
+            >
               <input
                 type="password"
                 placeholder={

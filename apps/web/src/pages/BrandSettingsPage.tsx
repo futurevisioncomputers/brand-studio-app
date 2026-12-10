@@ -225,7 +225,7 @@ const DAY_SHORT: Record<DayOfWeek, string> = {
 };
 
 export default function BrandSettingsPage() {
-  const { visibleBrands, activeBrand, currentUser, updateBrand, showHelpIcons, showToast } = useStudio();
+  const { visibleBrands, activeBrand, currentUser, updateBrand, testDmPermissions, showHelpIcons, showToast } = useStudio();
   const brand = activeBrand ?? visibleBrands[0];
 
   const [activeSection, setActiveSection] = useState<SettingsTab>('identity');
@@ -270,6 +270,8 @@ export default function BrandSettingsPage() {
   const [newDmKw, setNewDmKw] = useState('');
   const [newDmText, setNewDmText] = useState('');
   const [newDmCode, setNewDmCode] = useState('');
+  const [dmTestBusy, setDmTestBusy] = useState(false);
+  const [dmTestMsg, setDmTestMsg] = useState<string | null>(null);
   const [savedVersion, setSavedVersion] = useState<number | null>(null);
 
   useEffect(() => {
@@ -932,12 +934,52 @@ export default function BrandSettingsPage() {
 
           {/* Traffic Growth: First Comment + Comment-to-DM Keyword Automation */}
           <div className="space-y-4 rounded-2xl border border-stone-200 bg-stone-50 p-5">
-            <div>
-              <h3 className="text-sm font-extrabold text-slate-900">Comment-to-DM Keyword Automation &amp; First Comment</h3>
-              <p className="mt-0.5 text-xs text-slate-600">
-                Runs inside your existing 15-minute scheduler (zero extra cron jobs; Instagram allows 1 private reply per comment within 7 days).
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">Comment-to-DM Keyword Automation &amp; First Comment</h3>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  Runs inside your existing 15-minute scheduler (zero extra cron jobs; Instagram allows 1 private reply per comment within 7 days).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={dmTestBusy}
+                onClick={async () => {
+                  setDmTestBusy(true);
+                  setDmTestMsg(null);
+                  try {
+                    const res = await testDmPermissions(brand.id);
+                    setDmTestMsg(res.message);
+                    showToast({ message: res.message });
+                  } catch (err) {
+                    setDmTestMsg(err instanceof Error ? err.message : 'Instagram permission check failed.');
+                  } finally {
+                    setDmTestBusy(false);
+                  }
+                }}
+                className="rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-stone-100 disabled:opacity-50"
+              >
+                {dmTestBusy ? 'Testing…' : brand.dmPermissionsVerifiedAt ? 'Permissions Tested ✓' : 'Test IG DM Permissions'}
+              </button>
             </div>
+            {(dmTestMsg || brand.commentAutomationStatus) && (
+              <div className="rounded-xl border border-stone-200 bg-white p-3 text-xs space-y-1">
+                {dmTestMsg && <p className="font-semibold text-teal-800">{dmTestMsg}</p>}
+                {brand.commentAutomationStatus && (
+                  <>
+                    <p className="font-semibold text-slate-700">
+                      Last DM Run: {brand.commentAutomationStatus.checkedComments} checked · {brand.commentAutomationStatus.sentDms} sent
+                      {brand.commentAutomationStatus.skippedSelf ? ` · ${brand.commentAutomationStatus.skippedSelf} own-brand skipped` : ''}
+                    </p>
+                    {brand.commentAutomationStatus.errors.length > 0 && (
+                      <p className="font-semibold text-rose-700">
+                        DM Error: {brand.commentAutomationStatus.errors[0]}
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
 
             <Field label="Default First Comment Template (optional)" helpId="composer.firstComment" showHelpIcons={showHelpIcons}>
               <input
