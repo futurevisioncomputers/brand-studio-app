@@ -358,12 +358,14 @@ describe('Brand Studio Graphical App', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.getByRole('heading', { name: /Pack Imported Cohort Post/i })).toBeInTheDocument();
-    const stored = JSON.parse(window.localStorage.getItem('brand-studio:local-state:v5') || '{}');
-    const imported = (stored.posts || []).find((p: { title?: string }) => p.title === 'Pack Imported Cohort Post');
-    expect(imported).toBeDefined();
-    expect(imported.status).toBe('pending');
-    expect(imported.scheduledAt).toBe('2026-12-11T13:30:00.000Z');
-    expect(imported.mediaUrls.length).toBe(1);
+    await waitFor(() => {
+      const stored = JSON.parse(window.localStorage.getItem('brand-studio:local-state:v5') || '{}');
+      const imported = (stored.posts || []).find((p: { title?: string }) => p.title === 'Pack Imported Cohort Post');
+      expect(imported).toBeDefined();
+      expect(imported.status).toBe('pending');
+      expect(imported.scheduledAt).toBe('2026-12-11T13:30:00.000Z');
+      expect(imported.mediaUrls.length).toBe(1);
+    });
   });
 
   it('edits an existing Calendar & Queue post in Propose Post with all fields hydrated and auto-fills Reel manual audio cue', async () => {
