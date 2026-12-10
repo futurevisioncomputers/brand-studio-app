@@ -106,7 +106,193 @@ export async function publishToNerditImport(
   };
 }
 
-/** Commits a Markdown post to a Future Vision / client GitHub Pages repository via GitHub Contents API. */
+interface GitHubCommitParams {
+  owner: string;
+  repo: string;
+  branch: string;
+  filePath: string;
+  contentBase64: string;
+  message: string;
+  headers: Record<string, string>;
+  secret: WebsiteCmsSecret;
+  f: FetchLike;
+}
+
+/** Reads any existing blob SHA on GitHub Contents API and commits/updates one file cleanly. */
+async function commitGitHubFile(params: GitHubCommitParams): Promise<{ commitUrl?: string }> {
+  const { owner, repo, branch, filePath, contentBase64, message, headers, secret, f } = params;
+  const contentsUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}`;
+
+  let existingSha: string | undefined;
+  const checkRes = await f(`${contentsUrl}?ref=${encodeURIComponent(branch)}`, { headers });
+  if (checkRes.ok) {
+    const checkBody = await readJsonSafe(checkRes);
+    if (typeof checkBody.sha === 'string') existingSha = checkBody.sha;
+  }
+
+  const putRes = await f(contentsUrl, {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({
+      message: message.slice(0, 100),
+      content: contentBase64,
+      branch,
+      ...(existingSha ? { sha: existingSha } : {}),
+    }),
+  });
+  const putBody = await readJsonSafe(putRes);
+  if (!putRes.ok) {
+    throw new Error(maskCmsValue(`GitHub Pages ${putRes.status}: ${String(putBody.message || putRes.statusText)}`, secret));
+  }
+  const commitUrl = (putBody.commit as { html_url?: string } | undefined)?.html_url;
+  return { ...(commitUrl ? { commitUrl } : {}) };
+}
+
+function sanitizeFrontmatterLine(value: string): string {
+  return String(value || '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const FV_CATEGORY_MAP: {
+  match: RegExp;
+  category: string;
+  courses: string;
+  ctaHref: string;
+  ctaCourseLabel: string;
+}[] = [
+  {
+    match: /\b(python|fastapi|agentic|rag|llm|ai|machine learning|flask|django|programming|c\+\+|javascript)\b/i,
+    category: 'python-ai',
+    courses: 'python-foundation, professionalpythondeveloper, pythonagentic-ai',
+    ctaHref: '/python-foundation/',
+    ctaCourseLabel: 'Python Foundations & Agentic AI Courses',
+  },
+  {
+    match: /\b(excel|power\s?bi|sql|data analytics|data science|dashboard|tableau|analytics)\b/i,
+    category: 'data-analytics',
+    courses: 'excel-powerbi, data-analytics, power-bi',
+    ctaHref: '/data-analytics/',
+    ctaCourseLabel: 'Excel, Power BI & Data Analytics Programs',
+  },
+  {
+    match: /\b(tally|gst|accounting|zoho books|tax|finance|balance sheet)\b/i,
+    category: 'accounting-tally',
+    courses: 'tally-prime-gst, advanced-computer-accounting',
+    ctaHref: '/tally-prime-gst/',
+    ctaCourseLabel: 'Tally Prime with GST & Practical Accounting',
+  },
+  {
+    match: /\b(photoshop|illustrator|canva|coreldraw|graphic|ui|ux|design|logo|branding|video editing|reels)\b/i,
+    category: 'graphic-design',
+    courses: 'graphic-designing, adobe-photoshop-course-surat, adobe-illustrator-course-surat, canva-course-surat',
+    ctaHref: '/graphic-designing/',
+    ctaCourseLabel: 'Graphic Design, Photoshop, Illustrator & Canva Track',
+  },
+  {
+    match: /\b(seo|digital marketing|meta ads|google ads|instagram|social media|marketing|leads|paid ads)\b/i,
+    category: 'digital-marketing',
+    courses: 'digital-marketing-seo',
+    ctaHref: '/digital-marketing-seo/',
+    ctaCourseLabel: 'Digital Marketing & SEO Certification in Surat',
+  },
+];
+
+function resolveFutureVisionCategoryAndCourses(article: BrandArticle) {
+  const primaryText = `${article.title || ''} ${article.targetKeyword || ''}`;
+  const secondaryText = (article.secondaryKeywords ?? []).join(' ');
+  const hit =
+    FV_CATEGORY_MAP.find((entry) => entry.match.test(primaryText)) ??
+    FV_CATEGORY_MAP.find((entry) => entry.match.test(secondaryText));
+  return (
+    hit ?? {
+      category: 'computer-basics',
+      courses: 'computer-basics-genai, advanced-excel',
+      ctaHref: '/computer-basics-genai/',
+      ctaCourseLabel: 'Computer Basics & Office with GenAI',
+    }
+  );
+}
+
+/** Formats an article into Future Vision's `blog-src/posts/<slug>.html` schema for `tools/build-blog.py`. */
+function buildHomeFutureVisionPostHtml(
+  brand: BrandProfile,
+  article: BrandArticle,
+  opts: { datePrefix: string; slug: string; imagePath: string },
+): string {
+  const { category, courses, ctaHref, ctaCourseLabel } = resolveFutureVisionCategoryAndCourses(article);
+  const wordCount = article.markdown.trim() ? article.markdown.trim().split(/\s+/).length : 300;
+  const readtime = String(Math.max(4, Math.min(18, Math.round(wordCount / 180))));
+  const summaryRaw = sanitizeFrontmatterLine(extractArticleSummary(article));
+  const description = (summaryRaw.length > 158 ? `${summaryRaw.slice(0, 155).trim()}...` : summaryRaw) || sanitizeFrontmatterLine(article.title);
+  const dek = summaryRaw || `${sanitizeFrontmatterLine(article.title)} — practical guide for students and working professionals in Surat.`;
+
+  const headerLines = [
+    '---',
+    `title: ${sanitizeFrontmatterLine(article.title)}`,
+    `slug: ${opts.slug}`,
+    `category: ${category}`,
+    `description: ${description}`,
+    `dek: ${dek}`,
+    `date: ${opts.datePrefix}`,
+    `updated: ${opts.datePrefix}`,
+    `readtime: ${readtime}`,
+    `image: ${opts.imagePath}`,
+    `courses: ${courses}`,
+    ...(article.researchSources ?? [])
+      .filter((s) => s?.url && /^https?:\/\//i.test(s.url))
+      .slice(0, 6)
+      .map((s) => `source: ${sanitizeFrontmatterLine(s.quote || s.url)} | ${s.url.trim()}`),
+    '---',
+  ];
+
+  let bodyHtml = markdownToSafeHtml(article.markdown)
+    .replace(/<h1>[\s\S]*?<\/h1>\s*/i, '')
+    .trim();
+
+  // Give every <h2> a clean anchor id so build-blog.py builds #fvToc automatically
+  bodyHtml = bodyHtml.replace(/<h2>([\s\S]*?)<\/h2>/gi, (_m, inner: string) => {
+    const cleanText = inner.replace(/<[^>]+>/g, '').trim();
+    const id = toSlug(cleanText) || 'section';
+    return `<h2 id="${id}">${inner}</h2>`;
+  });
+
+  if (!/class="fv-answer"/i.test(bodyHtml)) {
+    const firstP = bodyHtml.match(/<p>([\s\S]*?)<\/p>/i);
+    if (firstP) {
+      const rest = bodyHtml.replace(firstP[0], '').trim();
+      bodyHtml = `<div class="fv-answer" id="answer">\n  <p><strong>Short answer.</strong> ${firstP[1]}</p>\n</div>\n\n${rest}`;
+    } else {
+      bodyHtml = `<div class="fv-answer" id="answer">\n  <p><strong>Short answer.</strong> ${escapeHtml(dek)}</p>\n</div>\n\n${bodyHtml}`;
+    }
+  }
+
+  if (!/class="fv-cta"/i.test(bodyHtml)) {
+    const waDigits = (brand.whatsappNumber || '919825771678').replace(/\D/g, '') || '919825771678';
+    const waHref = waDigits.startsWith('91') ? `https://wa.me/${waDigits}` : `https://wa.me/91${waDigits}`;
+    bodyHtml += [
+      '',
+      '<div class="fv-callout">',
+      `  <p><strong>Want practical classroom guidance in Surat?</strong> Explore our <a href="${ctaHref}">${escapeHtml(ctaCourseLabel)}</a> across Vesu, Citylight &amp; Pal.</p>`,
+      `  <a class="fv-go" href="${ctaHref}">View course &rarr;</a>`,
+      '</div>',
+      '',
+      '<div class="fv-cta">',
+      '  <h3>Need help choosing the right batch or career track?</h3>',
+      '  <p>Speak directly with a trainer at Future Vision Computer Institute (Vesu, Citylight or Pal).</p>',
+      `  <a class="fv-btn" href="${waHref}">Talk to a counsellor on WhatsApp</a>`,
+      '</div>',
+    ].join('\n');
+  }
+
+  return `${headerLines.join('\n')}\n${bodyHtml.trim()}\n`;
+}
+
+/**
+ * Commits an article post into a GitHub Pages repository via GitHub Contents API.
+ * Supports Future Vision's `blog-src/posts/*.html` pipeline (`tools/build-blog.py`) as well as generic Jekyll `_posts/*.md`.
+ */
 export async function publishToGitHubPages(
   brand: BrandProfile,
   article: BrandArticle,
@@ -121,13 +307,77 @@ export async function publishToGitHubPages(
   }
   const [, owner, repo] = repoMatch;
   const branch = (secret.branch || 'main').trim();
-  const postsDir = (secret.postsDir || '_posts').replace(/^\/+|\/+$/g, '');
+  const postsDir = (secret.postsDir || (repo === 'homefuturevision' ? 'blog-src/posts' : '_posts')).replace(/^\/+|\/+$/g, '');
   const slug = article.slug || toSlug(article.title);
   const datePrefix = nowIso.slice(0, 10);
-  const fileName = postsDir.includes('blog') ? `${slug}.md` : `${datePrefix}-${slug}.md`;
+  const isHomeFutureVisionFeed = postsDir.startsWith('blog-src');
+  const fileName = isHomeFutureVisionFeed
+    ? `${slug}.html`
+    : postsDir.includes('blog')
+      ? `${slug}.md`
+      : `${datePrefix}-${slug}.md`;
   const filePath = postsDir ? `${postsDir}/${fileName}` : fileName;
 
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'Content-Type': 'application/json',
+    'User-Agent': 'BrandStudio-Publisher/1.0',
+  };
+
   const baseSite = (secret.siteUrl || brand.website || `https://${owner}.github.io/${repo}`).replace(/\/$/, '');
+
+  if (isHomeFutureVisionFeed) {
+    let imagePath = '/assets/prerendered/89055029bb97a967.webp';
+    const rawCover = String(article.coverImageUrl || '').trim();
+    if (rawCover.startsWith('/')) {
+      imagePath = rawCover;
+    } else if (/^https:\/\//i.test(rawCover)) {
+      try {
+        const imgRes = await f(rawCover);
+        if (imgRes.ok) {
+          const ct = (imgRes.headers.get('content-type') || '').toLowerCase();
+          const ext = ct.includes('webp') ? 'webp' : ct.includes('jpeg') || ct.includes('jpg') ? 'jpg' : 'png';
+          const coverRepoPath = `assets/blog/${slug}-cover.${ext}`;
+          const imgBuf = Buffer.from(await imgRes.arrayBuffer());
+          await commitGitHubFile({
+            owner,
+            repo,
+            branch,
+            filePath: coverRepoPath,
+            contentBase64: imgBuf.toString('base64'),
+            message: `Add blog cover image: ${slug}`,
+            headers,
+            secret,
+            f,
+          });
+          imagePath = `/${coverRepoPath}`;
+        }
+      } catch {
+        // Non-fatal: keep default site image if external cover fetch is unreachable
+      }
+    }
+
+    const htmlDoc = buildHomeFutureVisionPostHtml(brand, article, { datePrefix, slug, imagePath });
+    const committed = await commitGitHubFile({
+      owner,
+      repo,
+      branch,
+      filePath,
+      contentBase64: Buffer.from(htmlDoc, 'utf8').toString('base64'),
+      message: `The Feed: publish "${article.title}"`,
+      headers,
+      secret,
+      f,
+    });
+    return {
+      canonicalUrl: `${baseSite}/blog/${slug}/`,
+      ...(committed.commitUrl ? { externalId: committed.commitUrl } : {}),
+      message: `Committed ${filePath} to ${owner}/${repo} (${branch}); GitHub Actions will build The Feed.`,
+    };
+  }
+
   const canonicalUrl = `${baseSite}/blog/${slug}`;
   const description = extractArticleSummary(article);
   const frontmatter = [
@@ -145,41 +395,21 @@ export async function publishToGitHubPages(
     '',
   ].join('\n');
 
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-    Accept: 'application/vnd.github+json',
-    'X-GitHub-Api-Version': '2022-11-28',
-    'Content-Type': 'application/json',
-    'User-Agent': 'BrandStudio-Publisher/1.0',
-  };
-  const contentsUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}`;
-
-  let existingSha: string | undefined;
-  const checkRes = await f(`${contentsUrl}?ref=${encodeURIComponent(branch)}`, { headers });
-  if (checkRes.ok) {
-    const checkBody = await readJsonSafe(checkRes);
-    if (typeof checkBody.sha === 'string') existingSha = checkBody.sha;
-  }
-
-  const putRes = await f(contentsUrl, {
-    method: 'PUT',
+  const committed = await commitGitHubFile({
+    owner,
+    repo,
+    branch,
+    filePath,
+    contentBase64: Buffer.from(frontmatter, 'utf8').toString('base64'),
+    message: `Publish article: ${article.title}`,
     headers,
-    body: JSON.stringify({
-      message: `${existingSha ? 'Update' : 'Publish'} article: ${article.title}`.slice(0, 100),
-      content: Buffer.from(frontmatter, 'utf8').toString('base64'),
-      branch,
-      ...(existingSha ? { sha: existingSha } : {}),
-    }),
+    secret,
+    f,
   });
-  const putBody = await readJsonSafe(putRes);
-  if (!putRes.ok) {
-    throw new Error(maskCmsValue(`GitHub Pages ${putRes.status}: ${String(putBody.message || putRes.statusText)}`, secret));
-  }
 
-  const commitHtmlUrl = (putBody.commit as { html_url?: string } | undefined)?.html_url;
   return {
     canonicalUrl,
-    ...(commitHtmlUrl ? { externalId: commitHtmlUrl } : {}),
+    ...(committed.commitUrl ? { externalId: committed.commitUrl } : {}),
     message: `Committed ${filePath} to ${owner}/${repo} (${branch}).`,
   };
 }

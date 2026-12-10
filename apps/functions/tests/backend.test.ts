@@ -934,6 +934,64 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     const ghPut = requests.find((r) => r.url.includes('api.github.com') && r.method === 'PUT')!;
     expect(ghPut.body.sha).toBe('existing-blob-sha');
 
+    // HomeFutureVision static feed mode (`blog-src/posts`): commits PNG cover + HTML post for tools/build-blog.py
+    const fvFeedFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url === 'https://cdn.test/excel-cover.png') {
+        return new Response(new Uint8Array([137, 80, 78, 71]), {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        });
+      }
+      const parsedBody = init?.body ? JSON.parse(String(init.body)) : {};
+      requests.push({
+        method,
+        url,
+        headers: (init?.headers as Record<string, string>) ?? {},
+        body: parsedBody,
+      });
+      if (url.includes('api.github.com') && method === 'GET') {
+        return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+      }
+      if (url.includes('api.github.com') && method === 'PUT') {
+        return new Response(JSON.stringify({ commit: { html_url: 'https://github.com/commit/hfv1' } }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    const fvFeedRes = await publishArticleViaConnector(
+      fv,
+      {
+        ...sampleArt,
+        brandId: fv.id,
+        title: 'Excel vs Power BI in Surat',
+        slug: 'excel-vs-power-bi-surat',
+        targetKeyword: 'Power BI vs Excel Surat',
+        coverImageUrl: 'https://cdn.test/excel-cover.png',
+      },
+      {
+        type: 'github_pages',
+        repo: 'futurevisioncomputersinstitute-oss/homefuturevision',
+        branch: 'main',
+        postsDir: 'blog-src/posts',
+        siteUrl: 'https://futurevisioncomputers.com',
+        apiKey: 'github_pat_1234567890',
+        updatedAt: '2026-12-10T00:00:00Z',
+      },
+      fvFeedFetch as unknown as typeof fetch,
+      '2026-12-10T10:00:00Z',
+    );
+    expect(fvFeedRes.canonicalUrl).toBe('https://futurevisioncomputers.com/blog/excel-vs-power-bi-surat/');
+    const coverPut = requests.find((r) => r.method === 'PUT' && r.url.includes('assets/blog/excel-vs-power-bi-surat-cover.png'));
+    const postPut = requests.find((r) => r.method === 'PUT' && r.url.includes('blog-src/posts/excel-vs-power-bi-surat.html'));
+    expect(coverPut).toBeDefined();
+    expect(postPut).toBeDefined();
+    const decodedHtml = Buffer.from(String(postPut?.body.content || ''), 'base64').toString('utf8');
+    expect(decodedHtml).toContain('category: data-analytics');
+    expect(decodedHtml).toContain('courses: excel-powerbi, data-analytics, power-bi');
+    expect(decodedHtml).toContain('image: /assets/blog/excel-vs-power-bi-surat-cover.png');
+    expect(decodedHtml).toContain('<div class="fv-answer" id="answer">');
+
     const shopifyRes = await publishArticleViaConnector(
       akruti,
       { ...sampleArt, brandId: akruti.id, title: 'Banarasi Silk Guide', slug: 'banarasi-silk-guide' },

@@ -137,6 +137,16 @@ export default function SettingsPage() {
     if (!brand) return;
     setCmsType(brand.websiteCms.type);
     setCmsEndpoint(brand.websiteCms.endpointUrl ?? '');
+    const labelRepoBranch = (brand.websiteCms.detailLabel || '').split('@');
+    setCmsRepo(
+      labelRepoBranch[0]?.includes('/')
+        ? labelRepoBranch[0]
+        : brand.id === 'futurevision'
+          ? 'futurevisioncomputersinstitute-oss/homefuturevision'
+          : '',
+    );
+    setCmsBranch(labelRepoBranch[1] || 'main');
+    setCmsPostsDir(brand.id === 'futurevision' ? 'blog-src/posts' : '_posts');
     setCmsSiteUrl(brand.website ?? '');
     setCmsShopDomain(
       brand.shopifyIntegration?.shopDomain ??
