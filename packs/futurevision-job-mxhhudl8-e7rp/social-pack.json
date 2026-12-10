@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "brandId": "futurevision",
+  "packId": "futurevision-job-mxhhudl8-e7rp",
+  "templateSource": "local:futurevision-brand-kit",
+  "posts": [
+    {
+      "platforms": [
+        "instagram",
+        "facebook"
+      ],
+      "title": "Advanced Python & Agentic AI Developer — Course Carousel",
+      "format": "carousel",
+      "mediaFiles": [
+        "./media/carousel-01.png",
+        "./media/carousel-02.png",
+        "./media/carousel-03.png",
+        "./media/carousel-04.png",
+        "./media/carousel-05.png",
+        "./media/carousel-06.png"
+      ],
+      "instagramCaption": "Check Python agents before tool errors cost you.\nExplore Advanced Python & Agentic AI Developer training. This 6-slide visual maps a simple workflow: set a task, call a Python tool, inspect the output, and decide what comes next.\nEnrol at futurevisioncomputers.com\n#Python #AgenticAI #PythonDeveloper #AIEngineering #Surat #FutureVisionComputers",
+      "facebookText": "Check Python agents before tool errors cost you.\n\nExplore Advanced Python & Agentic AI Developer training at Future Vision Computers. This six-slide carousel maps a task, a Python tool call, output review, and the next step.\n\nEnrol at futurevisioncomputers.com",
+      "hashtags": [
+        "#Python",
+        "#AgenticAI",
+        "#PythonDeveloper",
+        "#AIEngineering",
+        "#Surat",
+        "#FutureVisionComputers"
+      ],
+      "checkedChecklistIds": [
+        "fv-post-logo",
+        "fv-post-font",
+        "fv-post-url"
+      ]
+    },
+    {
+      "platforms": [
+        "instagram",
+        "facebook"
+      ],
+      "title": "Python Agent Tool Loop — Reel",
+      "format": "reel",
+      "mediaFiles": [
+        "./media/agentic-ai-workflow-reel.mp4"
+      ],
+      "instagramCaption": "Give your AI agent a tool, then check its answer.\nThis 4-step visual breaks down a simple agent loop: define the task, call a Python tool, inspect its output, then decide what comes next. Explore Advanced Python & Agentic AI Developer training with Future Vision Computers.\nEnrol at futurevisioncomputers.com\n#Python #AgenticAI #APIs #AIWorkflow #PythonProjects #Surat #FutureVisionComputers",
+      "facebookText": "Give your AI agent a tool, then check its answer.\n\nThis animated 4-step visual covers a simple agent loop: define the task, call a Python tool, inspect its output, then decide what comes next.\n\nEnrol at futurevisioncomputers.com",
+      "hashtags": [
+        "#Python",
+        "#AgenticAI",
+        "#APIs",
+        "#AIWorkflow",
+        "#PythonProjects",
+        "#Surat",
+        "#FutureVisionComputers"
+      ],
+      "requiresManualPost": true,
+      "manualMusicCue": "Suggested sound: blue (instrumental) by yung kai, listed as NEW at #15 on Snaplytics on 2026-12-10. Search it from the Future Vision business account before use; if restricted, choose an available cleared instrumental with a similar soft electronic pulse. Attach in Instagram before publishing.",
+      "checkedChecklistIds": [
+        "fv-post-logo",
+        "fv-post-font",
+        "fv-post-url",
+        "fv-reel-audio"
+      ]
+    },
+    {
+      "platforms": [
+        "instagram",
+        "facebook"
+      ],
+      "title": "Python Tools and Agent Checks — Feed",
+      "format": "feed",
+      "mediaFiles": [
+        "./media/feed-python-agent-loop.png"
+      ],
+      "instagramCaption": "AI tools fail when your Python agent skips the check.\nPython can connect an agent to a tool through an API. Review the result before the workflow moves on. Explore Advanced Python & Agentic AI Developer training at Future Vision Computers.\nEnrol at futurevisioncomputers.com\n#Python #AgenticAI #APIs #BuildWithPython #AIEngineering #Surat #FutureVisionComputers",
+      "facebookText": "Python tools fail when your agent skips the check.\n\nPython can connect an agent to a tool through an API. Review the result before the workflow moves on. Explore Advanced Python & Agentic AI Developer training at Future Vision Computers.\n\nEnrol at futurevisioncomputers.com",
+      "hashtags": [
+        "#Python",
+        "#AgenticAI",
+        "#APIs",
+        "#BuildWithPython",
+        "#AIEngineering",
+        "#Surat",
+        "#FutureVisionComputers"
+      ],
+      "checkedChecklistIds": [
+        "fv-post-logo",
+        "fv-post-font",
+        "fv-post-url"
+      ]
+    }
+  ]
+}

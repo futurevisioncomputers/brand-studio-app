@@ -635,4 +635,52 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(screen.getByRole('button', { name: /^\+ 18:30$/i }));
     expect(screen.getByRole('button', { name: /Remove 18:30 IST/i })).toBeInTheDocument();
   });
+
+  it('configures Auto Cross-Posting in Settings and cross-posts articles to Hashnode + creates social teaser', async () => {
+    render(<App />);
+    const nav = getSidebarNav();
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'nerdit' } });
+
+    // Configure Hashnode cross-posting in Settings -> Website for articles
+    fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Website for articles/i }));
+
+    fireEvent.change(screen.getByLabelText(/Cross-post target platform/i), { target: { value: 'hashnode' } });
+    fireEvent.change(screen.getByPlaceholderText(/64f1c/i), { target: { value: 'pub-nerdit-1' } });
+    fireEvent.change(screen.getByPlaceholderText(/Hashnode Personal Access Token/i), { target: { value: 'hn_tok_1234' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Hashnode cross-post settings/i }));
+    expect(await screen.findByText(/Hashnode:\s*Connected/i)).toBeInTheDocument();
+
+    // Open Articles -> click Cross-post all API sites -> verify posted link and create social teaser
+    fireEvent.click(within(nav).getByRole('button', { name: /^Articles$/i }));
+    fireEvent.click(screen.getAllByRole('button', { name: /Cross-post all API sites/i })[0]);
+    expect(await screen.findByText(/Cross-posted to 1 site\(s\)/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/✓ Posted/i).length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Create social teaser/i })[0]);
+    expect(await screen.findByText(/Added social teaser post/i)).toBeInTheDocument();
+
+    // Edit & images: attach 16:9 cover image + body illustration diagram and preview both website & cross-post teaser
+    fireEvent.click(screen.getAllByRole('button', { name: /Edit & images/i })[0]);
+    fireEvent.change(screen.getByLabelText(/Cover image URL/i), {
+      target: { value: 'https://cdn.nerdit.in/covers/roadmap-cover.png' },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Image caption \/ alt text/i), {
+      target: { value: 'Agent Workflow Flowchart' },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Paste image HTTPS URL/i), {
+      target: { value: 'https://cdn.nerdit.in/diagrams/workflow.png' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Insert image URL into Markdown/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Save article changes/i }));
+
+    expect(screen.getAllByText(/Cover ✓/i).length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getAllByRole('button', { name: /^Preview$/i })[0]);
+    const dialog = screen.getByRole('dialog', { name: /Article Preview:/i });
+    expect(within(dialog).getByAltText(/Agent Workflow Flowchart/i)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: /Cross-post teaser/i }));
+    expect(within(dialog).getByText(/Cross-post teaser sent to WordPress/i)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: /Close preview/i }));
+  });
 });

@@ -11,6 +11,7 @@ import {
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import type { User as FirebaseUser } from 'firebase/auth';
 import type {
+  ArticleSyndicationTarget,
   BrandArticle,
   BrandProfile,
   BrandScopedRole,
@@ -23,6 +24,7 @@ import type {
   SocialConnectionSummary,
   SocialPlatform,
   SocialPost,
+  SyndicationTargetSummary,
   TrackedLink,
   UserProfile,
   UserStatus,
@@ -586,11 +588,65 @@ export async function cloudSaveCmsConfig(
 export async function cloudPublishArticleToSite(
   brandId: string,
   articleId: string,
-): Promise<{ canonicalUrl: string; viaDraftImport?: boolean; message: string; promoPostId?: string }> {
+): Promise<{
+  canonicalUrl: string;
+  viaDraftImport?: boolean;
+  syndicationLinks?: Partial<Record<ArticleSyndicationTarget, string>>;
+  message: string;
+  promoPostId?: string;
+}> {
   return callCloudFunction('brandApi', {
     action: 'publish-article',
     brandId,
     articleId,
+  });
+}
+
+export async function cloudSaveSyndicationConfig(
+  brandId: string,
+  input: {
+    target?: ArticleSyndicationTarget;
+    enabled?: boolean;
+    autoPostOnPublish?: boolean;
+    autoCrossPostOnPublish?: boolean;
+    apiKey?: string;
+    accessToken?: string;
+    publicationId?: string;
+    siteUrl?: string;
+    blogId?: string;
+    username?: string;
+    appPassword?: string;
+    accountLabel?: string;
+    indexNowKey?: string;
+  },
+): Promise<{
+  syndicationTargets: Partial<Record<ArticleSyndicationTarget, SyndicationTargetSummary>>;
+  autoCrossPostOnPublish: boolean;
+  indexNowKey?: string;
+}> {
+  return callCloudFunction('brandApi', {
+    action: 'set-syndication-config',
+    brandId,
+    ...input,
+  });
+}
+
+export async function cloudSyndicateArticle(
+  brandId: string,
+  articleId: string,
+  target: ArticleSyndicationTarget | 'all' = 'all',
+  force = false,
+): Promise<{
+  syndicationLinks: Partial<Record<ArticleSyndicationTarget, string>>;
+  results: Array<{ target: ArticleSyndicationTarget; ok: boolean; url?: string; skipped?: boolean; message: string }>;
+  message: string;
+}> {
+  return callCloudFunction('brandApi', {
+    action: 'syndicate-article',
+    brandId,
+    articleId,
+    target,
+    force,
   });
 }
 

@@ -1216,6 +1216,30 @@ export const HELP_TEXT = {
     when: 'Usually http://127.0.0.1:4319 on your computer.',
     placeholder: 'Enter local bridge address — default http://127.0.0.1:4319',
   },
+  'settings.syndicationTarget': {
+    title: 'Cross-post target site',
+    group: 'Settings',
+    what: 'Picks the external blog platform receiving copies of published website articles.',
+    when: 'Select Hashnode, Dev.to, WordPress, Blogger, Tumblr, or Medium to configure.',
+  },
+  'settings.syndicationAccount': {
+    title: 'Target publication or blog ID',
+    group: 'Settings',
+    what: 'Identifies which remote publication, site domain, or Blogger ID receives articles.',
+    when: 'Paste your Hashnode publication ID, WordPress domain, or Blogger blog ID.',
+  },
+  'settings.syndicationToken': {
+    title: 'Syndication API key or token',
+    group: 'Settings',
+    what: 'Stored encrypted on the backend so Brand Studio can auto-publish copies.',
+    when: 'Optional for Blogger if Google Workspace is connected, or Medium Importer.',
+  },
+  'settings.indexNow': {
+    title: 'IndexNow instant ping key',
+    group: 'Settings',
+    what: 'Sends instant URL updates to Bing, Yandex, and AI search crawlers on publish.',
+    when: 'Optional 32-character hex key hosted at yoursite/<key>.txt.',
+  },
 } as const satisfies Record<string, HelpEntry>;
 
 export type HelpId = keyof typeof HELP_TEXT;

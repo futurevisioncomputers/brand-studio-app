@@ -51,15 +51,41 @@ export type IndustryInterest =
 export type WebsiteCmsType = 'none' | 'nerdit_firestore' | 'github_pages' | 'shopify_blog' | 'wordpress_rest' | 'custom_webhook';
 export type ArticleSyndicationTarget =
   | 'hashnode'
-  | 'substack'
+  | 'devto'
   | 'medium'
   | 'wordpress'
   | 'blogger'
+  | 'tumblr'
+  | 'substack'
+  | 'dailydev'
   | 'linkedin'
   | 'pinterest'
-  | 'dailydev'
-  | 'tumblr'
   | 'quora';
+
+export const ARTICLE_SYNDICATION_TARGETS: ArticleSyndicationTarget[] = [
+  'hashnode',
+  'devto',
+  'wordpress',
+  'blogger',
+  'tumblr',
+  'medium',
+  'substack',
+  'dailydev',
+  'linkedin',
+  'pinterest',
+  'quora',
+];
+
+export interface SyndicationTargetSummary {
+  target: ArticleSyndicationTarget;
+  configured: boolean;
+  mode: 'api' | 'browser_import';
+  autoPostOnPublish?: boolean;
+  accountLabel?: string;
+  lastFour?: string;
+  detailLabel?: string;
+  updatedAt?: string;
+}
 
 export type RuleSeverity = 'hard' | 'soft';
 
@@ -204,6 +230,12 @@ export interface BrandProfile {
     updatedAt?: string;
   };
   articleTargets: ArticleSyndicationTarget[];
+  /** When true, publishing an article to the website automatically cross-posts to enabled API syndication targets. */
+  autoCrossPostOnPublish?: boolean;
+  /** Public-safe non-secret summary of each configured syndication connector. */
+  syndicationTargets?: Partial<Record<ArticleSyndicationTarget, SyndicationTargetSummary>>;
+  /** Optional IndexNow key used to notify Bing/Yandex/AI engines instantly on article publish. */
+  indexNowKey?: string;
   reportRecipients?: string[];
   googleWorkspace?: GoogleWorkspaceConfig;
   /** When true, both 15-min auto-scheduler and Publish Now refuse to post for this brand. */

@@ -1,5 +1,9 @@
 import { useEffect, useState } from 'react';
-import type { WebsiteCmsType } from '@brand-studio/shared';
+import {
+  ARTICLE_SYNDICATION_META,
+  type ArticleSyndicationTarget,
+  type WebsiteCmsType,
+} from '@brand-studio/shared';
 import {
   BookOpenCheck,
   Check,
@@ -41,6 +45,7 @@ export default function SettingsPage() {
     showHelpIcons,
     showToast,
     saveCmsConfig,
+    saveSyndicationConfig,
     saveShopifyWebhook,
     saveReportEmailConfig,
     saveGoogleWorkspaceConfig,
@@ -76,6 +81,19 @@ export default function SettingsPage() {
   const [cmsBlogId, setCmsBlogId] = useState('');
   const [cmsApiKey, setCmsApiKey] = useState('');
   const [cmsSaving, setCmsSaving] = useState(false);
+
+  // Article cross-posting / syndication state
+  const [synTarget, setSynTarget] = useState<ArticleSyndicationTarget>('hashnode');
+  const [synAutoBrand, setSynAutoBrand] = useState(false);
+  const [synAutoTarget, setSynAutoTarget] = useState(true);
+  const [synApiKey, setSynApiKey] = useState('');
+  const [synPubId, setSynPubId] = useState('');
+  const [synSiteUrl, setSynSiteUrl] = useState('');
+  const [synBlogId, setSynBlogId] = useState('');
+  const [synUsername, setSynUsername] = useState('');
+  const [synAccountLabel, setSynAccountLabel] = useState('');
+  const [synIndexNowKey, setSynIndexNowKey] = useState('');
+  const [synSaving, setSynSaving] = useState(false);
 
   // Shopify webhook state
   const [shopDomain, setShopDomain] = useState('');
@@ -120,6 +138,14 @@ export default function SettingsPage() {
         '',
     );
     setCmsApiKey('');
+    setSynAutoBrand(Boolean(brand.autoCrossPostOnPublish));
+    setSynIndexNowKey(brand.indexNowKey ?? '');
+    setSynApiKey('');
+    setSynPubId('');
+    setSynSiteUrl('');
+    setSynBlogId('');
+    setSynUsername('');
+    setSynAccountLabel('');
     setRecipientsInput(brand.reportRecipients?.join(', ') ?? '');
     setSheetInput(brand.googleWorkspace?.spreadsheetUrl || brand.googleWorkspace?.spreadsheetId || '');
     setDriveInput(brand.googleWorkspace?.driveFolderUrl || brand.googleWorkspace?.driveFolderId || '');
@@ -172,6 +198,34 @@ export default function SettingsPage() {
       setSettingsErr(err instanceof Error ? err.message : 'Failed to save website connector.');
     } finally {
       setCmsSaving(false);
+    }
+  }
+
+  async function handleSaveSyndication(e: React.FormEvent) {
+    e.preventDefault();
+    if (!brand) return;
+    setSynSaving(true);
+    setSettingsErr('');
+    try {
+      await saveSyndicationConfig(brand.id, {
+        target: synTarget,
+        enabled: true,
+        autoPostOnPublish: synAutoTarget,
+        autoCrossPostOnPublish: synAutoBrand,
+        ...(synApiKey.trim() ? { apiKey: synApiKey.trim() } : {}),
+        ...(synPubId.trim() ? { publicationId: synPubId.trim() } : {}),
+        ...(synSiteUrl.trim() ? { siteUrl: synSiteUrl.trim() } : {}),
+        ...(synBlogId.trim() ? { blogId: synBlogId.trim() } : {}),
+        ...(synUsername.trim() ? { username: synUsername.trim() } : {}),
+        ...(synAccountLabel.trim() ? { accountLabel: synAccountLabel.trim() } : {}),
+        indexNowKey: synIndexNowKey.trim(),
+      });
+      setSynApiKey('');
+      showToast({ message: `Saved ${ARTICLE_SYNDICATION_META[synTarget].label} cross-posting settings for ${brand.name}.` });
+    } catch (err) {
+      setSettingsErr(err instanceof Error ? err.message : 'Failed to save cross-posting settings.');
+    } finally {
+      setSynSaving(false);
     }
   }
 
@@ -273,7 +327,8 @@ export default function SettingsPage() {
 
       {/* Website for articles */}
       {currentSection === 'website' && brand && (
-        <form onSubmit={handleSaveCms} className="max-w-2xl rounded-3xl border border-stone-200 bg-white p-6 lg:p-8 space-y-5">
+        <div className="max-w-2xl space-y-6">
+          <form onSubmit={handleSaveCms} className="rounded-3xl border border-stone-200 bg-white p-6 lg:p-8 space-y-5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1">
               <h2 className="text-lg font-extrabold text-slate-900">Website for articles — {brand.name}</h2>
@@ -425,7 +480,177 @@ export default function SettingsPage() {
           >
             {cmsSaving ? 'Saving…' : 'Save website connector'}
           </button>
-        </form>
+          </form>
+
+          {/* Auto Cross-Posting & Syndication Sites (Hashnode, Dev.to, WordPress, Blogger, Tumblr, Medium) */}
+          <form onSubmit={handleSaveSyndication} className="rounded-3xl border border-stone-200 bg-white p-6 lg:p-8 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-lg font-extrabold text-slate-900">Auto Cross-Posting Sites — {brand.name}</h3>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  Like NERDIT Article Auto-Post: cross-post published articles with canonical backlinks automatically.
+                </p>
+              </div>
+              <span
+                className={`rounded-full px-3 py-1 text-xs font-bold ${
+                  brand.autoCrossPostOnPublish ? 'bg-emerald-50 text-emerald-800' : 'bg-stone-100 text-slate-600'
+                }`}
+              >
+                {brand.autoCrossPostOnPublish ? 'Auto-cross-post ON' : 'Manual cross-post'}
+              </span>
+            </div>
+
+            {brand.syndicationTargets && Object.keys(brand.syndicationTargets).length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {Object.entries(brand.syndicationTargets).map(([key, cfg]) => (
+                  <span
+                    key={key}
+                    className={`rounded-full border px-3 py-1 text-xs font-bold ${
+                      cfg?.configured
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : 'border-stone-200 bg-stone-50 text-slate-600'
+                    }`}
+                  >
+                    {ARTICLE_SYNDICATION_META[key as ArticleSyndicationTarget]?.label || key}:{' '}
+                    {cfg?.configured ? `Connected${cfg.lastFour ? ` (••••${cfg.lastFour})` : ''}` : 'Saved'}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <label className="flex items-start gap-2.5 rounded-2xl border border-stone-200 bg-stone-50 px-4 py-3 text-xs font-semibold text-slate-800">
+              <input
+                type="checkbox"
+                checked={synAutoBrand}
+                onChange={(e) => setSynAutoBrand(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-teal-700"
+              />
+              <span>Automatically cross-post to enabled API targets right after publishing an article to your website</span>
+            </label>
+
+            <Field label="Target site to configure" helpId="settings.syndicationTarget" showHelpIcons={showHelpIcons}>
+              <select
+                aria-label="Cross-post target platform"
+                value={synTarget}
+                onChange={(e) => setSynTarget(e.target.value as ArticleSyndicationTarget)}
+                className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
+              >
+                <option value="hashnode">Hashnode (GraphQL API — Canonical URL supported)</option>
+                <option value="devto">Dev.to (REST API — Canonical URL supported)</option>
+                <option value="wordpress">WordPress.com / Self-hosted WP REST (Opening + Tracked Link)</option>
+                <option value="blogger">Blogger (Google Blogger API v3 — Opening + Tracked Link)</option>
+                <option value="tumblr">Tumblr (v2 API — Source URL + Opening)</option>
+                <option value="medium">Medium (Legacy Token optional; uses Importer / CLI Bridge)</option>
+              </select>
+            </Field>
+
+            <p className="rounded-xl bg-sky-50 px-3.5 py-2 text-xs font-medium text-sky-900">
+              {ARTICLE_SYNDICATION_META[synTarget].modeNote}
+            </p>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Account / Publication label (optional)" helpId="settings.syndicationAccount" showHelpIcons={showHelpIcons}>
+                <input
+                  placeholder="e.g. nerdit.hashnode.dev or @nerdit"
+                  value={synAccountLabel}
+                  onChange={(e) => setSynAccountLabel(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                />
+              </Field>
+
+              {synTarget === 'hashnode' && (
+                <Field label="Hashnode Publication ID" helpId="settings.syndicationAccount" showHelpIcons={showHelpIcons}>
+                  <input
+                    placeholder="e.g. 64f1c..."
+                    value={synPubId}
+                    onChange={(e) => setSynPubId(e.target.value)}
+                    className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                  />
+                </Field>
+              )}
+
+              {(synTarget === 'wordpress' || synTarget === 'tumblr') && (
+                <Field label={synTarget === 'wordpress' ? 'WordPress site domain / URL' : 'Tumblr blog identifier'} helpId="settings.syndicationAccount" showHelpIcons={showHelpIcons}>
+                  <input
+                    placeholder={synTarget === 'wordpress' ? 'e.g. futurevisioncomputers.wordpress.com' : 'e.g. futurevisioncomputers-blog'}
+                    value={synSiteUrl}
+                    onChange={(e) => setSynSiteUrl(e.target.value)}
+                    className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                  />
+                </Field>
+              )}
+
+              {synTarget === 'blogger' && (
+                <Field label="Blogger Blog ID" helpId="settings.syndicationAccount" showHelpIcons={showHelpIcons}>
+                  <input
+                    placeholder="Numeric Blog ID from Blogger URL"
+                    value={synBlogId}
+                    onChange={(e) => setSynBlogId(e.target.value)}
+                    className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                  />
+                </Field>
+              )}
+
+              {synTarget === 'wordpress' && (
+                <Field label="WordPress username (self-hosted only)" helpId="settings.syndicationAccount" showHelpIcons={showHelpIcons}>
+                  <input
+                    placeholder="Optional for WordPress.com OAuth"
+                    value={synUsername}
+                    onChange={(e) => setSynUsername(e.target.value)}
+                    className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                  />
+                </Field>
+              )}
+            </div>
+
+            <Field
+              label={
+                synTarget === 'blogger'
+                  ? 'Google OAuth Access Token (optional if Google Workspace is connected)'
+                  : synTarget === 'medium'
+                    ? 'Legacy Medium Integration Token (leave blank to use Medium Importer)'
+                    : 'API Key / Access Token / Application Password'
+              }
+              helpId="settings.syndicationToken"
+              showHelpIcons={showHelpIcons}
+            >
+              <input
+                type="password"
+                placeholder={ARTICLE_SYNDICATION_META[synTarget].credentialHint}
+                value={synApiKey}
+                onChange={(e) => setSynApiKey(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+              />
+            </Field>
+
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={synAutoTarget}
+                onChange={(e) => setSynAutoTarget(e.target.checked)}
+                className="h-4 w-4 accent-teal-700"
+              />
+              Include {ARTICLE_SYNDICATION_META[synTarget].label} when Auto Cross-Post runs
+            </label>
+
+            <Field label="IndexNow Key (optional — instant Bing/Yandex/AI indexing ping)" helpId="settings.indexNow" showHelpIcons={showHelpIcons}>
+              <input
+                placeholder="Optional 32-char hex key matching https://yoursite/<key>.txt"
+                value={synIndexNowKey}
+                onChange={(e) => setSynIndexNowKey(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+              />
+            </Field>
+
+            <button
+              type="submit"
+              disabled={synSaving}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-teal-800 disabled:opacity-50"
+            >
+              {synSaving ? 'Saving…' : `Save ${ARTICLE_SYNDICATION_META[synTarget].label} cross-post settings`}
+            </button>
+          </form>
+        </div>
       )}
 
       {/* Shopify (shown only for Shopify brands) */}

@@ -9,6 +9,7 @@ import {
   canPerformAction,
 } from '@brand-studio/shared';
 import { publishArticleViaConnector } from '../src/articleConnectors';
+import { maskSyndicationSummary, pingIndexNow, syndicateArticleToTarget } from '../src/articleSyndication';
 import {
   computePostStatus,
   isPostStuckInPosting,
@@ -1255,5 +1256,120 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     expect(autoRes.articles[0].markdown.split(/\s+/).length).toBeGreaterThanOrEqual(
       shaurya.creative.rulebook.articles.minWords,
     );
+  });
+
+  it('cross-posts articles to Hashnode, Dev.to, WordPress, Blogger, Tumblr, Legacy Medium & pings IndexNow', async () => {
+    const nerdit = SEED_BRANDS.find((b) => b.id === 'nerdit')!;
+    const article = {
+      ...SEED_ARTICLES.find((a) => a.brandId === 'nerdit')!,
+      canonicalUrl: 'https://nerdit.in/blog/python-roadmap-2026',
+    };
+
+    const calls: string[] = [];
+    const mockFetch = (async (url: string, init?: RequestInit) => {
+      calls.push(url);
+      if (url === 'https://gql.hashnode.com') {
+        const parsed = JSON.parse(String(init?.body || '{}')) as { variables?: { input?: { originalArticleURL?: string } } };
+        expect(parsed.variables?.input?.originalArticleURL).toBe('https://nerdit.in/blog/python-roadmap-2026');
+        return new Response(
+          JSON.stringify({ data: { publishPost: { post: { url: 'https://nerdit.hashnode.dev/python-roadmap-2026' } } } }),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://dev.to/api/articles') {
+        const parsed = JSON.parse(String(init?.body || '{}')) as { article?: { canonical_url?: string } };
+        expect(parsed.article?.canonical_url).toBe('https://nerdit.in/blog/python-roadmap-2026');
+        return new Response(JSON.stringify({ url: 'https://dev.to/nerdit/python-roadmap-2026' }), { status: 201 });
+      }
+      if (url.includes('public-api.wordpress.com/rest/v1.1/sites/')) {
+        return new Response(JSON.stringify({ URL: 'https://futurevisioncomputers.wordpress.com/2026/12/10/python/' }), { status: 200 });
+      }
+      if (url.includes('googleapis.com/blogger/v3/blogs/')) {
+        return new Response(JSON.stringify({ url: 'https://surateducation.blogspot.com/2026/12/python.html' }), { status: 200 });
+      }
+      if (url.includes('api.tumblr.com/v2/blog/')) {
+        return new Response(JSON.stringify({ response: { id_string: '99887766' } }), { status: 201 });
+      }
+      if (url === 'https://api.medium.com/v1/me') {
+        return new Response(JSON.stringify({ data: { id: 'm-user-1' } }), { status: 200 });
+      }
+      if (url === 'https://api.medium.com/v1/users/m-user-1/posts') {
+        return new Response(JSON.stringify({ data: { url: 'https://medium.com/@nerdit/python-roadmap-abc' } }), { status: 201 });
+      }
+      if (url === 'https://api.indexnow.org/indexnow') {
+        return new Response('', { status: 202 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    const hn = await syndicateArticleToTarget(
+      nerdit,
+      article,
+      'hashnode',
+      { target: 'hashnode', enabled: true, apiKey: 'hn_secret_999', publicationId: 'pub-1', updatedAt: '2026-12-10T00:00:00Z' },
+      { fetchImpl: mockFetch },
+    );
+    expect(hn.url).toBe('https://nerdit.hashnode.dev/python-roadmap-2026');
+
+    const devto = await syndicateArticleToTarget(
+      nerdit,
+      article,
+      'devto',
+      { target: 'devto', enabled: true, apiKey: 'dev_key_1234', updatedAt: '2026-12-10T00:00:00Z' },
+      { fetchImpl: mockFetch },
+    );
+    expect(devto.url).toBe('https://dev.to/nerdit/python-roadmap-2026');
+
+    const wp = await syndicateArticleToTarget(
+      nerdit,
+      article,
+      'wordpress',
+      { target: 'wordpress', enabled: true, siteUrl: 'futurevisioncomputers.wordpress.com', accessToken: 'wp_tok_12', updatedAt: '2026-12-10T00:00:00Z' },
+      { fetchImpl: mockFetch },
+    );
+    expect(wp.url).toContain('futurevisioncomputers.wordpress.com');
+
+    const blogger = await syndicateArticleToTarget(
+      nerdit,
+      article,
+      'blogger',
+      { target: 'blogger', enabled: true, blogId: '12345678', updatedAt: '2026-12-10T00:00:00Z' },
+      { googleWorkspaceSecret: { accessToken: 'ya29.workspace-token', updatedAt: '2026-12-10T00:00:00Z' }, fetchImpl: mockFetch },
+    );
+    expect(blogger.url).toContain('surateducation.blogspot.com');
+
+    const tumblr = await syndicateArticleToTarget(
+      nerdit,
+      article,
+      'tumblr',
+      { target: 'tumblr', enabled: true, blogId: 'futurevisioncomputers-blog', accessToken: 'tb_tok_12', updatedAt: '2026-12-10T00:00:00Z' },
+      { fetchImpl: mockFetch },
+    );
+    expect(tumblr.url).toBe('https://www.tumblr.com/futurevisioncomputers-blog/99887766');
+
+    const medium = await syndicateArticleToTarget(
+      nerdit,
+      article,
+      'medium',
+      { target: 'medium', enabled: true, apiKey: 'med_legacy_99', updatedAt: '2026-12-10T00:00:00Z' },
+      { fetchImpl: mockFetch },
+    );
+    expect(medium.url).toBe('https://medium.com/@nerdit/python-roadmap-abc');
+
+    const masked = maskSyndicationSummary('hashnode', {
+      target: 'hashnode',
+      enabled: true,
+      autoPostOnPublish: true,
+      apiKey: 'hn_secret_999',
+      publicationId: 'pub-1',
+      updatedAt: '2026-12-10T00:00:00Z',
+    });
+    expect(masked.configured).toBe(true);
+    expect(masked.lastFour).toBe('_999');
+    expect(JSON.stringify(masked)).not.toContain('hn_secret');
+
+    const ping = await pingIndexNow('https://nerdit.in/blog/python-roadmap-2026', 'abcd1234abcd1234', mockFetch);
+    expect(ping.ok).toBe(true);
+    expect(calls).toContain('https://api.indexnow.org/indexnow');
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ARTICLE_SYNDICATION_META,
   SEED_ARTICLES,
   SEED_BRANDS,
   SEED_ENQUIRIES,
@@ -7,7 +8,10 @@ import {
   SEED_TRACKED_LINKS,
   SEED_USERS,
   aggregatePostInsights,
+  buildArticleSyndicationKit,
   buildMonthlyReportSnapshot,
+  markdownToSafeHtml,
+  parseArticleMarkdownBlocks,
   buildRecycledPostDraft,
   buildUtmUrl,
   projectPublicBioData,
@@ -509,5 +513,25 @@ describe('Phase 2 ROI & Growth Engine Helpers', () => {
         fvBrand,
       ),
     ).toThrow(/Invalid media file path/i);
+  });
+
+  it('builds canonical and UTM-tracked article syndication kits across platforms and renders images', () => {
+    const nerdit = SEED_BRANDS.find((b) => b.id === 'nerdit')!;
+    const art = {
+      ...SEED_ARTICLES.find((a) => a.brandId === 'nerdit')!,
+      coverImageUrl: 'https://cdn.nerdit.in/covers/python-roadmap.png',
+      markdown: '## Roadmap\n\nStart with basics.\n\n![Agent Loop Diagram](https://cdn.nerdit.in/diagrams/agent-loop.png)\n\n- Build 3 projects',
+    };
+    const mediumKit = buildArticleSyndicationKit(art, nerdit, 'medium');
+    expect(mediumKit.canonicalUrl).toContain('nerdit.in/blog/');
+    expect(mediumKit.trackedUrl).toContain('utm_source=medium');
+    expect(mediumKit.composeUrl).toBe(ARTICLE_SYNDICATION_META.medium.composeUrl);
+    expect(mediumKit.excerptHtml).toContain('python-roadmap.png');
+    expect(mediumKit.excerptHtml).toContain('agent-loop.png');
+    expect(mediumKit.excerptMarkdown).toContain('Read the full guide on NERDIT');
+
+    const blocks = parseArticleMarkdownBlocks(art.markdown);
+    expect(blocks.some((b) => b.type === 'image' && b.alt === 'Agent Loop Diagram')).toBe(true);
+    expect(markdownToSafeHtml(art.markdown)).toContain('<figcaption>Agent Loop Diagram</figcaption>');
   });
 });

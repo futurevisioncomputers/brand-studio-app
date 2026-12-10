@@ -1,6 +1,31 @@
-import { useState } from 'react';
-import { toSlug, validateArticleAgainstRulebook, type ArticleSyndicationTarget } from '@brand-studio/shared';
-import { Check, ExternalLink, FileText, Globe, Plus, Sparkles, Wand2 } from 'lucide-react';
+import { useState, type ChangeEvent } from 'react';
+import {
+  ARTICLE_SYNDICATION_META,
+  buildArticleSyndicationKit,
+  buildUtmUrl,
+  extractMarkdownImages,
+  toSlug,
+  validateArticleAgainstRulebook,
+  type ArticleSyndicationTarget,
+  type BrandArticle,
+} from '@brand-studio/shared';
+import {
+  Check,
+  Copy,
+  Edit3,
+  ExternalLink,
+  Eye,
+  FileText,
+  Globe,
+  ImagePlus,
+  Plus,
+  Send,
+  Share2,
+  Sparkles,
+  Upload,
+  Wand2,
+} from 'lucide-react';
+import ArticlePreviewModal from '../components/ArticlePreviewModal';
 import AutoGenerateModal from '../components/AutoGenerateModal';
 import { BrandAvatar } from '../components/ui/BrandAvatar';
 import { InfoTip } from '../components/ui/InfoTip';
@@ -20,22 +45,33 @@ export default function ArticlesPage() {
     showHelpIcons,
     showToast,
     createArticle,
+    updateArticle,
     approveArticle,
     publishArticleToSite,
+    syndicateArticle,
+    createPost,
+    uploadMedia,
     addSyndicationLink,
   } = useStudio();
   const brand = activeBrand ?? visibleBrands[0];
   const scoped = activeBrand ? articles.filter((a) => a.brandId === activeBrand.id) : articles;
 
   const [editorOpen, setEditorOpen] = useState(false);
+  const [editingArticleId, setEditingArticleId] = useState<string | null>(null);
+  const [previewArticle, setPreviewArticle] = useState<BrandArticle | null>(null);
   const [autoGenOpen, setAutoGenOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [kind, setKind] = useState('buying guide');
   const [targetKeyword, setTargetKeyword] = useState('');
+  const [coverImageUrl, setCoverImageUrl] = useState('');
   const [markdown, setMarkdown] = useState('');
+  const [bodyImageUrl, setBodyImageUrl] = useState('');
+  const [bodyImageAlt, setBodyImageAlt] = useState('');
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [cliBusy, setCliBusy] = useState(false);
   const [cliMsg, setCliMsg] = useState('');
   const [publishingArticleId, setPublishingArticleId] = useState<string | null>(null);
+  const [syndicatingKey, setSyndicatingKey] = useState<string | null>(null);
   const [pubErr, setPubErr] = useState<string | null>(null);
   const [backlinkInput, setBacklinkInput] = useState<Record<string, { target: ArticleSyndicationTarget; url: string }>>({});
 
@@ -77,10 +113,106 @@ export default function ArticlesPage() {
 
   const draftEval = validateArticleAgainstRulebook({ title, markdown, researchSources: [] }, brand);
   const wordCount = markdown.trim() ? markdown.trim().split(/\s+/).length : 0;
+  const editorEmbeddedImages = extractMarkdownImages(markdown);
+
+  function openNewArticleDrawer() {
+    setEditingArticleId(null);
+    setTitle('');
+    setKind('buying guide');
+    setTargetKeyword('');
+    setCoverImageUrl('');
+    setMarkdown('');
+    setBodyImageUrl('');
+    setBodyImageAlt('');
+    setCliMsg('');
+    setEditorOpen(true);
+  }
+
+  function openEditArticleDrawer(art: BrandArticle) {
+    setEditingArticleId(art.id);
+    setTitle(art.title);
+    setKind(art.kind || 'buying guide');
+    setTargetKeyword(art.targetKeyword || '');
+    setCoverImageUrl(art.coverImageUrl || '');
+    setMarkdown(art.markdown || '');
+    setBodyImageUrl('');
+    setBodyImageAlt('');
+    setCliMsg('');
+    setEditorOpen(true);
+  }
+
+  async function handleCoverUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingImage(true);
+    setPubErr(null);
+    try {
+      const url = await uploadMedia(brand.id, file);
+      setCoverImageUrl(url);
+      showToast({ message: `Uploaded article cover "${file.name}".` });
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Cover upload failed.');
+    } finally {
+      setUploadingImage(false);
+      e.target.value = '';
+    }
+  }
+
+  async function handleBodyImageUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingImage(true);
+    setPubErr(null);
+    try {
+      const url = await uploadMedia(brand.id, file);
+      const cleanAlt = bodyImageAlt.trim() || file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ');
+      setMarkdown((prev) => `${prev.trim()}\n\n![${cleanAlt}](${url})\n`.trim());
+      setBodyImageUrl('');
+      setBodyImageAlt('');
+      showToast({ message: `Uploaded & inserted "${cleanAlt}" into article Markdown.` });
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Image upload failed.');
+    } finally {
+      setUploadingImage(false);
+      e.target.value = '';
+    }
+  }
+
+  function handleInsertBodyImageUrl() {
+    const url = bodyImageUrl.trim();
+    if (!url) return;
+    const alt = bodyImageAlt.trim() || `${title.trim() || brand.name} illustration`;
+    setMarkdown((prev) => `${prev.trim()}\n\n![${alt}](${url})\n`.trim());
+    setBodyImageUrl('');
+    setBodyImageAlt('');
+    showToast({ message: `Inserted "${alt}" into article body.` });
+  }
+
+  function handleCopyCoverBriefAndOpenCanva() {
+    const prompt = `${brand.name} 16:9 Blog Article Cover\nTitle: ${title.trim() || 'Article Cover'}\nKeyword: ${targetKeyword.trim() || brand.industryLabel}\nSize: 16:9 (1600x900)\nRule: Clean Canva template (no AI generated template), official ${brand.name} logo once, legible sans-serif typography.`;
+    navigator.clipboard?.writeText(prompt).catch(() => {});
+    window.open('https://www.canva.com/templates/', '_blank', 'noopener,noreferrer');
+    showToast({ message: 'Copied 16:9 Canva cover brief and opened Canva Templates.' });
+  }
 
   function submitDraft(e: React.FormEvent) {
     e.preventDefault();
     if (!title.trim() || draftEval.hardErrors.length > 0) return;
+    const cleanCover = coverImageUrl.trim();
+    if (editingArticleId) {
+      updateArticle(editingArticleId, {
+        title: title.trim(),
+        slug: toSlug(title),
+        kind,
+        targetKeyword: targetKeyword.trim() || title.trim(),
+        coverImageUrl: cleanCover || undefined,
+        markdown: markdown.trim() || `# ${title.trim()}\n\nUpdated guide for ${brand.name}.`,
+      });
+      showToast({ message: `Updated article "${title.trim()}" & visuals.` });
+      setEditingArticleId(null);
+      setEditorOpen(false);
+      return;
+    }
     createArticle({
       brandId: brand.id,
       title: title.trim(),
@@ -89,6 +221,7 @@ export default function ArticlesPage() {
       targetKeyword: targetKeyword.trim() || title.trim(),
       secondaryKeywords: [],
       researchSources: [],
+      ...(cleanCover ? { coverImageUrl: cleanCover } : {}),
       markdown: markdown.trim() || `# ${title.trim()}\n\nProposed draft for ${brand.name}.`,
       status: 'proposed',
       rulebookVersion: brand.creative.rulebook.version,
@@ -96,6 +229,7 @@ export default function ArticlesPage() {
     showToast({ message: `Submitted article "${title.trim()}" for review.` });
     setTitle('');
     setTargetKeyword('');
+    setCoverImageUrl('');
     setMarkdown('');
     setEditorOpen(false);
   }
@@ -111,6 +245,60 @@ export default function ArticlesPage() {
     } finally {
       setPublishingArticleId(null);
     }
+  }
+
+  async function handleSyndicate(articleId: string, target: ArticleSyndicationTarget | 'all') {
+    const key = `${articleId}:${target}`;
+    setSyndicatingKey(key);
+    setPubErr(null);
+    try {
+      const res = await syndicateArticle(articleId, target);
+      showToast({ message: res.message });
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Cross-post failed.');
+    } finally {
+      setSyndicatingKey(null);
+    }
+  }
+
+  function handleCopyKitAndOpen(articleId: string, target: ArticleSyndicationTarget) {
+    const art = scoped.find((a) => a.id === articleId);
+    const b = visibleBrands.find((item) => item.id === art?.brandId) ?? brand;
+    if (!art || !b) return;
+    const kit = buildArticleSyndicationKit(art, b, target);
+    const textToCopy = target === 'medium' ? kit.canonicalUrl : target === 'dailydev' || target === 'pinterest' ? `${kit.trackedUrl}\n\n${kit.summary}` : kit.excerptMarkdown;
+    navigator.clipboard?.writeText(textToCopy).catch(() => {});
+    window.open(kit.composeUrl, '_blank', 'noopener,noreferrer');
+    showToast({
+      message:
+        target === 'medium'
+          ? `Copied article URL for Medium Importer and opened medium.com/p/import.`
+          : `Copied ${ARTICLE_SYNDICATION_META[target].label} teaser kit (with UTM link) and opened site.`,
+    });
+  }
+
+  function handleCreateArticleTeaserPost(articleId: string) {
+    const art = scoped.find((a) => a.id === articleId);
+    const b = visibleBrands.find((item) => item.id === art?.brandId) ?? brand;
+    if (!art || !b) return;
+    const baseLink = art.canonicalUrl || `${(b.website || 'https://futurevisioncomputers.com').replace(/\/$/, '')}/blog/${art.slug}`;
+    const tracked = buildUtmUrl(baseLink, { brandSlug: b.slug, postId: art.id, platform: 'linkedin' });
+    const summary = buildArticleSyndicationKit(art, b, 'linkedin').summary;
+    createPost({
+      brandId: b.id,
+      title: `Article Teaser: ${art.title}`,
+      format: 'feed',
+      status: 'pending',
+      platforms: ['linkedin', 'facebook', 'instagram'],
+      url: tracked,
+      instagramCaption: `${art.title}\n\n${summary}\n\nRead full guide via link in bio: ${tracked}`,
+      facebookText: `${art.title}\n\n${summary}\n\nRead full guide: ${tracked}`,
+      linkedinText: `${art.title}\n\n${summary}\n\nFull breakdown on ${b.name}: ${tracked}`,
+      mediaUrls: art.coverImageUrl ? [art.coverImageUrl] : [],
+      rulebookVersion: b.creative.rulebook.version,
+      isAiGeneratedImage: false,
+    });
+    showToast({ message: `Added social teaser post for "${art.title}" to Approvals queue.` });
   }
 
   return (
@@ -138,7 +326,7 @@ export default function ArticlesPage() {
             <span className="inline-flex items-center gap-0.5">
               <button
                 type="button"
-                onClick={() => setEditorOpen(true)}
+                onClick={openNewArticleDrawer}
                 className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
               >
                 <Plus className="h-4 w-4" /> New article
@@ -160,28 +348,66 @@ export default function ArticlesPage() {
         {scoped.map((art) => {
           const artBrand = visibleBrands.find((b) => b.id === art.brandId);
           const linkEntry = backlinkInput[art.id] ?? { target: artBrand?.articleTargets[0] ?? 'medium', url: '' };
+          const embeddedCount = extractMarkdownImages(art.markdown).length;
           return (
             <div key={art.id} className="rounded-3xl border border-stone-200 bg-white p-6 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {artBrand && <BrandAvatar brand={artBrand} size="sm" />}
-                    {artBrand && <span className="text-xs font-extrabold text-slate-700">{artBrand.name}</span>}
-                    <span className="rounded-full bg-teal-50 px-3 py-0.5 text-xs font-bold text-teal-800">{art.kind}</span>
-                    <span className="rounded-full bg-sky-100 px-3 py-0.5 text-xs font-bold capitalize text-sky-900">
-                      {art.status.replace(/_/g, ' ')}
-                    </span>
-                  </div>
-                  <h2 className="text-lg font-extrabold text-slate-900">{art.title}</h2>
-                  <p className="text-xs text-slate-500">Keyword: {art.targetKeyword}</p>
-                  {art.canonicalUrl && (
-                    <p className="flex items-center gap-1.5 text-xs font-semibold text-teal-700">
-                      <Globe className="h-4 w-4" /> Canonical: {art.canonicalUrl}
-                    </p>
+                <div className="flex flex-wrap items-start gap-4">
+                  {art.coverImageUrl ? (
+                    <img
+                      src={art.coverImageUrl}
+                      alt={`${art.title} cover`}
+                      className="h-20 w-36 shrink-0 rounded-2xl border border-stone-200 object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-20 w-36 shrink-0 flex-col items-center justify-center rounded-2xl border border-dashed border-amber-300 bg-amber-50 px-2 text-center text-[11px] font-bold text-amber-800">
+                      <ImagePlus className="mb-1 h-4 w-4" />
+                      No cover 16:9
+                    </div>
                   )}
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {artBrand && <BrandAvatar brand={artBrand} size="sm" />}
+                      {artBrand && <span className="text-xs font-extrabold text-slate-700">{artBrand.name}</span>}
+                      <span className="rounded-full bg-teal-50 px-3 py-0.5 text-xs font-bold text-teal-800">{art.kind}</span>
+                      <span className="rounded-full bg-sky-100 px-3 py-0.5 text-xs font-bold capitalize text-sky-900">
+                        {art.status.replace(/_/g, ' ')}
+                      </span>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                          art.coverImageUrl ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-100 text-amber-900'
+                        }`}
+                      >
+                        {art.coverImageUrl ? 'Cover ✓' : 'Cover missing'} · {embeddedCount} body img
+                      </span>
+                    </div>
+                    <h2 className="text-lg font-extrabold text-slate-900">{art.title}</h2>
+                    <p className="text-xs text-slate-500">Keyword: {art.targetKeyword}</p>
+                    {art.canonicalUrl && (
+                      <p className="flex items-center gap-1.5 text-xs font-semibold text-teal-700">
+                        <Globe className="h-4 w-4" /> Canonical: {art.canonicalUrl}
+                      </p>
+                    )}
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewArticle(art)}
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-4 py-2 text-sm font-bold text-slate-800 hover:bg-stone-50"
+                  >
+                    <Eye className="h-4 w-4 text-teal-700" /> Preview
+                  </button>
+                  {can('propose_draft', art.brandId) && (
+                    <button
+                      type="button"
+                      onClick={() => openEditArticleDrawer(art)}
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-4 py-2 text-sm font-bold text-slate-800 hover:bg-stone-50"
+                    >
+                      <Edit3 className="h-4 w-4" /> Edit &amp; images
+                    </button>
+                  )}
                   {can('publish_article', art.brandId) && (art.status === 'draft' || art.status === 'proposed') && (
                     <button
                       type="button"
@@ -216,19 +442,104 @@ export default function ArticlesPage() {
               </div>
 
               <div className="border-t border-stone-100 pt-4 space-y-3">
-                <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500">Syndication &amp; backlinks</p>
-                <div className="flex flex-wrap gap-2">
-                  {Object.entries(art.syndicationLinks).map(([site, url]) => (
-                    <a
-                      key={site}
-                      href={url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-3.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-stone-100"
-                    >
-                      {site} <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
-                  ))}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                    Auto Cross-Post &amp; Backlinks
+                  </p>
+                  {can('publish_article', art.brandId) && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={syndicatingKey === `${art.id}:all`}
+                        onClick={() => void handleSyndicate(art.id, 'all')}
+                        className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-teal-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-50"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        {syndicatingKey === `${art.id}:all` ? 'Cross-posting…' : 'Cross-post all API sites'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCreateArticleTeaserPost(art.id)}
+                        className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-stone-50"
+                      >
+                        <Share2 className="h-3.5 w-3.5 text-teal-700" />
+                        Create social teaser
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Target Matrix matching NERDIT Article Poster workflow */}
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {Array.from(
+                    new Set<ArticleSyndicationTarget>([
+                      ...(artBrand?.articleTargets ?? ['medium', 'hashnode', 'devto', 'wordpress', 'blogger', 'linkedin']),
+                      ...(Object.keys(art.syndicationLinks ?? {}) as ArticleSyndicationTarget[]),
+                    ]),
+                  ).map((t) => {
+                    const meta = ARTICLE_SYNDICATION_META[t];
+                    const liveUrl = art.syndicationLinks?.[t];
+                    const apiConfigured = Boolean(artBrand?.syndicationTargets?.[t]?.configured);
+                    const rowBusy = syndicatingKey === `${art.id}:${t}`;
+                    return (
+                      <div
+                        key={t}
+                        className="flex items-center justify-between gap-2 rounded-2xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-bold text-slate-900">{meta?.label || t}</span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                liveUrl
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : apiConfigured
+                                    ? 'bg-teal-100 text-teal-800'
+                                    : 'bg-stone-200 text-slate-700'
+                              }`}
+                            >
+                              {liveUrl ? '✓ Posted' : apiConfigured ? 'API Ready' : meta?.supportsApi ? 'Kit / Setup' : 'Browser Kit'}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {liveUrl ? (
+                            <a
+                              href={liveUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 font-bold text-teal-800 border border-stone-200 hover:bg-stone-100"
+                            >
+                              View <ExternalLink className="h-3 w-3" />
+                            </a>
+                          ) : (
+                            can('publish_article', art.brandId) && (
+                              <>
+                                {apiConfigured && (
+                                  <button
+                                    type="button"
+                                    disabled={rowBusy}
+                                    onClick={() => void handleSyndicate(art.id, t)}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                                  >
+                                    {rowBusy ? 'Posting…' : 'Post copy'}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyKitAndOpen(art.id, t)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1 font-bold text-slate-700 hover:bg-stone-100"
+                                >
+                                  <Copy className="h-3 w-3" />
+                                  {t === 'medium' ? 'Medium Import' : 'Copy kit'}
+                                </button>
+                              </>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 {can('publish_article', art.brandId) && (
@@ -284,7 +595,7 @@ export default function ArticlesPage() {
             title="No articles yet"
             description="Write guides, roadmaps, or lookbook stories to publish to your brand blog."
             actionLabel={can('propose_draft', brand.id) ? 'New article' : undefined}
-            onAction={can('propose_draft', brand.id) ? () => setEditorOpen(true) : undefined}
+            onAction={can('propose_draft', brand.id) ? openNewArticleDrawer : undefined}
           />
         )}
       </div>
@@ -292,12 +603,41 @@ export default function ArticlesPage() {
       {/* Article Editor Drawer */}
       <SlideOverDrawer
         open={editorOpen}
-        title={`New article — ${brand.name}`}
-        subtitle={`Current words: ${wordCount} (Rulebook target: ${brand.creative.rulebook.articles.minWords}–${brand.creative.rulebook.articles.maxWords || '∞'})`}
-        onClose={() => setEditorOpen(false)}
+        title={editingArticleId ? `Edit article & visuals — ${brand.name}` : `New article — ${brand.name}`}
+        subtitle={`Current words: ${wordCount} · ${editorEmbeddedImages.length} inline image(s) (Rulebook: ${brand.creative.rulebook.articles.minWords}–${brand.creative.rulebook.articles.maxWords || '∞'} words)`}
+        onClose={() => {
+          setEditorOpen(false);
+          setEditingArticleId(null);
+        }}
       >
         <form onSubmit={submitDraft} className="space-y-5">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap justify-between gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setPreviewArticle({
+                  id: editingArticleId || 'draft-preview',
+                  brandId: brand.id,
+                  title: title.trim() || 'Untitled Article Preview',
+                  slug: toSlug(title || 'untitled-article'),
+                  kind,
+                  targetKeyword: targetKeyword.trim() || title.trim() || brand.industryLabel,
+                  secondaryKeywords: [],
+                  researchSources: [],
+                  ...(coverImageUrl.trim() ? { coverImageUrl: coverImageUrl.trim() } : {}),
+                  markdown: markdown.trim() || `# ${title.trim() || 'Article Preview'}\n\nAdd body text and images to preview.`,
+                  status: 'proposed',
+                  syndicationLinks: {},
+                  createdBy: 'preview',
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                })
+              }
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-stone-50"
+            >
+              <Eye className="h-3.5 w-3.5 text-teal-700" />
+              Preview draft
+            </button>
             <button
               type="button"
               disabled={cliBusy || !cliBridgeOnline}
@@ -320,27 +660,120 @@ export default function ArticlesPage() {
             />
           </Field>
 
-          <Field label="Article type" helpId="articles.kind" showHelpIcons={showHelpIcons}>
-            <select
-              value={kind}
-              onChange={(e) => setKind(e.target.value)}
-              className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
-            >
-              <option value="buying guide">Buying / Product Guide</option>
-              <option value="how-to guide">How-To Guide</option>
-              <option value="career roadmap">Career Roadmap</option>
-              <option value="lookbook story">Lookbook / Trend Story</option>
-            </select>
-          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Article type" helpId="articles.kind" showHelpIcons={showHelpIcons}>
+              <select
+                value={kind}
+                onChange={(e) => setKind(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
+              >
+                <option value="buying guide">Buying / Product Guide</option>
+                <option value="how-to guide">How-To Guide</option>
+                <option value="career roadmap">Career Roadmap</option>
+                <option value="lookbook story">Lookbook / Trend Story</option>
+              </select>
+            </Field>
 
-          <Field label="Target SEO keyword" helpId="articles.keyword" showHelpIcons={showHelpIcons}>
-            <input
-              placeholder={HELP_TEXT['articles.keyword'].placeholder}
-              value={targetKeyword}
-              onChange={(e) => setTargetKeyword(e.target.value)}
-              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
-            />
-          </Field>
+            <Field label="Target SEO keyword" helpId="articles.keyword" showHelpIcons={showHelpIcons}>
+              <input
+                placeholder={HELP_TEXT['articles.keyword'].placeholder}
+                value={targetKeyword}
+                onChange={(e) => setTargetKeyword(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+              />
+            </Field>
+          </div>
+
+          {/* 16:9 Cover Image + Canva Helper */}
+          <div className="space-y-3 rounded-2xl border border-stone-200 bg-stone-50 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-slate-800">Article cover image (16:9)</span>
+              <button
+                type="button"
+                onClick={handleCopyCoverBriefAndOpenCanva}
+                className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-stone-100"
+              >
+                <Copy className="h-3 w-3" /> Copy cover brief &amp; open Canva
+              </button>
+            </div>
+            {coverImageUrl && (
+              <div className="overflow-hidden rounded-xl border border-stone-200 bg-white aspect-video">
+                <img src={coverImageUrl} alt="Article cover preview" className="h-full w-full object-cover" />
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="url"
+                aria-label="Cover image URL"
+                placeholder="Paste cover image HTTPS URL or upload file"
+                value={coverImageUrl}
+                onChange={(e) => setCoverImageUrl(e.target.value)}
+                className="min-w-48 flex-1 rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+              />
+              <label className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800">
+                <Upload className="h-3.5 w-3.5" />
+                {uploadingImage ? 'Uploading…' : 'Upload cover'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  aria-label="Upload article cover image"
+                  onChange={(e) => void handleCoverUpload(e)}
+                  className="hidden"
+                />
+              </label>
+            </div>
+          </div>
+
+          {/* Related Illustrations / Body Visuals */}
+          <div className="space-y-3 rounded-2xl border border-stone-200 bg-stone-50 p-4">
+            <p className="text-xs font-extrabold text-slate-800">
+              Related diagrams &amp; body images ({editorEmbeddedImages.length} inserted)
+            </p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <input
+                placeholder="Image caption / alt text (e.g. RAG pipeline flow)"
+                value={bodyImageAlt}
+                onChange={(e) => setBodyImageAlt(e.target.value)}
+                className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+              />
+              <input
+                type="url"
+                placeholder="Paste image HTTPS URL"
+                value={bodyImageUrl}
+                onChange={(e) => setBodyImageUrl(e.target.value)}
+                className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleInsertBodyImageUrl}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-stone-100"
+              >
+                <ImagePlus className="h-3.5 w-3.5 text-teal-700" /> Insert image URL into Markdown
+              </button>
+              <label className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-teal-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-teal-800">
+                <Upload className="h-3.5 w-3.5" /> Upload &amp; insert diagram
+                <input
+                  type="file"
+                  accept="image/*"
+                  aria-label="Upload article body image"
+                  onChange={(e) => void handleBodyImageUpload(e)}
+                  className="hidden"
+                />
+              </label>
+            </div>
+            {editorEmbeddedImages.length > 0 && (
+              <div className="flex flex-wrap gap-2 pt-1">
+                {editorEmbeddedImages.map((img, idx) => (
+                  <div key={`${img.url}-${idx}`} className="flex items-center gap-2 rounded-xl border border-stone-200 bg-white p-1.5 text-[11px]">
+                    <img src={img.url} alt={img.alt} className="h-10 w-14 rounded-lg object-cover" />
+                    <span className="max-w-36 truncate font-semibold text-slate-700">{img.alt}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           <Field label="Article body (Markdown)" helpId="articles.markdown" showHelpIcons={showHelpIcons}>
             <textarea
@@ -362,10 +795,30 @@ export default function ArticlesPage() {
             type="submit"
             className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
           >
-            <Sparkles className="h-4 w-4" /> Submit article for approval
+            <Sparkles className="h-4 w-4" /> {editingArticleId ? 'Save article changes' : 'Submit article for approval'}
           </button>
         </form>
       </SlideOverDrawer>
+
+      {previewArticle && (
+        <ArticlePreviewModal
+          article={previewArticle}
+          brand={visibleBrands.find((b) => b.id === previewArticle.brandId) ?? brand}
+          canApproveOrPublish={can('publish_article', previewArticle.brandId)}
+          publishing={publishingArticleId === previewArticle.id}
+          onApprove={() => {
+            approveArticle(previewArticle.id);
+            showToast({ message: `Approved article "${previewArticle.title}".` });
+          }}
+          onPublish={() => void handlePublishArticle(previewArticle.id)}
+          onEditVisuals={
+            previewArticle.id === 'draft-preview' || !can('propose_draft', previewArticle.brandId)
+              ? undefined
+              : () => openEditArticleDrawer(previewArticle)
+          }
+          onClose={() => setPreviewArticle(null)}
+        />
+      )}
 
       {autoGenOpen && <AutoGenerateModal defaultIncludeArticle onClose={() => setAutoGenOpen(false)} />}
     </div>

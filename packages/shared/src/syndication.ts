@@ -1,0 +1,296 @@
+import type { ArticleSyndicationTarget, BrandArticle, BrandProfile } from './types';
+import { toSlug } from './validation';
+
+export interface ArticleSyndicationMeta {
+  target: ArticleSyndicationTarget;
+  label: string;
+  supportsApi: boolean;
+  supportsCanonical: boolean;
+  composeUrl: string;
+  credentialHint: string;
+  modeNote: string;
+}
+
+export const ARTICLE_SYNDICATION_META: Record<ArticleSyndicationTarget, ArticleSyndicationMeta> = {
+  hashnode: {
+    target: 'hashnode',
+    label: 'Hashnode',
+    supportsApi: true,
+    supportsCanonical: true,
+    composeUrl: 'https://hashnode.com/',
+    credentialHint: 'Hashnode Personal Access Token + Publication ID',
+    modeNote: 'Full GraphQL API auto-post with originalArticleURL canonical tag.',
+  },
+  devto: {
+    target: 'devto',
+    label: 'Dev.to',
+    supportsApi: true,
+    supportsCanonical: true,
+    composeUrl: 'https://dev.to/new',
+    credentialHint: 'Dev.to API key (Settings → Extensions)',
+    modeNote: 'Open REST API auto-post with canonical_url & up to 4 tags.',
+  },
+  wordpress: {
+    target: 'wordpress',
+    label: 'WordPress',
+    supportsApi: true,
+    supportsCanonical: false,
+    composeUrl: 'https://wordpress.com/post',
+    credentialHint: 'WordPress.com OAuth token + site, or self-hosted site URL + Application Password',
+    modeNote: 'Posts clean opening excerpt + tracked backlink via WordPress REST API.',
+  },
+  blogger: {
+    target: 'blogger',
+    label: 'Blogger',
+    supportsApi: true,
+    supportsCanonical: false,
+    composeUrl: 'https://www.blogger.com/',
+    credentialHint: 'Blogger Blog ID + Google OAuth / Workspace token',
+    modeNote: 'Posts formatted opening excerpt + tracked backlink via Blogger v3 API.',
+  },
+  tumblr: {
+    target: 'tumblr',
+    label: 'Tumblr',
+    supportsApi: true,
+    supportsCanonical: true,
+    composeUrl: 'https://www.tumblr.com/new/text',
+    credentialHint: 'Tumblr Blog name + OAuth2 Bearer token',
+    modeNote: 'Posts text NPF story + source_url backlink via Tumblr v2 API.',
+  },
+  medium: {
+    target: 'medium',
+    label: 'Medium',
+    supportsApi: true,
+    supportsCanonical: true,
+    composeUrl: 'https://medium.com/p/import',
+    credentialHint: 'Legacy Medium Integration Token (optional — Medium stopped issuing new tokens; use Importer or Local Bridge otherwise)',
+    modeNote: 'API-posts if legacy token saved; otherwise one-click Medium Importer preserves canonical URL.',
+  },
+  substack: {
+    target: 'substack',
+    label: 'Substack',
+    supportsApi: false,
+    supportsCanonical: false,
+    composeUrl: 'https://substack.com/home',
+    credentialHint: 'Browser / CLI Bridge posting (no public write API)',
+    modeNote: 'Copies clean ~250-word HTML teaser + tracked Read More link.',
+  },
+  dailydev: {
+    target: 'dailydev',
+    label: 'daily.dev Squad',
+    supportsApi: false,
+    supportsCanonical: false,
+    composeUrl: 'https://app.daily.dev/squads',
+    credentialHint: 'Browser / CLI Bridge share into your Squad',
+    modeNote: 'Copies tracked link + summary note for one-click Squad link share.',
+  },
+  linkedin: {
+    target: 'linkedin',
+    label: 'LinkedIn',
+    supportsApi: false,
+    supportsCanonical: false,
+    composeUrl: 'https://www.linkedin.com/feed/',
+    credentialHint: 'Auto-booked to Social Queue on publish, or open LinkedIn Article',
+    modeNote: 'Shares teaser + tracked link via Brand Studio Social Queue.',
+  },
+  pinterest: {
+    target: 'pinterest',
+    label: 'Pinterest',
+    supportsApi: false,
+    supportsCanonical: false,
+    composeUrl: 'https://www.pinterest.com/pin-builder/',
+    credentialHint: 'Cover Pin + tracked article link',
+    modeNote: 'Copies tracked destination link & Pin description.',
+  },
+  quora: {
+    target: 'quora',
+    label: 'Quora',
+    supportsApi: false,
+    supportsCanonical: false,
+    composeUrl: 'https://www.quora.com/',
+    credentialHint: 'Manual/assisted Space or Q&A share',
+    modeNote: 'Copies high-value summary excerpt + tracked link for Space sharing.',
+  },
+};
+
+export function escapeSyndicationHtml(text: string): string {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export interface MarkdownImageRef {
+  alt: string;
+  url: string;
+}
+
+export type ArticleRenderBlock =
+  | { type: 'h1' | 'h2' | 'h3' | 'p'; text: string }
+  | { type: 'ul'; items: string[] }
+  | { type: 'image'; alt: string; url: string };
+
+const SAFE_IMAGE_URL_RE = /^!\[([^\]]*)\]\(((?:https?:\/\/|local-asset:\/\/)[^)\s]+)\)$/;
+
+/** Extracts embedded Markdown images (`![alt](https://...)`) from article Markdown. */
+export function extractMarkdownImages(md: string): MarkdownImageRef[] {
+  const images: MarkdownImageRef[] = [];
+  for (const rawLine of String(md || '').split(/\r?\n/)) {
+    const match = SAFE_IMAGE_URL_RE.exec(rawLine.trim());
+    if (match) {
+      images.push({ alt: match[1] || 'Article illustration', url: match[2] });
+    }
+  }
+  return images;
+}
+
+/** Shared parser turning Markdown into structured blocks for both HTML export and React preview. */
+export function parseArticleMarkdownBlocks(md: string): ArticleRenderBlock[] {
+  const lines = String(md || '').split(/\r?\n/);
+  const blocks: ArticleRenderBlock[] = [];
+  let listItems: string[] | null = null;
+
+  const flushList = () => {
+    if (listItems && listItems.length > 0) {
+      blocks.push({ type: 'ul', items: listItems });
+    }
+    listItems = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flushList();
+      continue;
+    }
+    const imgMatch = SAFE_IMAGE_URL_RE.exec(line);
+    if (imgMatch) {
+      flushList();
+      blocks.push({ type: 'image', alt: imgMatch[1] || 'Article illustration', url: imgMatch[2] });
+    } else if (line.startsWith('### ')) {
+      flushList();
+      blocks.push({ type: 'h3', text: line.slice(4) });
+    } else if (line.startsWith('## ')) {
+      flushList();
+      blocks.push({ type: 'h2', text: line.slice(3) });
+    } else if (line.startsWith('# ')) {
+      flushList();
+      blocks.push({ type: 'h1', text: line.slice(2) });
+    } else if (/^[-*]\s+/.test(line)) {
+      if (!listItems) listItems = [];
+      listItems.push(line.replace(/^[-*]\s+/, ''));
+    } else {
+      flushList();
+      blocks.push({ type: 'p', text: line });
+    }
+  }
+  flushList();
+  return blocks;
+}
+
+function inlineMdToHtml(line: string): string {
+  let s = escapeSyndicationHtml(line);
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g, '<a href="$2" rel="noopener">$1</a>');
+  return s;
+}
+
+/** Converts clean article markdown into safe HTML without external dependencies. */
+export function markdownToSafeHtml(md: string): string {
+  return parseArticleMarkdownBlocks(md)
+    .map((block) => {
+      if (block.type === 'h1') return `<h1>${inlineMdToHtml(block.text)}</h1>`;
+      if (block.type === 'h2') return `<h2>${inlineMdToHtml(block.text)}</h2>`;
+      if (block.type === 'h3') return `<h3>${inlineMdToHtml(block.text)}</h3>`;
+      if (block.type === 'ul') return `<ul>${block.items.map((item) => `<li>${inlineMdToHtml(item)}</li>`).join('')}</ul>`;
+      if (block.type === 'image') {
+        return `<figure><img src="${escapeSyndicationHtml(block.url)}" alt="${escapeSyndicationHtml(block.alt)}" style="max-width:100%;height:auto;" />${block.alt ? `<figcaption>${escapeSyndicationHtml(block.alt)}</figcaption>` : ''}</figure>`;
+      }
+      return `<p>${inlineMdToHtml(block.text)}</p>`;
+    })
+    .join('\n');
+}
+
+export function extractArticleSummary(article: Pick<BrandArticle, 'markdown' | 'title'>): string {
+  const lines = String(article.markdown || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#') && !SAFE_IMAGE_URL_RE.test(l));
+  const candidate = lines[0] || article.title;
+  return candidate.replace(/[*_`[\]()]/g, '').slice(0, 155);
+}
+
+/** Extracts the clean opening section (~maxWords) for excerpt syndication (WordPress/Blogger/Substack/Tumblr). */
+export function extractArticleOpeningMarkdown(markdown: string, maxWords = 240): string {
+  const blocks = String(markdown || '')
+    .trim()
+    .split(/\n{2,}/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+  const picked: string[] = [];
+  let count = 0;
+  for (const block of blocks) {
+    const words = block.split(/\s+/).filter(Boolean).length;
+    if (picked.length > 0 && count + words > maxWords) break;
+    picked.push(block);
+    count += words;
+    if (count >= maxWords) break;
+  }
+  return picked.join('\n\n') || String(markdown || '').slice(0, 1200);
+}
+
+export interface ArticleSyndicationKit {
+  target: ArticleSyndicationTarget;
+  canonicalUrl: string;
+  trackedUrl: string;
+  coverImageUrl?: string;
+  summary: string;
+  tags: string[];
+  fullMarkdown: string;
+  excerptMarkdown: string;
+  excerptHtml: string;
+  composeUrl: string;
+}
+
+/** Builds clean canonical + UTM-tracked markdown/HTML kit matching NERDIT cross-poster rules. */
+export function buildArticleSyndicationKit(
+  article: Pick<BrandArticle, 'title' | 'slug' | 'markdown' | 'targetKeyword' | 'secondaryKeywords' | 'canonicalUrl' | 'coverImageUrl'>,
+  brand: Pick<BrandProfile, 'name' | 'website'>,
+  target: ArticleSyndicationTarget,
+): ArticleSyndicationKit {
+  const slug = article.slug || toSlug(article.title) || 'guide';
+  const baseSite = String(brand.website || 'https://futurevisioncomputers.com').replace(/\/+$/, '');
+  const canonicalUrl = (article.canonicalUrl || `${baseSite}/blog/${slug}`).trim();
+  const sep = canonicalUrl.includes('?') ? '&' : '?';
+  const trackedUrl = `${canonicalUrl}${sep}utm_source=${encodeURIComponent(target)}&utm_medium=syndication&utm_campaign=${encodeURIComponent(slug)}`;
+  const summary = extractArticleSummary(article);
+  const tags = [article.targetKeyword, ...(article.secondaryKeywords || [])]
+    .map((t) => String(t || '').trim())
+    .filter(Boolean)
+    .slice(0, 5);
+
+  const attributionMd = `\n\n---\n\n*Originally published on **${brand.name}**: [Read the full guide](${trackedUrl})*`;
+  const openingMd = extractArticleOpeningMarkdown(article.markdown, 240);
+  const excerptMarkdown = `${openingMd}\n\n**Read the full guide on ${brand.name}:** [${article.title}](${trackedUrl})`;
+  const fullMarkdown = `${String(article.markdown || '').trim()}${attributionMd}`;
+
+  const coverHtml = article.coverImageUrl
+    ? `<p><img src="${escapeSyndicationHtml(article.coverImageUrl)}" alt="${escapeSyndicationHtml(article.title)}" style="max-width:100%;height:auto;" /></p>\n`
+    : '';
+  const openingHtml = markdownToSafeHtml(openingMd);
+  const excerptHtml = `${coverHtml}${openingHtml}\n<p><strong>Read the full guide on ${escapeSyndicationHtml(brand.name)}:</strong> <a href="${escapeSyndicationHtml(trackedUrl)}" rel="noopener">${escapeSyndicationHtml(trackedUrl)}</a></p>`;
+
+  return {
+    target,
+    canonicalUrl,
+    trackedUrl,
+    ...(article.coverImageUrl ? { coverImageUrl: article.coverImageUrl } : {}),
+    summary,
+    tags,
+    fullMarkdown,
+    excerptMarkdown,
+    excerptHtml,
+    composeUrl: ARTICLE_SYNDICATION_META[target].composeUrl,
+  };
+}

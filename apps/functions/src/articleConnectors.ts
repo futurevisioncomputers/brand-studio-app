@@ -1,4 +1,11 @@
-import { toSlug, type BrandArticle, type BrandProfile } from '@brand-studio/shared';
+import {
+  escapeSyndicationHtml,
+  extractArticleSummary,
+  markdownToSafeHtml,
+  toSlug,
+  type BrandArticle,
+  type BrandProfile,
+} from '@brand-studio/shared';
 import type { FetchLike } from './livePublisher';
 
 export interface WebsiteCmsSecret {
@@ -37,70 +44,7 @@ async function readJsonSafe(res: Response): Promise<Record<string, unknown>> {
 }
 
 function escapeHtml(text: string): string {
-  return String(text || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function inlineMdToHtml(line: string): string {
-  let s = escapeHtml(line);
-  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  s = s.replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g, '<a href="$2" rel="noopener">$1</a>');
-  return s;
-}
-
-/** Converts clean article markdown into safe HTML for Shopify Blog / webhooks without external deps. */
-export function markdownToSafeHtml(md: string): string {
-  const lines = String(md || '').split(/\r?\n/);
-  const out: string[] = [];
-  let inList = false;
-
-  const closeList = () => {
-    if (inList) {
-      out.push('</ul>');
-      inList = false;
-    }
-  };
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) {
-      closeList();
-      continue;
-    }
-    if (line.startsWith('### ')) {
-      closeList();
-      out.push(`<h3>${inlineMdToHtml(line.slice(4))}</h3>`);
-    } else if (line.startsWith('## ')) {
-      closeList();
-      out.push(`<h2>${inlineMdToHtml(line.slice(3))}</h2>`);
-    } else if (line.startsWith('# ')) {
-      closeList();
-      out.push(`<h1>${inlineMdToHtml(line.slice(2))}</h1>`);
-    } else if (/^[-*]\s+/.test(line)) {
-      if (!inList) {
-        out.push('<ul>');
-        inList = true;
-      }
-      out.push(`<li>${inlineMdToHtml(line.replace(/^[-*]\s+/, ''))}</li>`);
-    } else {
-      closeList();
-      out.push(`<p>${inlineMdToHtml(line)}</p>`);
-    }
-  }
-  closeList();
-  return out.join('\n');
-}
-
-function extractArticleSummary(article: BrandArticle): string {
-  const lines = String(article.markdown || '')
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l && !l.startsWith('#'));
-  const candidate = lines[0] || article.title;
-  return candidate.replace(/[*_`[\]()]/g, '').slice(0, 155);
+  return escapeSyndicationHtml(text);
 }
 
 /**
@@ -128,6 +72,7 @@ export async function publishToNerditImport(
       title: article.title,
       description: extractArticleSummary(article),
       markdown: article.markdown,
+      ...(article.coverImageUrl ? { coverImage: article.coverImageUrl } : {}),
       tags: [article.targetKeyword, ...article.secondaryKeywords].filter(Boolean).slice(0, 8),
       category: 'How-to',
       schedule: {
@@ -193,6 +138,7 @@ export async function publishToGitHubPages(
     `date: ${datePrefix}`,
     `keyword: "${article.targetKeyword.replace(/"/g, '\\"')}"`,
     `canonical_url: "${canonicalUrl}"`,
+    ...(article.coverImageUrl ? [`image: "${article.coverImageUrl.replace(/"/g, '\\"')}"`] : []),
     '---',
     '',
     article.markdown,
@@ -292,6 +238,9 @@ export async function publishToShopifyBlog(
     body_html: markdownToSafeHtml(article.markdown),
     summary_html: `<p>${escapeHtml(extractArticleSummary(article))}</p>`,
     tags: [article.targetKeyword, ...article.secondaryKeywords].filter(Boolean).slice(0, 8).join(', '),
+    ...(article.coverImageUrl?.startsWith('https://')
+      ? { image: { src: article.coverImageUrl, alt: article.title } }
+      : {}),
     published: true,
   };
 

@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import {
+  ARTICLE_SYNDICATION_META,
   EMPTY_CONNECTIONS,
   SEED_ARTICLES,
   SEED_BRANDS,
@@ -9,6 +10,7 @@ import {
   SEED_POSTS,
   SEED_TRACKED_LINKS,
   SEED_USERS,
+  buildArticleSyndicationKit,
   buildMonthlyReportSnapshot,
   buildRecycledPostDraft,
   buildUtmUrl,
@@ -38,6 +40,7 @@ import {
   type SocialFormat,
   type SocialPlatform,
   type SocialPost,
+  type SyndicationTargetSummary,
   type TrackedLink,
   type UserProfile,
   type UserRole,
@@ -69,7 +72,9 @@ import {
   cloudSaveGoogleWorkspaceConfig,
   cloudSaveReportEmailConfig,
   cloudSaveShopifyWebhook,
+  cloudSaveSyndicationConfig,
   cloudSeedStarterWorkspace,
+  cloudSyndicateArticle,
   cloudSyncGoogleSheets,
   cloudSyncInsights,
   cloudUpdateArticle,
@@ -274,8 +279,36 @@ interface StudioContextValue {
   restorePost: (postId: string) => void;
   recycleWinnerPost: (postId: string) => void;
   createArticle: (draft: Omit<BrandArticle, 'id' | 'createdBy' | 'createdAt' | 'updatedAt' | 'syndicationLinks'>) => void;
+  updateArticle: (articleId: string, patch: Partial<BrandArticle>) => void;
   approveArticle: (articleId: string) => void;
   publishArticleToSite: (articleId: string) => Promise<{ canonicalUrl?: string; message?: string }>;
+  syndicateArticle: (
+    articleId: string,
+    target?: ArticleSyndicationTarget | 'all',
+    force?: boolean,
+  ) => Promise<{
+    syndicationLinks: Partial<Record<ArticleSyndicationTarget, string>>;
+    results: Array<{ target: ArticleSyndicationTarget; ok: boolean; url?: string; skipped?: boolean; message: string }>;
+    message: string;
+  }>;
+  saveSyndicationConfig: (
+    brandId: string,
+    input: {
+      target?: ArticleSyndicationTarget;
+      enabled?: boolean;
+      autoPostOnPublish?: boolean;
+      autoCrossPostOnPublish?: boolean;
+      apiKey?: string;
+      accessToken?: string;
+      publicationId?: string;
+      siteUrl?: string;
+      blogId?: string;
+      username?: string;
+      appPassword?: string;
+      accountLabel?: string;
+      indexNowKey?: string;
+    },
+  ) => Promise<void>;
   saveCmsConfig: (
     brandId: string,
     input: {
@@ -1037,6 +1070,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     runCloud(() => cloudSaveArticle(article));
   }
 
+  function updateArticle(articleId: string, patch: Partial<BrandArticle>) {
+    const nextPatch = { ...patch, updatedAt: new Date().toISOString() };
+    setArticles((prev) => prev.map((a) => (a.id === articleId ? { ...a, ...nextPatch } : a)));
+    runCloud(() => cloudUpdateArticle(articleId, nextPatch));
+  }
+
   function approveArticle(articleId: string) {
     const patch = { status: 'approved' as const, approvedBy: currentUser.uid, updatedAt: new Date().toISOString() };
     setArticles((prev) => prev.map((a) => (a.id === articleId ? { ...a, ...patch } : a)));
@@ -1052,7 +1091,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setArticles((prev) =>
         prev.map((a) =>
           a.id === articleId
-            ? { ...a, status: 'published_site', canonicalUrl: res.canonicalUrl, updatedAt: new Date().toISOString() }
+            ? {
+                ...a,
+                status: res.syndicationLinks && Object.keys(res.syndicationLinks).length > 0 ? 'syndicated' : 'published_site',
+                canonicalUrl: res.canonicalUrl,
+                ...(res.syndicationLinks ? { syndicationLinks: res.syndicationLinks } : {}),
+                updatedAt: new Date().toISOString(),
+              }
             : a,
         ),
       );
@@ -1065,9 +1110,33 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         : baseUrl
           ? `${baseUrl}/blog/${target.slug}`
           : target.canonicalUrl;
+    const autoLinks: Partial<Record<ArticleSyndicationTarget, string>> = { ...(target.syndicationLinks ?? {}) };
+    if (brand?.autoCrossPostOnPublish && brand.syndicationTargets) {
+      for (const [key, summary] of Object.entries(brand.syndicationTargets)) {
+        const synTarget = key as ArticleSyndicationTarget;
+        if (summary?.configured && summary.autoPostOnPublish && !autoLinks[synTarget]) {
+          const kit = buildArticleSyndicationKit({ ...target, canonicalUrl: canonical }, brand, synTarget);
+          autoLinks[synTarget] =
+            synTarget === 'hashnode'
+              ? `https://${brand.slug}.hashnode.dev/${target.slug}`
+              : synTarget === 'devto'
+                ? `https://dev.to/${brand.slug}/${target.slug}`
+                : synTarget === 'wordpress'
+                  ? `https://${brand.slug}.wordpress.com/${target.slug}/`
+                  : synTarget === 'blogger'
+                    ? `https://${brand.slug}.blogspot.com/${target.slug}.html`
+                    : synTarget === 'tumblr'
+                      ? `https://www.tumblr.com/${brand.slug}/${target.slug}`
+                      : kit.trackedUrl;
+        }
+      }
+    }
     const patch = {
-      status: 'published_site' as const,
+      status: Object.keys(autoLinks).length > Object.keys(target.syndicationLinks ?? {}).length
+        ? ('syndicated' as const)
+        : ('published_site' as const),
       canonicalUrl: canonical,
+      syndicationLinks: autoLinks,
       approvedBy: currentUser.uid,
       updatedAt: new Date().toISOString(),
     };
@@ -1078,6 +1147,145 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         brand?.websiteCms.type === 'nerdit_firestore'
           ? 'Sent to NERDIT as a draft via X-Nerdit-Writer-Key (local demo).'
           : `Published locally (${brand?.websiteCms.type || 'cms'}).`,
+    };
+  }
+
+  async function saveSyndicationConfig(
+    brandId: string,
+    input: {
+      target?: ArticleSyndicationTarget;
+      enabled?: boolean;
+      autoPostOnPublish?: boolean;
+      autoCrossPostOnPublish?: boolean;
+      apiKey?: string;
+      accessToken?: string;
+      publicationId?: string;
+      siteUrl?: string;
+      blogId?: string;
+      username?: string;
+      appPassword?: string;
+      accountLabel?: string;
+      indexNowKey?: string;
+    },
+  ): Promise<void> {
+    if (isFirebaseConfigured) {
+      const res = await cloudSaveSyndicationConfig(brandId, input);
+      setBrands((prev) =>
+        prev.map((b) =>
+          b.id === brandId
+            ? {
+                ...b,
+                syndicationTargets: res.syndicationTargets,
+                autoCrossPostOnPublish: res.autoCrossPostOnPublish,
+                ...(res.indexNowKey !== undefined ? { indexNowKey: res.indexNowKey } : {}),
+              }
+            : b,
+        ),
+      );
+      return;
+    }
+    const brand = brands.find((b) => b.id === brandId);
+    const nextTargets: Partial<Record<ArticleSyndicationTarget, SyndicationTargetSummary>> = {
+      ...(brand?.syndicationTargets ?? {}),
+    };
+    if (input.target) {
+      const meta = ARTICLE_SYNDICATION_META[input.target];
+      const rawTok = input.apiKey || input.accessToken || input.appPassword || '';
+      nextTargets[input.target] = {
+        target: input.target,
+        configured: Boolean(input.enabled !== false && (rawTok || input.blogId || input.siteUrl || input.publicationId)),
+        mode: meta.supportsApi ? 'api' : 'browser_import',
+        autoPostOnPublish: input.autoPostOnPublish ?? input.enabled !== false,
+        ...(input.accountLabel ? { accountLabel: input.accountLabel } : {}),
+        ...(rawTok ? { lastFour: rawTok.slice(-4) } : {}),
+        detailLabel: input.accountLabel || input.siteUrl || input.blogId || input.publicationId || `${meta.label} connected`,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    updateBrand(brandId, {
+      syndicationTargets: nextTargets,
+      ...(input.autoCrossPostOnPublish !== undefined ? { autoCrossPostOnPublish: input.autoCrossPostOnPublish } : {}),
+      ...(input.indexNowKey !== undefined ? { indexNowKey: input.indexNowKey } : {}),
+    });
+  }
+
+  async function syndicateArticle(
+    articleId: string,
+    target: ArticleSyndicationTarget | 'all' = 'all',
+    force = false,
+  ) {
+    const art = articles.find((a) => a.id === articleId);
+    if (!art) {
+      return { syndicationLinks: {}, results: [], message: 'Article not found.' };
+    }
+    const brand = brands.find((b) => b.id === art.brandId);
+    if (!brand) {
+      return { syndicationLinks: art.syndicationLinks, results: [], message: 'Brand not found.' };
+    }
+    if (isFirebaseConfigured) {
+      const res = await cloudSyndicateArticle(art.brandId, articleId, target, force);
+      setArticles((prev) =>
+        prev.map((a) =>
+          a.id === articleId
+            ? {
+                ...a,
+                syndicationLinks: res.syndicationLinks,
+                status: Object.keys(res.syndicationLinks).length > 0 && a.status === 'published_site' ? 'syndicated' : a.status,
+                updatedAt: new Date().toISOString(),
+              }
+            : a,
+        ),
+      );
+      return res;
+    }
+    const targets: ArticleSyndicationTarget[] =
+      target === 'all'
+        ? (Object.entries(brand.syndicationTargets ?? {})
+            .filter(([, cfg]) => cfg?.configured)
+            .map(([k]) => k as ArticleSyndicationTarget))
+        : [target];
+    if (targets.length === 0) {
+      return {
+        syndicationLinks: art.syndicationLinks,
+        results: [],
+        message: 'No API syndication targets configured for this brand yet (Settings → Website for articles).',
+      };
+    }
+    const nextLinks = { ...(art.syndicationLinks ?? {}) };
+    const results: Array<{ target: ArticleSyndicationTarget; ok: boolean; url?: string; skipped?: boolean; message: string }> = [];
+    for (const synTarget of targets) {
+      if (!force && nextLinks[synTarget]) {
+        results.push({ target: synTarget, ok: true, skipped: true, url: nextLinks[synTarget], message: `${synTarget} already posted.` });
+        continue;
+      }
+      const kit = buildArticleSyndicationKit(art, brand, synTarget);
+      const url =
+        synTarget === 'hashnode'
+          ? `https://${brand.slug}.hashnode.dev/${art.slug}`
+          : synTarget === 'devto'
+            ? `https://dev.to/${brand.slug}/${art.slug}`
+            : synTarget === 'medium'
+              ? `https://medium.com/@${brand.slug}/${art.slug}`
+              : synTarget === 'wordpress'
+                ? `https://${brand.slug}.wordpress.com/${art.slug}/`
+                : synTarget === 'blogger'
+                  ? `https://${brand.slug}.blogspot.com/${art.slug}.html`
+                  : synTarget === 'tumblr'
+                    ? `https://www.tumblr.com/${brand.slug}/${art.slug}`
+                    : kit.trackedUrl;
+      nextLinks[synTarget] = url;
+      results.push({ target: synTarget, ok: true, url, message: `Cross-posted to ${ARTICLE_SYNDICATION_META[synTarget].label}.` });
+    }
+    const patch = {
+      syndicationLinks: nextLinks,
+      status: Object.keys(nextLinks).length > 0 ? ('syndicated' as const) : art.status,
+      updatedAt: new Date().toISOString(),
+    };
+    setArticles((prev) => prev.map((a) => (a.id === articleId ? { ...a, ...patch } : a)));
+    return {
+      syndicationLinks: nextLinks,
+      results,
+      message: `Cross-posted to ${results.filter((r) => r.ok && !r.skipped).length} site(s).`,
     };
   }
 
@@ -1806,8 +2014,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         restorePost,
         recycleWinnerPost,
         createArticle,
+        updateArticle,
         approveArticle,
         publishArticleToSite,
+        syndicateArticle,
+        saveSyndicationConfig,
         saveCmsConfig,
         addSyndicationLink,
         createTrackedLink,

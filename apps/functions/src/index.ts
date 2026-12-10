@@ -5,6 +5,7 @@ import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import {
+  ARTICLE_SYNDICATION_TARGETS,
   SEED_ARTICLES,
   SEED_BRANDS,
   SEED_ENQUIRIES,
@@ -16,6 +17,7 @@ import {
   projectPublicBioData,
   toSlug,
   validateArticleAgainstRulebook,
+  type ArticleSyndicationTarget,
   type BrandArticle,
   type BrandProfile,
   type BrandScopedRole,
@@ -24,6 +26,7 @@ import {
   type ReportSnapshot,
   type SocialPlatform,
   type SocialPost,
+  type SyndicationTargetSummary,
   type TrackedLink,
   type UserStatus,
   type WebsiteCmsType,
@@ -48,6 +51,14 @@ import {
   publishArticleViaConnector,
   type WebsiteCmsSecret,
 } from './articleConnectors';
+import {
+  maskSyndicationSummary,
+  pingIndexNow,
+  syndicateArticleToTarget,
+  type BrandSyndicationSecretsMap,
+  type SyndicationExecutionResult,
+  type SyndicationTargetSecret,
+} from './articleSyndication';
 import { HttpError, requireAction, verifyBearerToken } from './auth';
 import {
   assertNotAdminSelfLockout,
@@ -351,15 +362,156 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
       return;
     }
 
+    if (req.body?.action === 'set-syndication-config') {
+      await requireAction(req.headers.authorization, 'manage_connections', brandId);
+      const brandSnap = await db().doc(`brands/${brandId}`).get();
+      if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+
+      const now = new Date().toISOString();
+      const target = String(req.body?.target || '').trim() as ArticleSyndicationTarget;
+      const autoCrossPostOnPublish = req.body?.autoCrossPostOnPublish;
+      const indexNowKey = typeof req.body?.indexNowKey === 'string' ? req.body.indexNowKey.trim() : undefined;
+
+      const secretRef = db().doc(`brands/${brandId}/integrationSecrets/syndicationTargets`);
+      const existingSecretSnap = await secretRef.get();
+      const existingMap = (existingSecretSnap.exists ? existingSecretSnap.data() : {}) as BrandSyndicationSecretsMap;
+      const brandData = brandSnap.data() as BrandProfile;
+      const nextSummaries: Partial<Record<ArticleSyndicationTarget, SyndicationTargetSummary>> = {
+        ...(brandData.syndicationTargets ?? {}),
+      };
+
+      if (target) {
+        if (!ARTICLE_SYNDICATION_TARGETS.includes(target)) {
+          throw new HttpError(400, `Unsupported syndication target: ${target}`);
+        }
+        const prev = existingMap[target];
+        const enabled = req.body?.enabled !== false;
+        const nextSecret: SyndicationTargetSecret = {
+          target,
+          enabled,
+          autoPostOnPublish: req.body?.autoPostOnPublish !== undefined ? Boolean(req.body.autoPostOnPublish) : Boolean(prev?.autoPostOnPublish ?? enabled),
+          ...((req.body?.apiKey ? { apiKey: String(req.body.apiKey).trim() } : prev?.apiKey ? { apiKey: prev.apiKey } : {})),
+          ...((req.body?.accessToken ? { accessToken: String(req.body.accessToken).trim() } : prev?.accessToken ? { accessToken: prev.accessToken } : {})),
+          ...((req.body?.publicationId !== undefined ? { publicationId: String(req.body.publicationId).trim() } : prev?.publicationId ? { publicationId: prev.publicationId } : {})),
+          ...((req.body?.siteUrl !== undefined ? { siteUrl: String(req.body.siteUrl).trim() } : prev?.siteUrl ? { siteUrl: prev.siteUrl } : {})),
+          ...((req.body?.blogId !== undefined ? { blogId: String(req.body.blogId).trim() } : prev?.blogId ? { blogId: prev.blogId } : {})),
+          ...((req.body?.username !== undefined ? { username: String(req.body.username).trim() } : prev?.username ? { username: prev.username } : {})),
+          ...((req.body?.appPassword ? { appPassword: String(req.body.appPassword).trim() } : prev?.appPassword ? { appPassword: prev.appPassword } : {})),
+          ...((req.body?.accountLabel !== undefined ? { accountLabel: String(req.body.accountLabel).trim() } : prev?.accountLabel ? { accountLabel: prev.accountLabel } : {})),
+          updatedAt: now,
+        };
+        await secretRef.set({ [target]: nextSecret }, { merge: true });
+        nextSummaries[target] = maskSyndicationSummary(target, nextSecret);
+      }
+
+      const brandPatch: Record<string, unknown> = {
+        syndicationTargets: nextSummaries,
+        updatedAt: now,
+      };
+      if (autoCrossPostOnPublish !== undefined) {
+        brandPatch.autoCrossPostOnPublish = Boolean(autoCrossPostOnPublish);
+      }
+      if (indexNowKey !== undefined) {
+        brandPatch.indexNowKey = indexNowKey;
+      }
+      await brandSnap.ref.set(brandPatch, { merge: true });
+      res.status(200).json({
+        ok: true,
+        syndicationTargets: nextSummaries,
+        autoCrossPostOnPublish: autoCrossPostOnPublish !== undefined ? Boolean(autoCrossPostOnPublish) : Boolean(brandData.autoCrossPostOnPublish),
+        indexNowKey: indexNowKey !== undefined ? indexNowKey : brandData.indexNowKey || '',
+      });
+      return;
+    }
+
+    if (req.body?.action === 'syndicate-article') {
+      await requireAction(req.headers.authorization, 'publish_article', brandId);
+      const articleId = String(req.body?.articleId || '').trim();
+      const targetParam = String(req.body?.target || 'all').trim();
+      const force = Boolean(req.body?.force);
+      if (!articleId) throw new HttpError(400, 'articleId is required.');
+
+      const [brandSnap, articleSnap, synSecretSnap] = await Promise.all([
+        db().doc(`brands/${brandId}`).get(),
+        db().doc(`articles/${articleId}`).get(),
+        db().doc(`brands/${brandId}/integrationSecrets/syndicationTargets`).get(),
+      ]);
+      if (!brandSnap.exists || !articleSnap.exists) throw new HttpError(404, 'Brand or article not found.');
+
+      const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+      const article = { id: articleSnap.id, ...(articleSnap.data() as Omit<BrandArticle, 'id'>) };
+      if (article.brandId !== brandId) throw new HttpError(403, 'Article does not belong to this brand.');
+
+      const secretsMap = (synSecretSnap.exists ? synSecretSnap.data() : {}) as BrandSyndicationSecretsMap;
+      const googleSecret = await loadGoogleWorkspaceSecret(brandId);
+      const requestedTargets: ArticleSyndicationTarget[] =
+        targetParam === 'all'
+          ? (Object.keys(secretsMap) as ArticleSyndicationTarget[]).filter((t) => Boolean(secretsMap[t]?.enabled))
+          : [targetParam as ArticleSyndicationTarget];
+
+      if (requestedTargets.length === 0) {
+        res.status(200).json({
+          ok: true,
+          results: [],
+          syndicationLinks: article.syndicationLinks ?? {},
+          message: 'No API syndication targets enabled for this brand yet.',
+        });
+        return;
+      }
+
+      const nextLinks: Partial<Record<ArticleSyndicationTarget, string>> = { ...(article.syndicationLinks ?? {}) };
+      const results: SyndicationExecutionResult[] = [];
+      for (const t of requestedTargets) {
+        if (!force && nextLinks[t]) {
+          results.push({ target: t, ok: true, skipped: true, url: nextLinks[t], message: `${t} already posted.` });
+          continue;
+        }
+        try {
+          const outcome = await syndicateArticleToTarget(brand, article, t, secretsMap[t], {
+            googleWorkspaceSecret: googleSecret,
+            onGoogleRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(brandId, patch),
+          });
+          results.push(outcome);
+          if (outcome.ok && outcome.url) {
+            nextLinks[t] = outcome.url;
+          }
+        } catch (err) {
+          results.push({ target: t, ok: false, message: err instanceof Error ? err.message : `Failed on ${t}.` });
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const anyPosted = Object.keys(nextLinks).length > 0;
+      await articleSnap.ref.update({
+        syndicationLinks: nextLinks,
+        ...(anyPosted && article.status === 'published_site' ? { status: 'syndicated' } : {}),
+        updatedAt: nowIso,
+      });
+
+      const okCount = results.filter((r) => r.ok && !r.skipped).length;
+      const failMsgs = results.filter((r) => !r.ok).map((r) => `${r.target}: ${r.message}`);
+      res.status(200).json({
+        ok: true,
+        results,
+        syndicationLinks: nextLinks,
+        message:
+          okCount > 0
+            ? `Cross-posted to ${okCount} site(s).${failMsgs.length ? ` Issues: ${failMsgs.join(' | ')}` : ''}`
+            : failMsgs[0] || 'No new cross-posts run.',
+      });
+      return;
+    }
+
     if (req.body?.action === 'publish-article') {
       const { user } = await requireAction(req.headers.authorization, 'publish_article', brandId);
       const articleId = String(req.body?.articleId || '').trim();
       if (!articleId) throw new HttpError(400, 'articleId is required.');
 
-      const [brandSnap, articleSnap, secretSnap] = await Promise.all([
+      const [brandSnap, articleSnap, secretSnap, synSecretSnap] = await Promise.all([
         db().doc(`brands/${brandId}`).get(),
         db().doc(`articles/${articleId}`).get(),
         db().doc(`brands/${brandId}/integrationSecrets/websiteCms`).get(),
+        db().doc(`brands/${brandId}/integrationSecrets/syndicationTargets`).get(),
       ]);
       if (!brandSnap.exists || !articleSnap.exists) throw new HttpError(404, 'Brand or article not found.');
 
@@ -376,9 +528,38 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
       const result = await publishArticleViaConnector(brand, article, secret);
       const nowIso = new Date().toISOString();
 
+      const nextLinks: Partial<Record<ArticleSyndicationTarget, string>> = { ...(article.syndicationLinks ?? {}) };
+      const syndicationResults: SyndicationExecutionResult[] = [];
+
+      if (brand.indexNowKey && result.canonicalUrl && !result.viaDraftImport) {
+        await pingIndexNow(result.canonicalUrl, brand.indexNowKey).catch(() => {});
+      }
+
+      if (brand.autoCrossPostOnPublish && !result.viaDraftImport) {
+        const secretsMap = (synSecretSnap.exists ? synSecretSnap.data() : {}) as BrandSyndicationSecretsMap;
+        const googleSecret = await loadGoogleWorkspaceSecret(brandId);
+        const articleWithUrl: BrandArticle = { ...article, canonicalUrl: result.canonicalUrl };
+        for (const t of ARTICLE_SYNDICATION_TARGETS) {
+          const tSecret = secretsMap[t];
+          if (!tSecret?.enabled || !tSecret.autoPostOnPublish || nextLinks[t]) continue;
+          try {
+            const outcome = await syndicateArticleToTarget(brand, articleWithUrl, t, tSecret, {
+              googleWorkspaceSecret: googleSecret,
+              onGoogleRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(brandId, patch),
+            });
+            syndicationResults.push(outcome);
+            if (outcome.ok && outcome.url) nextLinks[t] = outcome.url;
+          } catch (err) {
+            syndicationResults.push({ target: t, ok: false, message: err instanceof Error ? err.message : `Failed on ${t}` });
+          }
+        }
+      }
+
+      const hasSyndicated = Object.keys(nextLinks).length > Object.keys(article.syndicationLinks ?? {}).length;
       await articleSnap.ref.update({
-        status: 'published_site',
+        status: hasSyndicated ? 'syndicated' : 'published_site',
         canonicalUrl: result.canonicalUrl,
+        syndicationLinks: nextLinks,
         ...(result.externalId && brand.websiteCms.type === 'shopify_blog'
           ? { shopifyArticleId: result.externalId }
           : {}),
@@ -415,11 +596,14 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
         }
       }
 
+      const okAuto = syndicationResults.filter((r) => r.ok && r.url).length;
       res.status(200).json({
         ok: true,
         canonicalUrl: result.canonicalUrl,
         viaDraftImport: Boolean(result.viaDraftImport),
-        message: result.message,
+        syndicationLinks: nextLinks,
+        syndicationResults,
+        message: okAuto > 0 ? `${result.message} Auto-cross-posted to ${okAuto} site(s).` : result.message,
         ...(promoPostId ? { promoPostId } : {}),
       });
       return;
