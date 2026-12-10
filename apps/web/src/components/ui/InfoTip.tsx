@@ -166,6 +166,11 @@ function HelpBody({ entry }: { entry: (typeof HELP_TEXT)[HelpId] }) {
       <p>
         <strong className="text-slate-900">When:</strong> {entry.when}
       </p>
+      {'placeholder' in entry && entry.placeholder && (
+        <p className="rounded-lg bg-stone-50 px-2.5 py-1.5 text-[11px] text-slate-700 border border-stone-200/80">
+          <strong className="text-slate-900">What to enter:</strong> {entry.placeholder}
+        </p>
+      )}
       {'next' in entry && entry.next && (
         <p>
           <strong className="text-slate-900">Next:</strong> {entry.next}

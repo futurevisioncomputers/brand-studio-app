@@ -11,8 +11,11 @@ import {
   type WebsiteCmsType,
 } from '@brand-studio/shared';
 import { CheckCircle2, Save } from 'lucide-react';
+import { TimeSlotsPicker } from '../components/ui/DateTimeControls';
+import { Field } from '../components/ui/StudioControls';
 import { InfoTip } from '../components/ui/InfoTip';
 import { useStudio } from '../context/StudioContext';
+import { HELP_TEXT } from '../help/helpText';
 
 import {
   BookOpenCheck,
@@ -253,7 +256,7 @@ export default function BrandSettingsPage() {
   const [artRequireCanonical, setArtRequireCanonical] = useState(true);
   const [artChecklist, setArtChecklist] = useState<ChecklistItem[]>([]);
 
-  const [exactTimesText, setExactTimesText] = useState('');
+  const [exactTimesList, setExactTimesList] = useState<string[]>([]);
   const [maxPostsPerDay, setMaxPostsPerDay] = useState(2);
   const [festivalExtraSlots, setFestivalExtraSlots] = useState(1);
   const [closedDays, setClosedDays] = useState<DayOfWeek[]>([]);
@@ -292,7 +295,7 @@ export default function BrandSettingsPage() {
     setArtRequireCanonical(rb.articles.requireCanonical);
     setArtChecklist(rb.articles.manualChecklist);
 
-    setExactTimesText(rb.schedule.exactTimes.join(', '));
+    setExactTimesList(rb.schedule.exactTimes);
     setMaxPostsPerDay(rb.schedule.maxPostsPerDay);
     setFestivalExtraSlots(rb.schedule.festivalExtraSlots);
     setClosedDays(rb.schedule.closedDays);
@@ -369,7 +372,7 @@ export default function BrandSettingsPage() {
           platforms: platformRules,
           schedule: {
             ...brand.creative.rulebook.schedule,
-            exactTimes: csv(exactTimesText),
+            exactTimes: exactTimesList,
             maxPostsPerDay: Number(maxPostsPerDay) || 1,
             festivalExtraSlots: Number(festivalExtraSlots) || 0,
             closedDays,
@@ -386,8 +389,6 @@ export default function BrandSettingsPage() {
     setSavedVersion(nextVersion);
     showToast({ message: `Saved ${brand.name} brand rules (v${nextVersion}).` });
   }
-
-  const exactTimesList = csv(exactTimesText);
 
   const tabs: { id: SettingsTab; label: string; hint: string; icon: typeof Palette }[] = [
     { id: 'identity', label: '1. Brand Style', hint: 'Colors, tone & adapter', icon: Palette },
@@ -458,27 +459,24 @@ export default function BrandSettingsPage() {
       {activeSection === 'identity' && (
         <div className="studio-animate-in space-y-6 rounded-3xl border border-stone-200 bg-white p-6 lg:p-8">
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-            <label className="block text-xs font-bold text-slate-700">
-              Official Handle / Account
+            <Field label="Official Handle / Account" helpId="brand.handle" showHelpIcons={showHelpIcons}>
               <input
                 value={handle}
                 onChange={(e) => setHandle(e.target.value)}
-                placeholder="@brandhandle"
-                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
+                placeholder={HELP_TEXT['brand.handle'].placeholder}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
               />
-            </label>
-            <label className="block text-xs font-bold text-slate-700">
-              Website URL (optional)
+            </Field>
+            <Field label="Website URL (optional)" helpId="brand.website" showHelpIcons={showHelpIcons}>
               <input
                 value={website}
                 onChange={(e) => setWebsite(e.target.value)}
-                placeholder="https://..."
-                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
+                placeholder={HELP_TEXT['brand.website'].placeholder}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
               />
-            </label>
-            <label className="block text-xs font-bold text-slate-700">
-              Primary Color
-              <div className="mt-1.5 flex items-center gap-3 rounded-xl border border-stone-300 px-3 py-1.5">
+            </Field>
+            <Field label="Primary Color" helpId="brand.primaryColor" showHelpIcons={showHelpIcons}>
+              <div className="flex items-center gap-3 rounded-xl border border-stone-300 px-3 py-1.5">
                 <input
                   type="color"
                   value={primaryColor}
@@ -487,10 +485,9 @@ export default function BrandSettingsPage() {
                 />
                 <span className="font-mono text-xs font-bold text-slate-700">{primaryColor}</span>
               </div>
-            </label>
-            <label className="block text-xs font-bold text-slate-700">
-              Accent Color
-              <div className="mt-1.5 flex items-center gap-3 rounded-xl border border-stone-300 px-3 py-1.5">
+            </Field>
+            <Field label="Accent Color" helpId="brand.accentColor" showHelpIcons={showHelpIcons}>
+              <div className="flex items-center gap-3 rounded-xl border border-stone-300 px-3 py-1.5">
                 <input
                   type="color"
                   value={accentColor}
@@ -499,11 +496,13 @@ export default function BrandSettingsPage() {
                 />
                 <span className="font-mono text-xs font-bold text-slate-700">{accentColor}</span>
               </div>
-            </label>
+            </Field>
           </div>
 
           <InteractiveOptionCards
             label="Design Tool Adapter"
+            helpId="brand.designTool"
+            showHelpIcons={showHelpIcons}
             helperText="Tells the studio and AI assistants which visual pipeline this brand uses."
             value={designTool}
             onChange={setDesignTool}
@@ -513,6 +512,8 @@ export default function BrandSettingsPage() {
 
           <InteractiveOptionCards
             label="Industry Playbook (Interest Skill)"
+            helpId="brand.interestSkill"
+            showHelpIcons={showHelpIcons}
             helperText="Guides caption style, hook framing, and automated content drafting."
             value={interestSkill}
             onChange={setInterestSkill}
@@ -534,21 +535,23 @@ export default function BrandSettingsPage() {
                   Your audio choice determines whether approved Reels auto-publish or go to a human Poster.
                 </p>
               </div>
-              <label className="flex items-center gap-2.5 rounded-2xl border border-stone-200 bg-stone-50 px-4 py-2 text-xs font-bold text-slate-700">
-                Max Duration (sec)
+              <Field label="Max Duration (sec)" helpId="brand.reelMaxSec" showHelpIcons={showHelpIcons}>
                 <input
                   type="number"
                   min={5}
                   max={180}
+                  placeholder={HELP_TEXT['brand.reelMaxSec'].placeholder}
                   value={reelMaxSec}
                   onChange={(e) => setReelMaxSec(Number(e.target.value))}
-                  className="w-20 rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-sm font-extrabold text-slate-900"
+                  className="w-28 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-sm font-extrabold text-slate-900"
                 />
-              </label>
+              </Field>
             </div>
 
             <InteractiveOptionCards
               label="Choose Reel Audio Mode"
+              helpId="brand.reelAudioMode"
+              showHelpIcons={showHelpIcons}
               value={reelAudioMode}
               onChange={setReelAudioMode}
               options={AUDIO_MODE_CARDS}
@@ -594,17 +597,17 @@ export default function BrandSettingsPage() {
                   <h2 className="text-base font-extrabold text-slate-900">Feed & Carousel Posts</h2>
                   <p className="text-xs text-slate-500">Enforces hashtag limits automatically on every draft.</p>
                 </div>
-                <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
-                  Max Hashtags
+                <Field label="Max Hashtags" helpId="brand.maxHashtags" showHelpIcons={showHelpIcons}>
                   <input
                     type="number"
                     min={0}
                     max={30}
+                    placeholder={HELP_TEXT['brand.maxHashtags'].placeholder}
                     value={maxHashtags}
                     onChange={(e) => setMaxHashtags(Number(e.target.value))}
-                    className="w-20 rounded-xl border border-stone-300 px-2.5 py-1.5 text-sm font-bold"
+                    className="w-24 rounded-xl border border-stone-300 px-2.5 py-1.5 text-sm font-bold"
                   />
-                </label>
+                </Field>
               </div>
               <InteractiveRuleBuilder
                 title="Post & Carousel Checklist"
@@ -623,15 +626,14 @@ export default function BrandSettingsPage() {
                 <h2 className="text-base font-extrabold text-slate-900">Stories (9:16)</h2>
                 <p className="text-xs text-slate-500">Prevent profile icons and reply bars from covering text.</p>
               </div>
-              <label className="block text-xs font-bold text-slate-700">
-                Safe Zone Guidance Note
+              <Field label="Safe Zone Guidance Note" helpId="brand.storySafeZone" showHelpIcons={showHelpIcons}>
                 <input
                   value={storySafeZone}
                   onChange={(e) => setStorySafeZone(e.target.value)}
-                  placeholder="Keep key text away from top 250px & bottom 300px"
-                  className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
+                  placeholder={HELP_TEXT['brand.storySafeZone'].placeholder}
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
                 />
-              </label>
+              </Field>
               <InteractiveRuleBuilder
                 title="Story Checklist"
                 items={storyChecklist}
@@ -651,30 +653,32 @@ export default function BrandSettingsPage() {
               <p className="text-xs text-slate-500">Quality thresholds checked inside Articles Studio.</p>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
-              <label className="block text-xs font-bold text-slate-700">
-                Minimum Words (Hard Check)
+              <Field label="Minimum Words (Hard Check)" helpId="brand.artMinWords" showHelpIcons={showHelpIcons}>
                 <input
                   type="number"
                   min={0}
+                  placeholder={HELP_TEXT['brand.artMinWords'].placeholder}
                   value={artMinWords}
                   onChange={(e) => setArtMinWords(Number(e.target.value))}
-                  className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
                 />
-              </label>
-              <label className="block text-xs font-bold text-slate-700">
-                Maximum Words (0 = unlimited)
+              </Field>
+              <Field label="Maximum Words (0 = unlimited)" helpId="brand.artMaxWords" showHelpIcons={showHelpIcons}>
                 <input
                   type="number"
                   min={0}
+                  placeholder={HELP_TEXT['brand.artMaxWords'].placeholder}
                   value={artMaxWords}
                   onChange={(e) => setArtMaxWords(Number(e.target.value))}
-                  className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
                 />
-              </label>
+              </Field>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <InteractiveToggleCard
                 title="Require Cited Research Sources"
+                helpId="brand.artRequireSources"
+                showHelpIcons={showHelpIcons}
                 description="Ensures factual guides include verified references before publishing."
                 checked={artRequireSources}
                 onChange={setArtRequireSources}
@@ -683,6 +687,8 @@ export default function BrandSettingsPage() {
               />
               <InteractiveToggleCard
                 title="Require Canonical Website URL"
+                helpId="brand.artRequireCanonical"
+                showHelpIcons={showHelpIcons}
                 description="Protects SEO when syndicating articles to Medium, Hashnode, or Substack."
                 checked={artRequireCanonical}
                 onChange={setArtRequireCanonical}
@@ -747,43 +753,46 @@ export default function BrandSettingsPage() {
           </div>
 
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4 pt-2">
-            <label className="block text-xs font-bold text-slate-700 sm:col-span-2">
-              Preferred Exact Posting Times (IST, comma-separated)
-              <input
-                value={exactTimesText}
-                onChange={(e) => setExactTimesText(e.target.value)}
-                placeholder="11:30, 19:00"
-                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
+            <Field
+              label="Preferred Exact Posting Times (IST)"
+              helpId="brand.exactTimes"
+              showHelpIcons={showHelpIcons}
+              hint="Creators see these as recommended slot pills when scheduling."
+              className="sm:col-span-2"
+            >
+              <TimeSlotsPicker
+                values={exactTimesList}
+                onChange={setExactTimesList}
+                emptyLabel="Pick default posting times below using the clock selector or quick presets."
               />
-              <span className="mt-1 block text-[11px] font-normal text-slate-500">
-                Creators see these as recommended slot pills when scheduling.
-              </span>
-            </label>
-            <label className="block text-xs font-bold text-slate-700">
-              Max Posts Per Day
+            </Field>
+            <Field label="Max Posts Per Day" helpId="brand.maxPostsPerDay" showHelpIcons={showHelpIcons}>
               <input
                 type="number"
                 min={1}
                 max={10}
+                placeholder={HELP_TEXT['brand.maxPostsPerDay'].placeholder}
                 value={maxPostsPerDay}
                 onChange={(e) => setMaxPostsPerDay(Number(e.target.value))}
-                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
               />
-            </label>
-            <label className="block text-xs font-bold text-slate-700">
-              Minimum Gap (hours)
+            </Field>
+            <Field
+              label="Minimum Gap (hours)"
+              helpId="brand.minGapHours"
+              showHelpIcons={showHelpIcons}
+              hint="Prevents posting too close together."
+            >
               <input
                 type="number"
                 min={0}
                 max={168}
+                placeholder={HELP_TEXT['brand.minGapHours'].placeholder}
                 value={minGapHours}
                 onChange={(e) => setMinGapHours(Number(e.target.value))}
-                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
               />
-              <span className="mt-1 block text-[11px] font-normal text-slate-500">
-                Prevents posting too close together.
-              </span>
-            </label>
+            </Field>
           </div>
 
           <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 flex flex-wrap items-center justify-between gap-4">
@@ -793,17 +802,17 @@ export default function BrandSettingsPage() {
                 When a post is marked as a Festival Slot, it may add up to <strong>+{festivalExtraSlots}</strong> extra post(s) above the daily cap of {maxPostsPerDay}.
               </p>
             </div>
-            <label className="flex items-center gap-2 text-xs font-bold text-amber-950">
-              Extra Slots
+            <Field label="Extra Slots" helpId="brand.festivalExtraSlots" showHelpIcons={showHelpIcons}>
               <input
                 type="number"
                 min={0}
                 max={10}
+                placeholder={HELP_TEXT['brand.festivalExtraSlots'].placeholder}
                 value={festivalExtraSlots}
                 onChange={(e) => setFestivalExtraSlots(Number(e.target.value))}
-                className="w-20 rounded-xl border border-amber-300 bg-white px-3 py-2 text-sm font-bold"
+                className="w-24 rounded-xl border border-amber-300 bg-white px-3 py-2 text-sm font-bold"
               />
-            </label>
+            </Field>
           </div>
         </div>
       )}
@@ -830,28 +839,29 @@ export default function BrandSettingsPage() {
                         {enabled ? 'Active for proposals in Composer' : 'Blocked — hidden/disabled in Composer'}
                       </p>
                     </div>
-                    <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-stone-200 bg-stone-50 px-3.5 py-1.5 text-xs font-bold text-slate-800">
-                      <input
-                        type="checkbox"
-                        checked={enabled}
-                        onChange={(e) => updatePlatform(p, { enabled: e.target.checked })}
-                        className="h-4 w-4 accent-teal-700"
-                      />
-                      {enabled ? 'Enabled' : 'Disabled'}
-                    </label>
+                    <span className="inline-flex items-center gap-1">
+                      <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-stone-200 bg-stone-50 px-3.5 py-1.5 text-xs font-bold text-slate-800">
+                        <input
+                          type="checkbox"
+                          checked={enabled}
+                          onChange={(e) => updatePlatform(p, { enabled: e.target.checked })}
+                          className="h-4 w-4 accent-teal-700"
+                        />
+                        {enabled ? 'Enabled' : 'Disabled'}
+                      </label>
+                      <InfoTip helpId="brand.platformEnabled" label={`${platformLabel} toggle`} visible={showHelpIcons} />
+                    </span>
                   </div>
 
                   {enabled && (
                     <>
-                      <label className="block text-xs font-bold text-slate-700">
-                        Channel-Specific Exact Times (optional override)
-                        <input
-                          placeholder="e.g. 12:30, 20:00 (leave blank to use brand default)"
-                          value={(pr.exactTimes ?? []).join(', ')}
-                          onChange={(e) => updatePlatform(p, { exactTimes: csv(e.target.value) })}
-                          className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2 text-xs font-normal"
+                      <Field label="Channel-Specific Exact Times (optional)" helpId="brand.platformTimes" showHelpIcons={showHelpIcons}>
+                        <TimeSlotsPicker
+                          values={pr.exactTimes ?? []}
+                          onChange={(next) => updatePlatform(p, { exactTimes: next })}
+                          emptyLabel="Inheriting brand default times — pick times below to override this channel."
                         />
-                      </label>
+                      </Field>
 
                       <InteractiveRuleBuilder
                         title={`${platformLabel} Extra Checklist`}
@@ -873,6 +883,8 @@ export default function BrandSettingsPage() {
         <div className="studio-animate-in space-y-6 rounded-3xl border border-stone-200 bg-white p-6 lg:p-8">
           <InteractiveToggleCard
             title="Strict Real-Photo-Only Guardrail"
+            helpId="brand.allowAiProductImages"
+            showHelpIcons={showHelpIcons}
             description="Automatically blocks any post flagged as using AI-generated product/garment photos."
             checked={!allowAiProductImages}
             onChange={(strictRealOnly) => setAllowAiProductImages(!strictRealOnly)}
@@ -880,21 +892,24 @@ export default function BrandSettingsPage() {
             offSummary="Allows AI-generated graphics & scenes. Best for Courses, Tech & Educational Graphics."
           />
 
-          <label className="block text-xs font-bold text-slate-700">
-            Banned Phrases (Auto-Blocked in Captions — comma-separated)
+          <Field
+            label="Banned Phrases (Auto-Blocked in Captions)"
+            helpId="brand.bannedWords"
+            showHelpIcons={showHelpIcons}
+            hint="Any caption containing these exact words will be stopped before Manager review."
+          >
             <input
               value={bannedText}
               onChange={(e) => setBannedText(e.target.value)}
-              placeholder="e.g. FREE, ₹0, LinkedIn Verified"
-              className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
+              placeholder={HELP_TEXT['brand.bannedWords'].placeholder}
+              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
             />
-            <span className="mt-1 block text-[11px] font-normal text-slate-500">
-              Any caption containing these exact words will be stopped before Manager review.
-            </span>
-          </label>
+          </Field>
 
           <InteractiveOptionCards
             label="Website Publishing Connector (CMS Type)"
+            helpId="settings.cms"
+            showHelpIcons={showHelpIcons}
             helperText="Select where approved articles from Articles Studio should publish."
             value={cmsType}
             onChange={setCmsType}

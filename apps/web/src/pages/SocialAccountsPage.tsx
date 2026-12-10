@@ -5,6 +5,7 @@ import { PLATFORM_DISPLAY_META, SocialPlatformIcon } from '../components/SocialP
 import { InfoTip } from '../components/ui/InfoTip';
 import { ConfirmDialog, Field, SlideOverDrawer } from '../components/ui/StudioControls';
 import { useStudio } from '../context/StudioContext';
+import { HELP_TEXT } from '../help/helpText';
 
 const PLATFORM_GUIDE_STEPS: Record<
   SocialPlatform,
@@ -226,37 +227,37 @@ export default function SocialAccountsPage() {
             <div className="space-y-4">
               <p className="text-xs font-extrabold uppercase tracking-wider text-teal-800">Step 2 · Paste credentials</p>
 
-              <Field label="Account / Page name" helpId="settings.connectAccount" showHelpIcons={showHelpIcons}>
+              <Field label="Account / Page name" helpId="accounts.name" showHelpIcons={showHelpIcons}>
                 <input
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
-                  placeholder={`e.g. ${brand.handle || brand.name}`}
+                  placeholder={`Type display name — e.g. ${brand.handle || brand.name}`}
                   className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
                 />
               </Field>
 
-              <Field label="Account / Channel ID" helpId="settings.connectAccount" showHelpIcons={showHelpIcons}>
+              <Field label="Account / Channel ID" helpId="accounts.id" showHelpIcons={showHelpIcons}>
                 <input
                   required
                   value={accountId}
                   onChange={(e) => setAccountId(e.target.value)}
-                  placeholder={drawerGuide.idPlaceholder}
+                  placeholder={`Paste ${drawerGuide.idPlaceholder}`}
                   className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
                 />
               </Field>
 
               {drawerPlatform === 'pinterest' && (
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label="Pinterest Board ID" helpId="settings.connectAccount" showHelpIcons={showHelpIcons}>
+                  <Field label="Pinterest Board ID" helpId="accounts.boardId" showHelpIcons={showHelpIcons}>
                     <input
                       required
                       value={boardId}
                       onChange={(e) => setBoardId(e.target.value)}
-                      placeholder="Board ID"
+                      placeholder={HELP_TEXT['accounts.boardId'].placeholder}
                       className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
                     />
                   </Field>
-                  <Field label="Pinterest API Mode" helpId="settings.connectAccount" showHelpIcons={showHelpIcons}>
+                  <Field label="Pinterest API Mode" helpId="accounts.pinterestMode" showHelpIcons={showHelpIcons}>
                     <select
                       aria-label="Pinterest API mode"
                       value={mode}
@@ -272,36 +273,40 @@ export default function SocialAccountsPage() {
 
               {isGoogleDrawer && (
                 <div className="space-y-4 rounded-2xl border border-stone-200 bg-stone-50 p-4">
-                  <Field label="Refresh Token (recommended)" helpId="settings.connectAccount" showHelpIcons={showHelpIcons}>
+                  <Field label="Refresh Token (recommended)" helpId="accounts.refreshToken" showHelpIcons={showHelpIcons}>
                     <input
                       type="password"
                       value={refreshToken}
                       onChange={(e) => setRefreshToken(e.target.value)}
-                      placeholder="Auto-renews access token"
+                      placeholder={HELP_TEXT['accounts.refreshToken'].placeholder}
                       className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
                     />
                   </Field>
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <input
-                      placeholder="OAuth Client ID (optional)"
-                      value={clientId}
-                      onChange={(e) => setClientId(e.target.value)}
-                      className="rounded-xl border border-stone-300 bg-white px-3 py-2"
-                    />
-                    <input
-                      type="password"
-                      placeholder="OAuth Client Secret (optional)"
-                      value={clientSecret}
-                      onChange={(e) => setClientSecret(e.target.value)}
-                      className="rounded-xl border border-stone-300 bg-white px-3 py-2"
-                    />
+                    <Field label="OAuth Client ID (optional)" helpId="accounts.clientId" showHelpIcons={showHelpIcons}>
+                      <input
+                        placeholder={HELP_TEXT['accounts.clientId'].placeholder}
+                        value={clientId}
+                        onChange={(e) => setClientId(e.target.value)}
+                        className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2"
+                      />
+                    </Field>
+                    <Field label="OAuth Client Secret (optional)" helpId="accounts.clientSecret" showHelpIcons={showHelpIcons}>
+                      <input
+                        type="password"
+                        placeholder={HELP_TEXT['accounts.clientSecret'].placeholder}
+                        value={clientSecret}
+                        onChange={(e) => setClientSecret(e.target.value)}
+                        className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2"
+                      />
+                    </Field>
                   </div>
                 </div>
               )}
 
               <Field
                 label="Access token (at least 16 characters)"
-                helpId="settings.connectAccount"
+                helpId="accounts.accessToken"
                 showHelpIcons={showHelpIcons}
               >
                 <input
@@ -310,7 +315,7 @@ export default function SocialAccountsPage() {
                   minLength={16}
                   value={token}
                   onChange={(e) => setToken(e.target.value)}
-                  placeholder="Paste access token..."
+                  placeholder={HELP_TEXT['accounts.accessToken'].placeholder}
                   className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
                 />
               </Field>

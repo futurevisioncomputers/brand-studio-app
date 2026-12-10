@@ -16,6 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
+import { HELP_TEXT } from '../help/helpText';
+import { Field } from './ui/StudioControls';
 import {
   InteractiveOptionCards,
   InteractiveToggleCard,
@@ -146,7 +148,7 @@ const CMS_OPTIONS: OptionCardSpec<WebsiteCmsType>[] = [
 type WizardStep = 'identity' | 'creative' | 'website';
 
 export default function AddBrandModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { addBrand } = useStudio();
+  const { addBrand, showHelpIcons } = useStudio();
   const [step, setStep] = useState<WizardStep>('identity');
   const [name, setName] = useState('');
   const [industryLabel, setIndustryLabel] = useState('Fashion & Retail');
@@ -253,52 +255,47 @@ export default function AddBrandModal({ open, onClose }: { open: boolean; onClos
             {step === 'identity' && (
               <div className="studio-animate-in space-y-5">
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <label className="block text-xs font-bold text-slate-700">
-                    Brand Name *
+                  <Field label="Brand Name *" helpId="brandModal.name" showHelpIcons={showHelpIcons}>
                     <input
                       required
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="e.g. Vastra Heritage"
-                      className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm text-slate-900"
+                      placeholder={HELP_TEXT['brandModal.name'].placeholder}
+                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm text-slate-900"
                     />
-                  </label>
-                  <label className="block text-xs font-bold text-slate-700">
-                    Industry Label
+                  </Field>
+                  <Field label="Industry Label" helpId="brandModal.industry" showHelpIcons={showHelpIcons}>
                     <input
                       value={industryLabel}
                       onChange={(e) => setIndustryLabel(e.target.value)}
-                      placeholder="e.g. Fashion & Retail"
-                      className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm text-slate-900"
+                      placeholder={HELP_TEXT['brandModal.industry'].placeholder}
+                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm text-slate-900"
                     />
-                  </label>
+                  </Field>
                 </div>
 
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <label className="block text-xs font-bold text-slate-700">
-                    Official Social Handle (optional)
+                  <Field label="Official Social Handle (optional)" helpId="brandModal.handle" showHelpIcons={showHelpIcons}>
                     <input
                       value={handle}
                       onChange={(e) => setHandle(e.target.value)}
-                      placeholder="Real social handle (e.g. @vastraheritage)"
-                      className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm text-slate-900"
+                      placeholder={HELP_TEXT['brandModal.handle'].placeholder}
+                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm text-slate-900"
                     />
-                  </label>
-                  <label className="block text-xs font-bold text-slate-700">
-                    Default Call-to-Action (optional)
+                  </Field>
+                  <Field label="Default Call-to-Action (optional)" helpId="brandModal.defaultCta" showHelpIcons={showHelpIcons}>
                     <input
                       value={cta}
                       onChange={(e) => setCta(e.target.value)}
-                      placeholder="e.g. DM or WhatsApp to Order"
-                      className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm text-slate-900"
+                      placeholder={HELP_TEXT['brandModal.defaultCta'].placeholder}
+                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm text-slate-900"
                     />
-                  </label>
+                  </Field>
                 </div>
 
                 <div className="grid gap-4 rounded-2xl border border-stone-200 bg-stone-50/70 p-4 sm:grid-cols-2">
-                  <label className="block text-xs font-bold text-slate-700">
-                    Primary Brand Color
-                    <div className="mt-1.5 flex items-center gap-3">
+                  <Field label="Primary Brand Color" helpId="brandModal.primaryColor" showHelpIcons={showHelpIcons}>
+                    <div className="flex items-center gap-3">
                       <input
                         type="color"
                         value={primaryColor}
@@ -307,10 +304,9 @@ export default function AddBrandModal({ open, onClose }: { open: boolean; onClos
                       />
                       <span className="font-mono text-xs font-bold text-slate-600">{primaryColor}</span>
                     </div>
-                  </label>
-                  <label className="block text-xs font-bold text-slate-700">
-                    Accent Highlight Color
-                    <div className="mt-1.5 flex items-center gap-3">
+                  </Field>
+                  <Field label="Accent Highlight Color" helpId="brandModal.accentColor" showHelpIcons={showHelpIcons}>
+                    <div className="flex items-center gap-3">
                       <input
                         type="color"
                         value={accentColor}
@@ -319,7 +315,7 @@ export default function AddBrandModal({ open, onClose }: { open: boolean; onClos
                       />
                       <span className="font-mono text-xs font-bold text-slate-600">{accentColor}</span>
                     </div>
-                  </label>
+                  </Field>
                 </div>
               </div>
             )}
@@ -328,6 +324,8 @@ export default function AddBrandModal({ open, onClose }: { open: boolean; onClos
               <div className="studio-animate-in space-y-6">
                 <InteractiveOptionCards
                   label="1. Industry Content Playbook (Interest Skill)"
+                  helpId="brand.interestSkill"
+                  showHelpIcons={showHelpIcons}
                   helperText="Hover or select an option to see how it shapes post hooks, hashtags, and AI drafting tone."
                   value={interestSkill}
                   onChange={setInterestSkill}
@@ -337,6 +335,8 @@ export default function AddBrandModal({ open, onClose }: { open: boolean; onClos
 
                 <InteractiveOptionCards
                   label="2. Primary Design Workflow (Design Tool)"
+                  helpId="brand.designTool"
+                  showHelpIcons={showHelpIcons}
                   helperText="Tells designers and AI tools how visuals are normally produced for this brand."
                   value={designTool}
                   onChange={setDesignTool}
@@ -350,6 +350,8 @@ export default function AddBrandModal({ open, onClose }: { open: boolean; onClos
               <div className="studio-animate-in space-y-6">
                 <InteractiveOptionCards
                   label="Website & Article Publishing Connector"
+                  helpId="settings.cms"
+                  showHelpIcons={showHelpIcons}
                   helperText="Choose where approved long-form articles should go. You can connect API keys later in Articles Studio."
                   value={cmsType}
                   onChange={setCmsType}
@@ -357,18 +359,23 @@ export default function AddBrandModal({ open, onClose }: { open: boolean; onClos
                   columns={2}
                 />
 
-                <label className="block text-xs font-bold text-slate-700">
-                  Website URL (optional — leave blank if this brand only uses Link-in-Bio)
+                <Field
+                  label="Website URL (optional — leave blank if this brand only uses Link-in-Bio)"
+                  helpId="brandModal.website"
+                  showHelpIcons={showHelpIcons}
+                >
                   <input
                     value={website}
                     onChange={(e) => setWebsite(e.target.value)}
-                    placeholder="https://..."
-                    className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm text-slate-900"
+                    placeholder={HELP_TEXT['brandModal.website'].placeholder}
+                    className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm text-slate-900"
                   />
-                </label>
+                </Field>
 
                 <InteractiveToggleCard
                   title="Strict Real-Photo-Only Guardrail"
+                  helpId="brand.allowAiProductImages"
+                  showHelpIcons={showHelpIcons}
                   description="Prevents creators from submitting AI-generated product/garment photos that might mislead buyers."
                   checked={!allowAiProductImages}
                   onChange={(enforceRealOnly) => setAllowAiProductImages(!enforceRealOnly)}

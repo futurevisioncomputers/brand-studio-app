@@ -16,6 +16,7 @@ import {
 import { InfoTip } from '../components/ui/InfoTip';
 import { Field, SlideOverDrawer } from '../components/ui/StudioControls';
 import { useStudio } from '../context/StudioContext';
+import { HELP_TEXT } from '../help/helpText';
 
 type RoleExplorerKey = 'admin' | 'manager' | 'brand_manager' | 'poster';
 
@@ -410,29 +411,29 @@ export default function TeamPage() {
         onClose={() => setDrawerOpen(false)}
       >
         <form onSubmit={inviteOrUpdate} className="space-y-5">
-          <Field label="Full name" helpId="settings.teamInvite" showHelpIcons={showHelpIcons}>
+          <Field label="Full name" helpId="settings.teamName" showHelpIcons={showHelpIcons}>
             <input
               required
-              placeholder="Full Name"
+              placeholder={HELP_TEXT['settings.teamName'].placeholder}
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
             />
           </Field>
 
-          <Field label="Email address" helpId="settings.teamInvite" showHelpIcons={showHelpIcons}>
+          <Field label="Email address" helpId="settings.teamEmail" showHelpIcons={showHelpIcons}>
             <input
               required
               type="email"
               disabled={Boolean(editingUid)}
-              placeholder="Email Address"
+              placeholder={HELP_TEXT['settings.teamEmail'].placeholder}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 disabled:bg-stone-100"
             />
           </Field>
 
-          <Field label="Global access scope" helpId="settings.teamInvite" showHelpIcons={showHelpIcons}>
+          <Field label="Global access scope" helpId="settings.teamGlobalRole" showHelpIcons={showHelpIcons}>
             <select
               aria-label="Global role"
               value={globalRole}
@@ -447,7 +448,10 @@ export default function TeamPage() {
 
           {!globalRole && (
             <div className="space-y-3 rounded-2xl border border-stone-200 bg-stone-50 p-4">
-              <p className="text-sm font-bold text-slate-900">Per-brand roles</p>
+              <div className="flex items-center gap-1">
+                <p className="text-sm font-bold text-slate-900">Per-brand roles</p>
+                <InfoTip helpId="settings.teamBrandRole" label="Per-brand role access" visible={showHelpIcons} />
+              </div>
               {allBrands.map((b) => (
                 <label
                   key={b.id}

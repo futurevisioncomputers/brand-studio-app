@@ -26,6 +26,7 @@ import { BrandAvatar } from '../components/ui/BrandAvatar';
 import { InfoTip } from '../components/ui/InfoTip';
 import { Field } from '../components/ui/StudioControls';
 import { useStudio, type SettingsSection } from '../context/StudioContext';
+import { HELP_TEXT } from '../help/helpText';
 import BrandSettingsPage from './BrandSettingsPage';
 import SocialAccountsPage from './SocialAccountsPage';
 import TeamPage from './TeamPage';
@@ -303,36 +304,36 @@ export default function SettingsPage() {
 
           {cmsType === 'github_pages' && (
             <div className="space-y-4">
-              <Field label="GitHub repo (owner/repo)" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+              <Field label="GitHub repo (owner/repo)" helpId="settings.cmsRepo" showHelpIcons={showHelpIcons}>
                 <input
-                  placeholder="futurevision/website"
+                  placeholder={HELP_TEXT['settings.cmsRepo'].placeholder}
                   value={cmsRepo}
                   onChange={(e) => setCmsRepo(e.target.value)}
                   className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
                 />
               </Field>
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Branch" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+                <Field label="Branch" helpId="settings.cmsBranch" showHelpIcons={showHelpIcons}>
                   <input
-                    placeholder="main"
+                    placeholder={HELP_TEXT['settings.cmsBranch'].placeholder}
                     value={cmsBranch}
                     onChange={(e) => setCmsBranch(e.target.value)}
                     className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
                   />
                 </Field>
-                <Field label="Posts folder" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+                <Field label="Posts folder" helpId="settings.cmsPostsDir" showHelpIcons={showHelpIcons}>
                   <input
-                    placeholder="_posts"
+                    placeholder={HELP_TEXT['settings.cmsPostsDir'].placeholder}
                     value={cmsPostsDir}
                     onChange={(e) => setCmsPostsDir(e.target.value)}
                     className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
                   />
                 </Field>
               </div>
-              <Field label="GitHub access token (Contents write)" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+              <Field label="GitHub access token (Contents write)" helpId="settings.cmsToken" showHelpIcons={showHelpIcons}>
                 <input
                   type="password"
-                  placeholder="github_pat_..."
+                  placeholder="Paste GitHub token (github_pat_...) with Contents write"
                   value={cmsApiKey}
                   onChange={(e) => setCmsApiKey(e.target.value)}
                   className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -343,26 +344,26 @@ export default function SettingsPage() {
 
           {cmsType === 'shopify_blog' && (
             <div className="space-y-4">
-              <Field label="Shopify domain" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+              <Field label="Shopify domain" helpId="settings.cmsShopDomain" showHelpIcons={showHelpIcons}>
                 <input
-                  placeholder="akrutiwholesale.com"
+                  placeholder={HELP_TEXT['settings.cmsShopDomain'].placeholder}
                   value={cmsShopDomain}
                   onChange={(e) => setCmsShopDomain(e.target.value)}
                   className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
                 />
               </Field>
-              <Field label="Blog ID or handle (optional)" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+              <Field label="Blog ID or handle (optional)" helpId="settings.cmsBlogId" showHelpIcons={showHelpIcons}>
                 <input
-                  placeholder="news or 123456789"
+                  placeholder={HELP_TEXT['settings.cmsBlogId'].placeholder}
                   value={cmsBlogId}
                   onChange={(e) => setCmsBlogId(e.target.value)}
                   className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
                 />
               </Field>
-              <Field label="Shopify Admin API token" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+              <Field label="Shopify Admin API token" helpId="settings.cmsToken" showHelpIcons={showHelpIcons}>
                 <input
                   type="password"
-                  placeholder="shpat_..."
+                  placeholder="Paste Shopify Admin API token (shpat_...)"
                   value={cmsApiKey}
                   onChange={(e) => setCmsApiKey(e.target.value)}
                   className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -373,19 +374,19 @@ export default function SettingsPage() {
 
           {cmsType === 'nerdit_firestore' && (
             <div className="space-y-4">
-              <Field label="NERDIT articleAction URL" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+              <Field label="NERDIT articleAction URL" helpId="settings.cmsEndpoint" showHelpIcons={showHelpIcons}>
                 <input
                   type="url"
-                  placeholder="https://us-central1-nerdit-....cloudfunctions.net/articleAction"
+                  placeholder={HELP_TEXT['settings.cmsEndpoint'].placeholder}
                   value={cmsEndpoint}
                   onChange={(e) => setCmsEndpoint(e.target.value)}
                   className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
                 />
               </Field>
-              <Field label="NERDIT writer key" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+              <Field label="NERDIT writer key" helpId="settings.cmsToken" showHelpIcons={showHelpIcons}>
                 <input
                   type="password"
-                  placeholder="Paste NERDIT drafts-only writer key..."
+                  placeholder={HELP_TEXT['settings.cmsToken'].placeholder}
                   value={cmsApiKey}
                   onChange={(e) => setCmsApiKey(e.target.value)}
                   className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -396,19 +397,19 @@ export default function SettingsPage() {
 
           {cmsType === 'custom_webhook' && (
             <div className="space-y-4">
-              <Field label="Webhook HTTPS URL" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+              <Field label="Webhook HTTPS URL" helpId="settings.cmsEndpoint" showHelpIcons={showHelpIcons}>
                 <input
                   type="url"
-                  placeholder="https://..."
+                  placeholder={HELP_TEXT['settings.cmsEndpoint'].placeholder}
                   value={cmsEndpoint}
                   onChange={(e) => setCmsEndpoint(e.target.value)}
                   className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
                 />
               </Field>
-              <Field label="Bearer secret (optional)" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+              <Field label="Bearer secret (optional)" helpId="settings.cmsToken" showHelpIcons={showHelpIcons}>
                 <input
                   type="password"
-                  placeholder="Optional bearer token"
+                  placeholder={HELP_TEXT['settings.cmsToken'].placeholder}
                   value={cmsApiKey}
                   onChange={(e) => setCmsApiKey(e.target.value)}
                   className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -467,21 +468,21 @@ export default function SettingsPage() {
             </div>
           </div>
 
-          <Field label="Shopify domain (optional)" helpId="settings.shopifyWebhook" showHelpIcons={showHelpIcons}>
+          <Field label="Shopify domain (optional)" helpId="settings.shopifyDomain" showHelpIcons={showHelpIcons}>
             <input
-              placeholder={brand.shopifyIntegration?.shopDomain || 'my-store.myshopify.com'}
+              placeholder={brand.shopifyIntegration?.shopDomain || HELP_TEXT['settings.shopifyDomain'].placeholder}
               value={shopDomain}
               onChange={(e) => setShopDomain(e.target.value)}
               className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
             />
           </Field>
 
-          <Field label="Shopify webhook signing secret" helpId="settings.shopifyWebhook" showHelpIcons={showHelpIcons}>
+          <Field label="Shopify webhook signing secret" helpId="settings.shopifySecret" showHelpIcons={showHelpIcons}>
             <input
               required
               type="password"
               minLength={8}
-              placeholder="Shopify Webhook Signing Secret (min 8 chars)"
+              placeholder={HELP_TEXT['settings.shopifySecret'].placeholder}
               value={webhookSecret}
               onChange={(e) => setWebhookSecret(e.target.value)}
               className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -547,13 +548,13 @@ export default function SettingsPage() {
 
           <Field
             label="Google Sheet URL or Spreadsheet ID (Reports, Posts & Reels, Articles, Content Briefs)"
-            helpId="settings.googleWorkspace"
+            helpId="settings.gwSheet"
             showHelpIcons={showHelpIcons}
             hint="Paste the full docs.google.com/spreadsheets/d/... link or just the Spreadsheet ID."
           >
             <input
               type="text"
-              placeholder="https://docs.google.com/spreadsheets/d/..."
+              placeholder={HELP_TEXT['settings.gwSheet'].placeholder}
               value={sheetInput}
               onChange={(e) => setSheetInput(e.target.value)}
               className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -562,64 +563,76 @@ export default function SettingsPage() {
 
           <Field
             label="Google Drive Folder URL or Folder ID (stores Images & Clips / Reels)"
-            helpId="settings.googleWorkspace"
+            helpId="settings.gwDrive"
             showHelpIcons={showHelpIcons}
             hint="Paste drive.google.com/drive/folders/... link or Folder ID. Subfolders Images and Clips & Reels are created automatically."
           >
             <input
               type="text"
-              placeholder="https://drive.google.com/drive/folders/..."
+              placeholder={HELP_TEXT['settings.gwDrive'].placeholder}
               value={driveInput}
               onChange={(e) => setDriveInput(e.target.value)}
               className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
             />
           </Field>
 
-          <div className="space-y-3 rounded-2xl border border-stone-200 bg-stone-50 p-4">
+          <div className="space-y-4 rounded-2xl border border-stone-200 bg-stone-50 p-4">
             <p className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
               Google OAuth &amp; Cloud AI Credentials (Stored Encrypted in Secret Store)
             </p>
-            <input
-              type="password"
-              placeholder={
-                brand.googleWorkspace?.lastFourRefresh
-                  ? `Google OAuth Refresh Token saved (••••${brand.googleWorkspace.lastFourRefresh}) — paste to replace`
-                  : 'Google OAuth Refresh Token (drive + spreadsheets scopes)'
-              }
-              value={gwRefreshToken}
-              onChange={(e) => setGwRefreshToken(e.target.value)}
-              className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
-            />
-            <div className="grid gap-3 sm:grid-cols-2">
-              <input
-                type="text"
-                placeholder="Google OAuth Client ID (optional if YouTube connected)"
-                value={gwClientId}
-                onChange={(e) => setGwClientId(e.target.value)}
-                className="rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm"
-              />
+            <Field label="Google OAuth Refresh Token" helpId="settings.gwRefreshToken" showHelpIcons={showHelpIcons}>
               <input
                 type="password"
-                placeholder="Google OAuth Client Secret (optional)"
-                value={gwClientSecret}
-                onChange={(e) => setGwClientSecret(e.target.value)}
-                className="rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm"
+                placeholder={
+                  brand.googleWorkspace?.lastFourRefresh
+                    ? `Google OAuth Refresh Token saved (••••${brand.googleWorkspace.lastFourRefresh}) — paste to replace`
+                    : HELP_TEXT['settings.gwRefreshToken'].placeholder
+                }
+                value={gwRefreshToken}
+                onChange={(e) => setGwRefreshToken(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
               />
+            </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Google OAuth Client ID (optional)" helpId="settings.gwClientId" showHelpIcons={showHelpIcons}>
+                <input
+                  type="text"
+                  placeholder={HELP_TEXT['settings.gwClientId'].placeholder}
+                  value={gwClientId}
+                  onChange={(e) => setGwClientId(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm"
+                />
+              </Field>
+              <Field label="Google OAuth Client Secret (optional)" helpId="settings.gwClientSecret" showHelpIcons={showHelpIcons}>
+                <input
+                  type="password"
+                  placeholder={HELP_TEXT['settings.gwClientSecret'].placeholder}
+                  value={gwClientSecret}
+                  onChange={(e) => setGwClientSecret(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm"
+                />
+              </Field>
             </div>
-            <input
-              type="password"
-              placeholder={
-                brand.googleWorkspace?.cloudAiConfigured
-                  ? 'Gemini API Key saved — paste new key to replace (optional)'
-                  : 'Optional Gemini API Key (enables 24x7 Cloud AI post & article writing)'
-              }
-              value={gwGeminiKey}
-              onChange={(e) => setGwGeminiKey(e.target.value)}
-              className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm"
-            />
+            <Field label="Optional Gemini API Key (24x7 Cloud AI)" helpId="settings.gwGeminiKey" showHelpIcons={showHelpIcons}>
+              <input
+                type="password"
+                placeholder={
+                  brand.googleWorkspace?.cloudAiConfigured
+                    ? 'Gemini API Key saved — paste new key to replace (optional)'
+                    : HELP_TEXT['settings.gwGeminiKey'].placeholder
+                }
+                value={gwGeminiKey}
+                onChange={(e) => setGwGeminiKey(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm"
+              />
+            </Field>
           </div>
 
           <div className="space-y-2 text-sm font-semibold text-slate-800">
+            <div className="flex items-center gap-1 text-xs font-extrabold uppercase tracking-wider text-slate-500">
+              <span>Automatic Sync Rules</span>
+              <InfoTip helpId="settings.gwAutoToggles" label="Google Workspace auto-sync options" visible={showHelpIcons} />
+            </div>
             <label className="flex items-center gap-2.5">
               <input type="checkbox" checked={gwAutoSheets} onChange={(e) => setGwAutoSheets(e.target.checked)} />
               Auto-sync Reports, Posts &amp; Articles to Google Sheets (daily + on report generation)
@@ -755,20 +768,20 @@ export default function SettingsPage() {
 
           <Field
             label="Client report email recipients"
-            helpId="settings.reportEmails"
+            helpId="settings.emailRecipients"
             showHelpIcons={showHelpIcons}
             hint="Comma-separated email addresses. Delivered on the 1st of every month at 9:00 AM IST."
           >
             <input
               type="text"
-              placeholder="owner@brand.com, marketing@brand.com"
+              placeholder={HELP_TEXT['settings.emailRecipients'].placeholder}
               value={recipientsInput}
               onChange={(e) => setRecipientsInput(e.target.value)}
               className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
             />
           </Field>
 
-          <Field label="Email delivery channel" helpId="settings.reportEmails" showHelpIcons={showHelpIcons}>
+          <Field label="Email delivery channel" helpId="settings.emailMode" showHelpIcons={showHelpIcons}>
             <select
               value={emailMode}
               onChange={(e) => setEmailMode(e.target.value as 'none' | 'resend' | 'webhook')}
@@ -781,10 +794,10 @@ export default function SettingsPage() {
           </Field>
 
           {emailMode === 'webhook' && (
-            <Field label="Webhook HTTPS URL" helpId="settings.reportEmails" showHelpIcons={showHelpIcons}>
+            <Field label="Webhook HTTPS URL" helpId="settings.emailWebhook" showHelpIcons={showHelpIcons}>
               <input
                 type="url"
-                placeholder="https://hook.eu2.make.com/..."
+                placeholder={HELP_TEXT['settings.emailWebhook'].placeholder}
                 value={endpointUrl}
                 onChange={(e) => setEndpointUrl(e.target.value)}
                 className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -793,10 +806,10 @@ export default function SettingsPage() {
           )}
 
           {emailMode === 'resend' && (
-            <Field label="From email" helpId="settings.reportEmails" showHelpIcons={showHelpIcons}>
+            <Field label="From email" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
               <input
                 type="text"
-                placeholder="Brand Studio <reports@yourdomain.com>"
+                placeholder={HELP_TEXT['settings.emailFrom'].placeholder}
                 value={fromEmail}
                 onChange={(e) => setFromEmail(e.target.value)}
                 className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -807,12 +820,12 @@ export default function SettingsPage() {
           {emailMode !== 'none' && (
             <Field
               label={emailMode === 'resend' ? 'Resend API Key' : 'Optional Bearer Secret'}
-              helpId="settings.reportEmails"
+              helpId="settings.emailSecret"
               showHelpIcons={showHelpIcons}
             >
               <input
                 type="password"
-                placeholder={emailMode === 'resend' ? 're_...' : 'Optional secret token'}
+                placeholder={emailMode === 'resend' ? 'Paste Resend API Key (re_...)' : HELP_TEXT['settings.emailSecret'].placeholder}
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -901,11 +914,11 @@ export default function SettingsPage() {
               </select>
             </Field>
 
-            <Field label="Local Bridge URL" helpId="settings.systemBridge" showHelpIcons={showHelpIcons}>
+            <Field label="Local Bridge URL" helpId="settings.bridgeUrl" showHelpIcons={showHelpIcons}>
               <input
                 value={bridgeDraftUrl}
                 onChange={(e) => setBridgeDraftUrl(e.target.value)}
-                placeholder="http://127.0.0.1:4319"
+                placeholder={HELP_TEXT['settings.bridgeUrl'].placeholder}
                 className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
               />
             </Field>

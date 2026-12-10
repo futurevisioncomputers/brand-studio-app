@@ -21,6 +21,9 @@ describe('HELP_TEXT dictionary', () => {
         .filter(Boolean)
         .join(' ');
       expect(wordCount(combined), `${id} total words (${combined})`).toBeLessThanOrEqual(40);
+      if ('placeholder' in entry && entry.placeholder !== undefined) {
+        expect(entry.placeholder.trim().length, `${id} placeholder`).toBeGreaterThan(0);
+      }
     }
   });
 });

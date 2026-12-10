@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { ArrowRight, CheckCircle2, HelpCircle, Info, Sparkles } from 'lucide-react';
+import type { HelpId } from '../../help/helpText';
+import { InfoTip } from '../ui/InfoTip';
 
 export interface OptionCardSpec<T extends string> {
   value: T;
@@ -34,6 +36,8 @@ export function InteractiveOptionCards<T extends string>({
   onChange,
   options,
   columns = 2,
+  helpId,
+  showHelpIcons = true,
 }: {
   label: string;
   helperText?: string;
@@ -41,6 +45,8 @@ export function InteractiveOptionCards<T extends string>({
   onChange: (next: T) => void;
   options: OptionCardSpec<T>[];
   columns?: 2 | 3 | 4;
+  helpId?: HelpId;
+  showHelpIcons?: boolean;
 }) {
   const [hoveredValue, setHoveredValue] = useState<T | null>(null);
   const inspected =
@@ -58,7 +64,10 @@ export function InteractiveOptionCards<T extends string>({
   return (
     <div className="space-y-3">
       <div>
-        <p className="text-sm font-bold text-slate-900">{label}</p>
+        <div className="flex items-center gap-1">
+          <p className="text-sm font-bold text-slate-900">{label}</p>
+          {helpId && <InfoTip helpId={helpId} label={label} visible={showHelpIcons} />}
+        </div>
         {helperText && <p className="mt-0.5 text-xs text-slate-500">{helperText}</p>}
       </div>
 
@@ -143,6 +152,8 @@ export function InteractiveToggleCard({
   onSummary,
   offSummary,
   tone = 'teal',
+  helpId,
+  showHelpIcons = true,
 }: {
   title: string;
   description: string;
@@ -151,6 +162,8 @@ export function InteractiveToggleCard({
   onSummary: string;
   offSummary: string;
   tone?: 'teal' | 'indigo' | 'amber';
+  helpId?: HelpId;
+  showHelpIcons?: boolean;
 }) {
   const activeBorder =
     tone === 'indigo'
@@ -167,7 +180,10 @@ export function InteractiveToggleCard({
     >
       <div className="flex items-start justify-between gap-4">
         <div className="space-y-1">
-          <p className="text-sm font-bold text-slate-900">{title}</p>
+          <div className="flex items-center gap-1">
+            <p className="text-sm font-bold text-slate-900">{title}</p>
+            {helpId && <InfoTip helpId={helpId} label={title} visible={showHelpIcons} />}
+          </div>
           <p className="text-xs leading-relaxed text-slate-600">{description}</p>
         </div>
         <div className="flex items-center gap-2 shrink-0 pt-0.5">

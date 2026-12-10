@@ -19,7 +19,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
-  CalendarClock,
   CheckCircle2,
   Eye,
   FileCheck2,
@@ -33,10 +32,11 @@ import PluginPackImporterModal from '../components/PluginPackImporterModal';
 import { PLATFORM_DISPLAY_META, SocialPlatformIcon } from '../components/SocialPlatformBadge';
 import { MANUAL_REEL_AUDIO_PRESETS, SocialFeedMockup } from '../components/SocialPostPreview';
 import { InfoTip } from '../components/ui/InfoTip';
+import { ScheduleDateTimePicker } from '../components/ui/DateTimeControls';
 import { Field, SlideOverDrawer } from '../components/ui/StudioControls';
 import { InteractiveToggleCard, WorkflowRoutePreview } from '../components/interactive/StudioOptionCards';
 import { useStudio } from '../context/StudioContext';
-import type { HelpId } from '../help/helpText';
+import { HELP_TEXT, type HelpId } from '../help/helpText';
 import { inspectMediaFile } from '../utils/mediaInspect';
 
 type WizardStep = 1 | 2 | 3 | 4;
@@ -357,11 +357,6 @@ export default function ComposerPage() {
     }
   }
 
-  function applyBestTimeSlot(hhmm: string) {
-    const baseDate = scheduledAt ? scheduledAt.slice(0, 10) : new Date().toISOString().slice(0, 10);
-    setScheduledAt(`${baseDate}T${hhmm}`);
-  }
-
   async function saveProposal(e: React.FormEvent) {
     e.preventDefault();
     setAttemptedNext(true);
@@ -564,7 +559,7 @@ export default function ComposerPage() {
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   onBlur={() => setTitleTouched(true)}
-                  placeholder="e.g. Bridal Katan Silk Drop or Python Batch"
+                  placeholder={HELP_TEXT['composer.title'].placeholder}
                   className="w-full rounded-xl border border-stone-300 px-4 py-2.5 text-slate-900"
                 />
               </Field>
@@ -745,32 +740,44 @@ export default function ComposerPage() {
                       rows={5}
                       value={instagramCaption}
                       onChange={(e) => setInstagramCaption(e.target.value)}
-                      placeholder="Write a hook under 125 characters..."
+                      placeholder={HELP_TEXT['composer.caption'].placeholder}
                       className="w-full rounded-2xl border border-stone-300 p-3.5 leading-relaxed"
                     />
                   </div>
                 )}
 
                 {captionTab === 'facebook' && (
-                  <textarea
-                    aria-label="Facebook Text"
-                    rows={4}
-                    value={facebookText}
-                    onChange={(e) => setFacebookText(e.target.value)}
-                    placeholder="Same as Instagram unless changed…"
-                    className="w-full rounded-2xl border border-stone-300 p-3.5 leading-relaxed"
-                  />
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1 text-xs font-semibold text-slate-600">
+                      <span>Facebook caption (optional override)</span>
+                      <InfoTip helpId="composer.facebookCaption" label="Facebook text override" visible={showHelpIcons} />
+                    </div>
+                    <textarea
+                      aria-label="Facebook Text"
+                      rows={4}
+                      value={facebookText}
+                      onChange={(e) => setFacebookText(e.target.value)}
+                      placeholder={HELP_TEXT['composer.facebookCaption'].placeholder}
+                      className="w-full rounded-2xl border border-stone-300 p-3.5 leading-relaxed"
+                    />
+                  </div>
                 )}
 
                 {captionTab === 'linkedin' && (
-                  <textarea
-                    aria-label="LinkedIn Text"
-                    rows={4}
-                    value={linkedinText}
-                    onChange={(e) => setLinkedinText(e.target.value)}
-                    placeholder="Same as Instagram unless changed…"
-                    className="w-full rounded-2xl border border-stone-300 p-3.5 leading-relaxed"
-                  />
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1 text-xs font-semibold text-slate-600">
+                      <span>LinkedIn caption (optional override)</span>
+                      <InfoTip helpId="composer.linkedinCaption" label="LinkedIn text override" visible={showHelpIcons} />
+                    </div>
+                    <textarea
+                      aria-label="LinkedIn Text"
+                      rows={4}
+                      value={linkedinText}
+                      onChange={(e) => setLinkedinText(e.target.value)}
+                      placeholder={HELP_TEXT['composer.linkedinCaption'].placeholder}
+                      className="w-full rounded-2xl border border-stone-300 p-3.5 leading-relaxed"
+                    />
+                  </div>
                 )}
               </div>
 
@@ -795,30 +802,11 @@ export default function ComposerPage() {
           {step === 3 && (
             <section className="studio-animate-in max-w-[720px] rounded-3xl border border-stone-200 bg-white p-6 lg:p-8 space-y-6">
               <Field label="Proposed Date & Time (IST)" helpId="composer.scheduleTime" showHelpIcons={showHelpIcons}>
-                <input
-                  aria-label="Proposed Date & Time"
-                  type="datetime-local"
+                <ScheduleDateTimePicker
                   value={scheduledAt}
-                  onChange={(e) => setScheduledAt(e.target.value)}
-                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                  onChange={setScheduledAt}
+                  bestTimes={sched.exactTimes}
                 />
-                {sched.exactTimes.length > 0 && (
-                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500">
-                      <CalendarClock className="h-3.5 w-3.5 text-teal-700" /> Best times:
-                    </span>
-                    {sched.exactTimes.map((slot) => (
-                      <button
-                        key={slot}
-                        type="button"
-                        onClick={() => applyBestTimeSlot(slot)}
-                        className="rounded-xl border border-stone-300 bg-stone-50 px-3 py-1.5 text-xs font-bold text-slate-800 hover:border-teal-600 hover:bg-teal-50"
-                      >
-                        {slot} IST
-                      </button>
-                    ))}
-                  </div>
-                )}
               </Field>
 
               <div className="space-y-2">
@@ -845,7 +833,7 @@ export default function ComposerPage() {
               {requiresManualPost && (
                 <Field label="Music / Audio cue for Poster" helpId="poster.audioCue" showHelpIcons={showHelpIcons}>
                   <input
-                    placeholder="Music / Audio cue for Poster"
+                    placeholder={HELP_TEXT['poster.audioCue'].placeholder}
                     value={manualMusicCue}
                     onChange={(e) => setManualMusicCue(e.target.value)}
                     className="w-full rounded-xl border border-indigo-200 bg-indigo-50/40 px-3.5 py-2.5"

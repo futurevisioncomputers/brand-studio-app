@@ -1,6 +1,9 @@
 import { useState } from 'react';
 import { Cloud, Sparkles, Terminal, X } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
+import { HELP_TEXT } from '../help/helpText';
+import { InfoTip } from './ui/InfoTip';
+import { Field } from './ui/StudioControls';
 
 export default function AutoGenerateModal({
   onClose,
@@ -13,6 +16,7 @@ export default function AutoGenerateModal({
     visibleBrands,
     activeBrand,
     cliBridgeOnline,
+    showHelpIcons,
     autoGenerateCampaign,
     showToast,
     setActiveTab,
@@ -88,40 +92,49 @@ export default function AutoGenerateModal({
         </div>
 
         <form onSubmit={handleRun} className="space-y-4">
-          <label className="block text-xs font-bold text-slate-700">
-            Campaign Topic / Brief (or leave blank to read from Google Sheets Briefs &amp; Drive)
+          <Field
+            label="Campaign Topic / Brief (or leave blank to read from Google Sheets Briefs & Drive)"
+            helpId="autoGen.topic"
+            showHelpIcons={showHelpIcons}
+          >
             <input
               value={topicPrompt}
               onChange={(e) => setTopicPrompt(e.target.value)}
               placeholder={`e.g. Festive Kurtis Edit or ${targetBrand.name} Admission Highlights`}
-              className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
+              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
             />
-          </label>
+          </Field>
 
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="block text-xs font-bold text-slate-700">
-              Social Posts &amp; Reels Count
+            <Field label="Social Posts & Reels Count" helpId="autoGen.count" showHelpIcons={showHelpIcons}>
               <input
                 type="number"
                 min={1}
                 max={10}
+                placeholder={HELP_TEXT['autoGen.count'].placeholder}
                 value={postCount}
                 onChange={(e) => setPostCount(Number(e.target.value))}
-                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
               />
-            </label>
-            <label className="flex items-center gap-2.5 self-end rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs font-bold text-slate-800">
-              <input
-                type="checkbox"
-                checked={includeArticle}
-                onChange={(e) => setIncludeArticle(e.target.checked)}
-              />
-              Also generate SEO Article
+            </Field>
+            <label className="flex items-center justify-between gap-2.5 self-end rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs font-bold text-slate-800">
+              <span className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={includeArticle}
+                  onChange={(e) => setIncludeArticle(e.target.checked)}
+                />
+                <span>Also generate SEO Article</span>
+              </span>
+              <InfoTip helpId="autoGen.includeArticle" label="Also write SEO article" visible={showHelpIcons} />
             </label>
           </div>
 
           <div className="space-y-2">
-            <p className="text-xs font-bold text-slate-700">Generation Engine</p>
+            <div className="flex items-center gap-1">
+              <p className="text-xs font-bold text-slate-700">Generation Engine</p>
+              <InfoTip helpId="autoGen.engine" label="AI drafting engine" visible={showHelpIcons} />
+            </div>
             <div className="grid gap-2 sm:grid-cols-2 text-xs">
               <button
                 type="button"

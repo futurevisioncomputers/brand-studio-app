@@ -3,6 +3,8 @@ import {
   SOCIAL_PLATFORMS,
   resolvePlatformPostUrl,
   shouldRouteToManualQueue,
+  toIstDatetimeLocalValue,
+  toIstIsoString,
   type SocialPlatform,
   type SocialPost,
   type SocialPostStatus,
@@ -28,10 +30,12 @@ import PluginPackImporterModal from '../components/PluginPackImporterModal';
 import { PLATFORM_DISPLAY_META, SocialPlatformIcon, TargetPlatformRow } from '../components/SocialPlatformBadge';
 import { SocialFeedMockup, SocialMediaFrame } from '../components/SocialPostPreview';
 import { BrandAvatar } from '../components/ui/BrandAvatar';
+import { ScheduleDateTimePicker, istMonthKeyOffset, openNativePicker } from '../components/ui/DateTimeControls';
 import { InfoTip } from '../components/ui/InfoTip';
 import { ConfirmDialog, EmptyStateCard, SlideOverDrawer } from '../components/ui/StudioControls';
 import { StatusChip, formatHumanSchedule } from '../components/ui/StudioStatus';
 import { useStudio } from '../context/StudioContext';
+import { HELP_TEXT } from '../help/helpText';
 
 type CalendarViewMode = 'list' | 'week' | 'month';
 
@@ -55,6 +59,7 @@ export default function CalendarQueuePage() {
     showHelpIcons,
     showToast,
     approvePost,
+    updatePost,
     publishPostNow,
     resolveStartedPlatform,
     skipPost,
@@ -64,6 +69,8 @@ export default function CalendarQueuePage() {
   } = useStudio();
 
   const [viewMode, setViewMode] = useState<CalendarViewMode>('list');
+  const [calendarMonth, setCalendarMonth] = useState(() => istMonthKeyOffset(0));
+  const [drawerRescheduleAt, setDrawerRescheduleAt] = useState('');
   const [platformFilter, setPlatformFilter] = useState<'all' | SocialPlatform>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | SocialPostStatus>('all');
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
@@ -118,9 +125,9 @@ export default function CalendarQueuePage() {
   }, [filtered]);
 
   const monthCells = useMemo(() => {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = now.getMonth();
+    const [yearStr, monthStr] = calendarMonth.split('-');
+    const year = Number(yearStr) || new Date().getFullYear();
+    const month = (Number(monthStr) || new Date().getMonth() + 1) - 1;
     const daysInMonth = new Date(year, month + 1, 0).getDate();
     return Array.from({ length: daysInMonth }, (_, i) => {
       const day = i + 1;
@@ -131,7 +138,7 @@ export default function CalendarQueuePage() {
         posts: filtered.filter((p) => (p.scheduledAt || p.createdAt).slice(0, 10) === dateKey),
       };
     });
-  }, [filtered]);
+  }, [filtered, calendarMonth]);
 
   async function runApprove(post: SocialPost, forceManual?: boolean) {
     setPublishErr(null);
@@ -282,25 +289,61 @@ export default function CalendarQueuePage() {
 
       {/* MONTH VIEW */}
       {viewMode === 'month' && (
-        <div className="grid gap-3 grid-cols-2 sm:grid-cols-4 lg:grid-cols-7">
-          {monthCells.map((cell) => (
-            <div key={cell.dateKey} className="min-h-28 rounded-2xl border border-stone-200 bg-white p-3 space-y-2">
-              <p className="text-xs font-extrabold text-slate-500">{cell.day}</p>
-              {cell.posts.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    setSelectedPostId(p.id);
-                  }}
-                  className="block w-full truncate rounded-lg bg-stone-100 px-2 py-1 text-left text-xs font-bold text-slate-800 hover:bg-teal-50 hover:text-teal-900"
-                >
-                  {p.title}
-                </button>
-              ))}
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-600">
+                <span>Month</span>
+                <input
+                  type="month"
+                  aria-label="Calendar month"
+                  value={calendarMonth}
+                  onClick={(e) => openNativePicker(e.currentTarget)}
+                  onChange={(e) => setCalendarMonth(e.target.value)}
+                  className="cursor-pointer rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-sm font-bold text-slate-900 hover:border-teal-600"
+                />
+              </label>
+              <InfoTip helpId="calendar.monthPicker" label="Calendar month selector" visible={showHelpIcons} />
             </div>
-          ))}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCalendarMonth(istMonthKeyOffset(0))}
+                className="rounded-xl border border-stone-300 bg-stone-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-stone-100"
+              >
+                This month
+              </button>
+              <button
+                type="button"
+                onClick={() => setCalendarMonth(istMonthKeyOffset(1))}
+                className="rounded-xl border border-stone-300 bg-stone-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-stone-100"
+              >
+                Next month
+              </button>
+            </div>
+          </div>
+
+          <div className="grid gap-3 grid-cols-2 sm:grid-cols-4 lg:grid-cols-7">
+            {monthCells.map((cell) => (
+              <div key={cell.dateKey} className="min-h-28 rounded-2xl border border-stone-200 bg-white p-3 space-y-2">
+                <p className="text-xs font-extrabold text-slate-500">{cell.day}</p>
+                {cell.posts.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setDrawerRescheduleAt(toIstDatetimeLocalValue(p.scheduledAt));
+                      setSelectedPostId(p.id);
+                    }}
+                    className="block w-full truncate rounded-lg bg-stone-100 px-2 py-1 text-left text-xs font-bold text-slate-800 hover:bg-teal-50 hover:text-teal-900"
+                  >
+                    {p.title}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -516,10 +559,13 @@ export default function CalendarQueuePage() {
                               key={key}
                               className="flex flex-wrap items-center gap-2 rounded-2xl border border-amber-200 bg-amber-50/70 p-3"
                             >
-                              <span className="font-extrabold capitalize text-amber-900">{plat} check:</span>
+                              <span className="inline-flex items-center gap-1 font-extrabold capitalize text-amber-900">
+                                {plat} check:
+                                <InfoTip helpId="calendar.livePostId" label="Live Post ID check" visible={showHelpIcons} />
+                              </span>
                               <input
                                 type="text"
-                                placeholder="Live Post ID (optional)"
+                                placeholder={HELP_TEXT['calendar.livePostId'].placeholder}
                                 value={manualPostIds[key] ?? ''}
                                 onChange={(e) => setManualPostIds((p) => ({ ...p, [key]: e.target.value }))}
                                 className="rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs"
@@ -585,7 +631,10 @@ export default function CalendarQueuePage() {
         open={Boolean(selectedPost)}
         title={selectedPost?.title ?? 'Post details'}
         subtitle={selectedPost ? formatHumanSchedule(selectedPost.scheduledAt) : undefined}
-        onClose={() => setSelectedPostId(null)}
+        onClose={() => {
+          setSelectedPostId(null);
+          setDrawerRescheduleAt('');
+        }}
       >
         {selectedPost && (() => {
           const brand = allBrands.find((b) => b.id === selectedPost.brandId);
@@ -622,6 +671,37 @@ export default function CalendarQueuePage() {
                   brand={brand}
                   connections={connections[selectedPost.brandId]}
                 />
+              )}
+
+              {canApprove && selectedPost.status !== 'posted' && (
+                <div className="space-y-3 rounded-2xl border border-stone-200 bg-white p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 text-sm font-extrabold text-slate-900">
+                      Pick a different date &amp; time
+                      <InfoTip helpId="calendar.reschedule" label="Reschedule date & time" visible={showHelpIcons} />
+                    </span>
+                  </div>
+                  <ScheduleDateTimePicker
+                    value={drawerRescheduleAt || toIstDatetimeLocalValue(selectedPost.scheduledAt)}
+                    onChange={setDrawerRescheduleAt}
+                    bestTimes={brand?.creative.rulebook.schedule.exactTimes ?? []}
+                    accessibleLabel="Reschedule post date and time"
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const iso = toIstIsoString(drawerRescheduleAt);
+                        if (!iso) return;
+                        updatePost(selectedPost.id, { scheduledAt: iso });
+                        showToast({ message: `Updated schedule to ${formatHumanSchedule(iso)}.` });
+                      }}
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                    >
+                      <Check className="h-3.5 w-3.5" /> Save new date &amp; time
+                    </button>
+                  </div>
+                </div>
               )}
 
               {/* Approval & Action Panel */}

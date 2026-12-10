@@ -604,4 +604,27 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(screen.getByRole('button', { name: /Sync all data to Google Sheets/i }));
     expect((await screen.findAllByText(/Synced \d+ report\(s\)/i)).length).toBeGreaterThan(0);
   });
+
+  it('allows clicking visual date/time pickers in New post and Brand Settings without typing', () => {
+    render(<App />);
+    const nav = getSidebarNav();
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'futurevision' } });
+    fireEvent.click(within(nav).getByRole('button', { name: /^New post$/i }));
+
+    fireEvent.change(screen.getByPlaceholderText(/Bridal Katan Silk Drop/i), {
+      target: { value: 'Visual Date Picker Test' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
+
+    fireEvent.change(screen.getByLabelText(/Select publish date/i), { target: { value: '2026-12-15' } });
+    fireEvent.change(screen.getByLabelText(/Select publish time/i), { target: { value: '18:30' } });
+    expect((screen.getByLabelText(/^Proposed Date & Time$/i) as HTMLInputElement).value).toBe('2026-12-15T18:30');
+
+    // Also verify Brand Settings TimeSlotsPicker lets users click preset time pills
+    fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /3\. Schedule/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^\+ 18:30$/i }));
+    expect(screen.getByRole('button', { name: /Remove 18:30 IST/i })).toBeInTheDocument();
+  });
 });

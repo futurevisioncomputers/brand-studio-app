@@ -39,13 +39,15 @@ export default function HelpPage() {
   const grouped = useMemo(() => {
     const q = query.trim().toLowerCase();
     const map = new Map<HelpEntry['group'], { id: string; entry: HelpEntry }[]>();
-    for (const [id, entry] of Object.entries(HELP_TEXT)) {
+    for (const [id, rawEntry] of Object.entries(HELP_TEXT)) {
+      const entry: HelpEntry = rawEntry;
       if (
         q &&
         !entry.title.toLowerCase().includes(q) &&
         !entry.what.toLowerCase().includes(q) &&
         !entry.when.toLowerCase().includes(q) &&
-        !entry.group.toLowerCase().includes(q)
+        !entry.group.toLowerCase().includes(q) &&
+        !(entry.placeholder?.toLowerCase().includes(q) ?? false)
       ) {
         continue;
       }
@@ -142,6 +144,11 @@ export default function HelpPage() {
                       <p className="text-slate-600">
                         <strong className="text-slate-800">When:</strong> {entry.when}
                       </p>
+                      {entry.placeholder && (
+                        <p className="rounded-xl border border-stone-200/80 bg-stone-50 px-3 py-1.5 text-xs text-slate-700">
+                          <strong className="text-slate-900">What to enter:</strong> {entry.placeholder}
+                        </p>
+                      )}
                       {entry.next && (
                         <p className="text-slate-600">
                           <strong className="text-slate-800">Next:</strong> {entry.next}

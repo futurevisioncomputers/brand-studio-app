@@ -7,6 +7,8 @@ import {
 } from '@brand-studio/shared';
 import { AlertCircle, CheckCircle2, FolderOpen, PackagePlus, Terminal, Upload, X } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
+import { HELP_TEXT } from '../help/helpText';
+import { InfoTip } from './ui/InfoTip';
 import { inspectMediaFile } from '../utils/mediaInspect';
 import { SocialPlatformIcon } from './SocialPlatformBadge';
 
@@ -329,13 +331,14 @@ export default function PluginPackImporterModal({
                 {cliBridgeOnline ? `Connected (${cliBridgeUrl})` : 'Offline (start npm run cli-bridge)'}
               </strong>
             </p>
-            <div className="flex gap-2">
+            <div className="flex items-center gap-2">
               <input
                 value={localPackDir}
                 onChange={(e) => setLocalPackDir(e.target.value)}
-                placeholder="D:\...\packs\futurevision-cohort (folder containing social-pack.json)"
+                placeholder={HELP_TEXT['packImport.bridgePath'].placeholder}
                 className="flex-1 rounded-xl border border-stone-300 bg-white px-3 py-2"
               />
+              <InfoTip helpId="packImport.bridgePath" label="Plugin output folder path" />
               <button
                 type="button"
                 disabled={!cliBridgeOnline || busy || !localPackDir.trim()}

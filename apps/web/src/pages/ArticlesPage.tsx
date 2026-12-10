@@ -6,6 +6,7 @@ import { BrandAvatar } from '../components/ui/BrandAvatar';
 import { InfoTip } from '../components/ui/InfoTip';
 import { EmptyStateCard, Field, SlideOverDrawer } from '../components/ui/StudioControls';
 import { useStudio } from '../context/StudioContext';
+import { HELP_TEXT } from '../help/helpText';
 
 export default function ArticlesPage() {
   const {
@@ -231,7 +232,8 @@ export default function ArticlesPage() {
                 </div>
 
                 {can('publish_article', art.brandId) && (
-                  <div className="flex flex-wrap gap-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                    <InfoTip helpId="articles.syndication" label="Syndicated backlink log" visible={showHelpIcons} />
                     <select
                       aria-label={`Syndication site for ${art.title}`}
                       value={linkEntry.target}
@@ -252,7 +254,7 @@ export default function ArticlesPage() {
                       )}
                     </select>
                     <input
-                      placeholder="Paste syndicated post URL..."
+                      placeholder={HELP_TEXT['articles.syndication'].placeholder}
                       value={linkEntry.url}
                       onChange={(e) => setBacklinkInput((p) => ({ ...p, [art.id]: { ...linkEntry, url: e.target.value } }))}
                       className="min-w-60 flex-1 rounded-xl border border-stone-300 px-3.5 py-2"
@@ -308,17 +310,17 @@ export default function ArticlesPage() {
           </div>
           {cliMsg && <p className="rounded-xl bg-teal-50 px-3.5 py-2 text-xs font-semibold text-teal-900">{cliMsg}</p>}
 
-          <Field label="Article title" helpId="articles.new" showHelpIcons={showHelpIcons}>
+          <Field label="Article title" helpId="articles.title" showHelpIcons={showHelpIcons}>
             <input
               required
-              placeholder="Article title"
+              placeholder={HELP_TEXT['articles.title'].placeholder}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
             />
           </Field>
 
-          <Field label="Article type" helpId="articles.new" showHelpIcons={showHelpIcons}>
+          <Field label="Article type" helpId="articles.kind" showHelpIcons={showHelpIcons}>
             <select
               value={kind}
               onChange={(e) => setKind(e.target.value)}
@@ -331,19 +333,19 @@ export default function ArticlesPage() {
             </select>
           </Field>
 
-          <Field label="Target SEO keyword" helpId="articles.new" showHelpIcons={showHelpIcons}>
+          <Field label="Target SEO keyword" helpId="articles.keyword" showHelpIcons={showHelpIcons}>
             <input
-              placeholder="e.g. Banarasi silk saree care"
+              placeholder={HELP_TEXT['articles.keyword'].placeholder}
               value={targetKeyword}
               onChange={(e) => setTargetKeyword(e.target.value)}
               className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
             />
           </Field>
 
-          <Field label="Article body (Markdown)" helpId="articles.new" showHelpIcons={showHelpIcons}>
+          <Field label="Article body (Markdown)" helpId="articles.markdown" showHelpIcons={showHelpIcons}>
             <textarea
               rows={8}
-              placeholder="Write or paste your Markdown draft..."
+              placeholder={HELP_TEXT['articles.markdown'].placeholder}
               value={markdown}
               onChange={(e) => setMarkdown(e.target.value)}
               className="w-full rounded-2xl border border-stone-300 p-3.5 leading-relaxed"

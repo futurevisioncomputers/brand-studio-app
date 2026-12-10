@@ -322,21 +322,21 @@ export default function PublicBioPage({ slug }: { slug: string }) {
 
           <input
             required
-            placeholder="Your Name"
+            placeholder="Enter Your Name — e.g. Kavita Shah"
             value={customerName}
             onChange={(e) => setCustomerName(e.target.value)}
             className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-slate-900"
           />
           <input
             required
-            placeholder="WhatsApp Number or Email"
+            placeholder="Enter WhatsApp Number or Email — e.g. +919876543210"
             value={contact}
             onChange={(e) => setContact(e.target.value)}
             className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-slate-900"
           />
           <textarea
             rows={3}
-            placeholder="What are you looking for? (size, course, wholesale enquiry, etc.)"
+            placeholder="Tell us what you are looking for (size, course batch, wholesale quantity, etc.)"
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-slate-900"

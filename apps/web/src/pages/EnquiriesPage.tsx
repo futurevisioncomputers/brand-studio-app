@@ -5,6 +5,7 @@ import { BrandAvatar } from '../components/ui/BrandAvatar';
 import { InfoTip } from '../components/ui/InfoTip';
 import { EmptyStateCard, Field, SlideOverDrawer } from '../components/ui/StudioControls';
 import { useStudio } from '../context/StudioContext';
+import { HELP_TEXT } from '../help/helpText';
 
 const STATUS_BADGE: Record<EnquiryStatus, string> = {
   new: 'bg-rose-50 text-rose-800 border-rose-200',
@@ -118,20 +119,23 @@ export default function EnquiriesPage() {
                   )}
                 </div>
 
-                <select
-                  aria-label={`Status for ${enq.customerName}`}
-                  value={enq.status}
-                  onChange={(e) => {
-                    updateEnquiryStatus(enq.id, e.target.value as EnquiryStatus);
-                    showToast({ message: `Updated ${enq.customerName} to ${e.target.value}.` });
-                  }}
-                  className="min-h-10 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold"
-                >
-                  <option value="new">New</option>
-                  <option value="contacted">Contacted</option>
-                  <option value="converted">Converted</option>
-                  <option value="lost">Lost</option>
-                </select>
+                <span className="inline-flex items-center gap-1">
+                  <select
+                    aria-label={`Status for ${enq.customerName}`}
+                    value={enq.status}
+                    onChange={(e) => {
+                      updateEnquiryStatus(enq.id, e.target.value as EnquiryStatus);
+                      showToast({ message: `Updated ${enq.customerName} to ${e.target.value}.` });
+                    }}
+                    className="min-h-10 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold"
+                  >
+                    <option value="new">New</option>
+                    <option value="contacted">Contacted</option>
+                    <option value="converted">Converted</option>
+                    <option value="lost">Lost</option>
+                  </select>
+                  <InfoTip helpId="enquiries.status" label="Enquiry lead stage" visible={showHelpIcons} />
+                </span>
               </div>
 
               <p className="text-base font-extrabold text-slate-900">
@@ -161,30 +165,30 @@ export default function EnquiriesPage() {
         onClose={() => setDrawerOpen(false)}
       >
         <form onSubmit={submit} className="space-y-5">
-          <Field label="Customer name" helpId="enquiries.add" showHelpIcons={showHelpIcons}>
+          <Field label="Customer name" helpId="enquiries.customerName" showHelpIcons={showHelpIcons}>
             <input
               required
-              placeholder="Customer Name"
+              placeholder={HELP_TEXT['enquiries.customerName'].placeholder}
               value={customerName}
               onChange={(e) => setCustomerName(e.target.value)}
               className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
             />
           </Field>
 
-          <Field label="Phone, WhatsApp, or email" helpId="enquiries.add" showHelpIcons={showHelpIcons}>
+          <Field label="Phone, WhatsApp, or email" helpId="enquiries.contact" showHelpIcons={showHelpIcons}>
             <input
               required
-              placeholder="Phone / WhatsApp / Email"
+              placeholder={HELP_TEXT['enquiries.contact'].placeholder}
               value={contact}
               onChange={(e) => setContact(e.target.value)}
               className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
             />
           </Field>
 
-          <Field label="Enquiry message" helpId="enquiries.add" showHelpIcons={showHelpIcons}>
+          <Field label="Enquiry message" helpId="enquiries.message" showHelpIcons={showHelpIcons}>
             <textarea
               rows={4}
-              placeholder="e.g. Looking for bridal saree wholesale price or Python batch schedule"
+              placeholder={HELP_TEXT['enquiries.message'].placeholder}
               value={message}
               onChange={(e) => setMessage(e.target.value)}
               className="w-full rounded-2xl border border-stone-300 p-3.5"

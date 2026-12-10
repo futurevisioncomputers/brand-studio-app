@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { PLATFORM_DISPLAY_META } from '../components/SocialPlatformBadge';
 import { BrandAvatar } from '../components/ui/BrandAvatar';
+import { istMonthKeyOffset, openNativePicker } from '../components/ui/DateTimeControls';
 import { InfoTip } from '../components/ui/InfoTip';
 import { useStudio } from '../context/StudioContext';
 
@@ -48,7 +49,7 @@ export default function ReportsPage() {
   } = useStudio();
 
   const brand = activeBrand ?? visibleBrands[0];
-  const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [selectedMonth, setSelectedMonth] = useState(() => istMonthKeyOffset(0));
   const [busyAction, setBusyAction] = useState<'sync' | 'snapshot' | 'sheets' | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -168,13 +169,39 @@ export default function ReportsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 print:hidden">
-          <input
-            type="month"
-            aria-label="Report month"
-            value={selectedMonth}
-            onChange={(e) => setSelectedMonth(e.target.value)}
-            className="min-h-11 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-800"
-          />
+          <div className="inline-flex items-center gap-1.5">
+            <input
+              type="month"
+              aria-label="Report month"
+              value={selectedMonth}
+              onClick={(e) => openNativePicker(e.currentTarget)}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="min-h-11 cursor-pointer rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-800 hover:border-teal-600"
+            />
+            <button
+              type="button"
+              onClick={() => setSelectedMonth(istMonthKeyOffset(0))}
+              className={`min-h-11 rounded-xl border px-3 py-2 text-xs font-bold ${
+                selectedMonth === istMonthKeyOffset(0)
+                  ? 'border-teal-700 bg-teal-50 text-teal-900'
+                  : 'border-stone-300 bg-white text-slate-700 hover:bg-stone-50'
+              }`}
+            >
+              This month
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedMonth(istMonthKeyOffset(-1))}
+              className={`min-h-11 rounded-xl border px-3 py-2 text-xs font-bold ${
+                selectedMonth === istMonthKeyOffset(-1)
+                  ? 'border-teal-700 bg-teal-50 text-teal-900'
+                  : 'border-stone-300 bg-white text-slate-700 hover:bg-stone-50'
+              }`}
+            >
+              Last month
+            </button>
+            <InfoTip helpId="results.month" label="Report month" visible={showHelpIcons} />
+          </div>
 
           <span className="inline-flex items-center gap-0.5">
             <button

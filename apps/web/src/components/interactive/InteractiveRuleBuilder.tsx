@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import type { ChecklistItem } from '@brand-studio/shared';
 import { AlertCircle, AlertTriangle, Plus, ShieldAlert, Trash2 } from 'lucide-react';
+import { HELP_TEXT } from '../../help/helpText';
+import { InfoTip } from '../ui/InfoTip';
 
 interface InteractiveRuleBuilderProps {
   title: string;
@@ -51,7 +53,10 @@ export function InteractiveRuleBuilder({
   return (
     <div className="space-y-3 rounded-2xl border border-stone-200 bg-white p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm font-bold text-slate-900">{title}</p>
+        <span className="inline-flex items-center gap-1">
+          <p className="text-sm font-bold text-slate-900">{title}</p>
+          <InfoTip helpId="brand.ruleBuilder" label={title} />
+        </span>
         <span className="text-xs text-slate-500">Click severity badge to switch rule strictness</span>
       </div>
 
@@ -88,6 +93,7 @@ export function InteractiveRuleBuilder({
                 <input
                   value={item.text}
                   onChange={(e) => updateText(item.id, e.target.value)}
+                  placeholder={HELP_TEXT['brand.ruleBuilder'].placeholder}
                   className="min-w-48 flex-1 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800"
                 />
                 <button
@@ -134,7 +140,7 @@ export function InteractiveRuleBuilder({
               addItem(draftText, draftSeverity);
             }
           }}
-          placeholder="Add a rule creators must tick before submitting..."
+          placeholder={HELP_TEXT['brand.ruleBuilder'].placeholder}
           className="min-w-52 flex-1 rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
         />
         <button

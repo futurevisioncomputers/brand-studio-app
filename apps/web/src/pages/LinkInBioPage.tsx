@@ -6,6 +6,7 @@ import { InfoTip } from '../components/ui/InfoTip';
 import { EmptyStateCard, Field, SlideOverDrawer } from '../components/ui/StudioControls';
 import { InteractiveOptionCards, InteractiveToggleCard, type OptionCardSpec } from '../components/interactive/StudioOptionCards';
 import { useStudio } from '../context/StudioContext';
+import { HELP_TEXT } from '../help/helpText';
 
 const LINK_TYPE_OPTIONS: OptionCardSpec<'whatsapp' | 'url'>[] = [
   {
@@ -220,16 +221,17 @@ export default function LinkInBioPage() {
                 />
 
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label="Bio headline" helpId="bio.publishToggle" showHelpIcons={showHelpIcons}>
+                  <Field label="Bio headline" helpId="bio.headline" showHelpIcons={showHelpIcons}>
                     <input
+                      placeholder={HELP_TEXT['bio.headline'].placeholder}
                       value={headline}
                       onChange={(e) => setHeadline(e.target.value)}
                       className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
                     />
                   </Field>
-                  <Field label="WhatsApp number (+91...)" helpId="bio.publishToggle" showHelpIcons={showHelpIcons}>
+                  <Field label="WhatsApp number (+91...)" helpId="bio.whatsapp" showHelpIcons={showHelpIcons}>
                     <input
-                      placeholder="+919876543210"
+                      placeholder={HELP_TEXT['bio.whatsapp'].placeholder}
                       value={whatsappNumber}
                       onChange={(e) => setWhatsappNumber(e.target.value)}
                       className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -238,15 +240,17 @@ export default function LinkInBioPage() {
                 </div>
 
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label="Short description" helpId="bio.publishToggle" showHelpIcons={showHelpIcons}>
+                  <Field label="Short description" helpId="bio.subtitle" showHelpIcons={showHelpIcons}>
                     <input
+                      placeholder={HELP_TEXT['bio.subtitle'].placeholder}
                       value={bioText}
                       onChange={(e) => setBioText(e.target.value)}
                       className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
                     />
                   </Field>
-                  <Field label="WhatsApp button text" helpId="bio.publishToggle" showHelpIcons={showHelpIcons}>
+                  <Field label="WhatsApp button text" helpId="bio.ctaLabel" showHelpIcons={showHelpIcons}>
                     <input
+                      placeholder={HELP_TEXT['bio.ctaLabel'].placeholder}
                       value={ctaLabel}
                       onChange={(e) => setCtaLabel(e.target.value)}
                       className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -274,38 +278,48 @@ export default function LinkInBioPage() {
                     </div>
                   ))}
 
-                  <div className="grid gap-2.5 pt-2 sm:grid-cols-4 text-xs">
-                    <input
-                      placeholder="Card title"
-                      value={newItemTitle}
-                      onChange={(e) => setNewItemTitle(e.target.value)}
-                      className="rounded-xl border border-stone-300 bg-white px-3 py-2 sm:col-span-2"
-                    />
-                    <input
-                      placeholder="Tag"
-                      value={newItemTag}
-                      onChange={(e) => setNewItemTag(e.target.value)}
-                      className="rounded-xl border border-stone-300 bg-white px-3 py-2"
-                    />
-                    <input
-                      placeholder="Price"
-                      value={newItemPrice}
-                      onChange={(e) => setNewItemPrice(e.target.value)}
-                      className="rounded-xl border border-stone-300 bg-white px-3 py-2"
-                    />
-                    <input
-                      placeholder="WhatsApp message OR https:// link"
-                      value={newItemAction}
-                      onChange={(e) => setNewItemAction(e.target.value)}
-                      className="rounded-xl border border-stone-300 bg-white px-3 py-2 sm:col-span-3"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleAddShowcaseItem}
-                      className="inline-flex min-h-10 items-center justify-center gap-1 rounded-xl border border-stone-300 bg-white px-3 font-bold text-slate-800 hover:bg-stone-100"
-                    >
-                      <Plus className="h-3.5 w-3.5" /> Add card
-                    </button>
+                  <div className="grid gap-3 pt-2 sm:grid-cols-4 text-xs">
+                    <Field label="Card title" helpId="bio.cardTitle" showHelpIcons={showHelpIcons} className="sm:col-span-2">
+                      <input
+                        placeholder={HELP_TEXT['bio.cardTitle'].placeholder}
+                        value={newItemTitle}
+                        onChange={(e) => setNewItemTitle(e.target.value)}
+                        className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2"
+                      />
+                    </Field>
+                    <Field label="Tag" helpId="bio.cardTag" showHelpIcons={showHelpIcons}>
+                      <input
+                        placeholder={HELP_TEXT['bio.cardTag'].placeholder}
+                        value={newItemTag}
+                        onChange={(e) => setNewItemTag(e.target.value)}
+                        className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2"
+                      />
+                    </Field>
+                    <Field label="Price" helpId="bio.cardPrice" showHelpIcons={showHelpIcons}>
+                      <input
+                        placeholder={HELP_TEXT['bio.cardPrice'].placeholder}
+                        value={newItemPrice}
+                        onChange={(e) => setNewItemPrice(e.target.value)}
+                        className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2"
+                      />
+                    </Field>
+                    <Field label="Tap action" helpId="bio.cardAction" showHelpIcons={showHelpIcons} className="sm:col-span-3">
+                      <input
+                        placeholder={HELP_TEXT['bio.cardAction'].placeholder}
+                        value={newItemAction}
+                        onChange={(e) => setNewItemAction(e.target.value)}
+                        className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2"
+                      />
+                    </Field>
+                    <div className="flex items-end">
+                      <button
+                        type="button"
+                        onClick={handleAddShowcaseItem}
+                        className="inline-flex min-h-10 w-full items-center justify-center gap-1 rounded-xl border border-stone-300 bg-white px-3 font-bold text-slate-800 hover:bg-stone-100"
+                      >
+                        <Plus className="h-3.5 w-3.5" /> Add card
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -468,17 +482,17 @@ export default function LinkInBioPage() {
             columns={2}
           />
 
-          <Field label="Link name" helpId="bio.newLink" showHelpIcons={showHelpIcons}>
+          <Field label="Link name" helpId="bio.linkName" showHelpIcons={showHelpIcons}>
             <input
               required
-              placeholder="e.g. Bridal Silk Reel"
+              placeholder={HELP_TEXT['bio.linkName'].placeholder}
               value={label}
               onChange={(e) => setLabel(e.target.value)}
               className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
             />
           </Field>
 
-          <Field label="Source platform" helpId="bio.newLink" showHelpIcons={showHelpIcons}>
+          <Field label="Source platform" helpId="bio.linkPlatform" showHelpIcons={showHelpIcons}>
             <select
               value={platform}
               onChange={(e) => setPlatform(e.target.value as SocialPlatform)}
@@ -494,17 +508,17 @@ export default function LinkInBioPage() {
 
           {targetType === 'whatsapp' ? (
             <>
-              <Field label="WhatsApp number (+91...)" helpId="bio.newLink" showHelpIcons={showHelpIcons}>
+              <Field label="WhatsApp number (+91...)" helpId="bio.whatsapp" showHelpIcons={showHelpIcons}>
                 <input
-                  placeholder="+919876543210"
+                  placeholder={HELP_TEXT['bio.whatsapp'].placeholder}
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
                 />
               </Field>
-              <Field label="Pre-filled customer message" helpId="bio.newLink" showHelpIcons={showHelpIcons}>
+              <Field label="Pre-filled customer message" helpId="bio.linkPrefill" showHelpIcons={showHelpIcons}>
                 <input
-                  placeholder="Hi, I saw the Banarasi silk Reel"
+                  placeholder={HELP_TEXT['bio.linkPrefill'].placeholder}
                   value={prefill}
                   onChange={(e) => setPrefill(e.target.value)}
                   className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -512,9 +526,9 @@ export default function LinkInBioPage() {
               </Field>
             </>
           ) : (
-            <Field label="Destination URL" helpId="bio.newLink" showHelpIcons={showHelpIcons}>
+            <Field label="Destination URL" helpId="bio.linkUrl" showHelpIcons={showHelpIcons}>
               <input
-                placeholder="https://..."
+                placeholder={HELP_TEXT['bio.linkUrl'].placeholder}
                 value={destUrl}
                 onChange={(e) => setDestUrl(e.target.value)}
                 className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -522,14 +536,17 @@ export default function LinkInBioPage() {
             </Field>
           )}
 
-          <label className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-stone-200 bg-stone-50 p-3.5 text-sm font-semibold text-slate-800">
-            <input
-              type="checkbox"
-              checked={showInBio}
-              onChange={(e) => setShowInBio(e.target.checked)}
-              className="h-4 w-4 accent-teal-700"
-            />
-            <span>Also feature this link on the public bio page</span>
+          <label className="flex cursor-pointer items-center justify-between gap-2.5 rounded-2xl border border-stone-200 bg-stone-50 p-3.5 text-sm font-semibold text-slate-800">
+            <span className="flex items-center gap-2.5">
+              <input
+                type="checkbox"
+                checked={showInBio}
+                onChange={(e) => setShowInBio(e.target.checked)}
+                className="h-4 w-4 accent-teal-700"
+              />
+              <span>Also feature this link on the public bio page</span>
+            </span>
+            <InfoTip helpId="bio.linkShowInBio" label="Feature link on bio page" visible={showHelpIcons} />
           </label>
 
           <button

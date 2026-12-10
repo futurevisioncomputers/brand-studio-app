@@ -6,6 +6,7 @@ import { InfoTip } from '../components/ui/InfoTip';
 import { EmptyStateCard, Field } from '../components/ui/StudioControls';
 import { formatHumanSchedule } from '../components/ui/StudioStatus';
 import { useStudio } from '../context/StudioContext';
+import { HELP_TEXT } from '../help/helpText';
 
 const GBP_WEEKLY_TASKS = [
   { id: 'gbp-post', label: 'Weekly GBP Offer / Update Post Published' },
@@ -138,7 +139,7 @@ export default function PosterQueuePage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <input
                           aria-label={`Music / Audio cue for ${post.title}`}
-                          placeholder="Type Instagram song name, artist, or audio link"
+                          placeholder={HELP_TEXT['poster.audioCue'].placeholder}
                           value={cueDrafts[post.id] ?? post.manualMusicCue ?? ''}
                           onChange={(e) => setCueDrafts((prev) => ({ ...prev, [post.id]: e.target.value }))}
                           className="min-w-56 flex-1 rounded-xl border border-indigo-200 bg-white px-3.5 py-2 text-slate-900"
@@ -232,17 +233,17 @@ export default function PosterQueuePage() {
                 )}
 
                 <div className="grid gap-3 border-t border-stone-100 pt-4 sm:grid-cols-3">
-                  <Field label="Live post URL (optional)" helpId="poster.markPosted" showHelpIcons={showHelpIcons}>
+                  <Field label="Live post URL (optional)" helpId="poster.liveUrl" showHelpIcons={showHelpIcons}>
                     <input
-                      placeholder="https://instagram.com/reel/..."
+                      placeholder={HELP_TEXT['poster.liveUrl'].placeholder}
                       value={liveUrls[post.id] ?? ''}
                       onChange={(e) => setLiveUrls((p) => ({ ...p, [post.id]: e.target.value }))}
                       className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
                     />
                   </Field>
-                  <Field label="Poster note (optional)" helpId="poster.markPosted" showHelpIcons={showHelpIcons}>
+                  <Field label="Poster note (optional)" helpId="poster.note" showHelpIcons={showHelpIcons}>
                     <input
-                      placeholder="e.g. Music track attached"
+                      placeholder={HELP_TEXT['poster.note'].placeholder}
                       value={notes[post.id] ?? ''}
                       onChange={(e) => setNotes((p) => ({ ...p, [post.id]: e.target.value }))}
                       className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"

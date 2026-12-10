@@ -8,6 +8,8 @@ import {
 } from 'firebase/auth';
 import { KeyRound, LogIn, LogOut, MailCheck, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { getFirebaseClients } from '../firebase';
+import { HELP_TEXT } from '../help/helpText';
+import { Field } from './ui/StudioControls';
 
 export type LoginScreenMode = 'unauthenticated' | 'unverified' | 'unprovisioned' | 'disabled';
 
@@ -170,30 +172,28 @@ export default function LoginScreen({
             </div>
 
             <form onSubmit={handleEmailSubmit} className="space-y-3 text-xs">
-              <label className="block font-bold text-slate-700">
-                Work Email
+              <Field label="Work Email" helpId="auth.email">
                 <input
                   required
                   type="email"
                   value={authEmail}
                   onChange={(e) => setAuthEmail(e.target.value)}
-                  placeholder="name@company.com"
-                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm font-normal"
+                  placeholder={HELP_TEXT['auth.email'].placeholder}
+                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm font-normal"
                 />
-              </label>
+              </Field>
 
-              <label className="block font-bold text-slate-700">
-                Password
+              <Field label="Password" helpId="auth.password">
                 <input
                   required
                   type="password"
                   minLength={6}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="At least 6 characters"
-                  className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm font-normal"
+                  placeholder={HELP_TEXT['auth.password'].placeholder}
+                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm font-normal"
                 />
-              </label>
+              </Field>
 
               <button
                 type="submit"

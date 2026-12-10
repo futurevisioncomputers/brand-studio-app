@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { CalendarHeart, Plus, ShoppingBag } from 'lucide-react';
 import { BrandAvatar } from '../components/ui/BrandAvatar';
+import { formatShortIstDateChip, istDateKeyOffset, openNativePicker } from '../components/ui/DateTimeControls';
 import { InfoTip } from '../components/ui/InfoTip';
 import { EmptyStateCard, Field, SlideOverDrawer } from '../components/ui/StudioControls';
 import { InteractiveToggleCard } from '../components/interactive/StudioOptionCards';
 import { useStudio } from '../context/StudioContext';
+import { HELP_TEXT } from '../help/helpText';
 
 export default function FestivalsCatalogPage() {
   const { visibleBrands, activeBrand, festivals, addFestivalEvent, importShopifyArrival, setActiveTab, showHelpIcons, showToast } =
@@ -13,7 +15,7 @@ export default function FestivalsCatalogPage() {
 
   const [eventDrawerOpen, setEventDrawerOpen] = useState(false);
   const [festName, setFestName] = useState('');
-  const [festDate, setFestDate] = useState('2026-12-25');
+  const [festDate, setFestDate] = useState(() => istDateKeyOffset(7));
   const [festCategory, setFestCategory] = useState<'festival' | 'admission' | 'batch' | 'sale'>('festival');
   const [extraSlots, setExtraSlots] = useState(2);
 
@@ -133,10 +135,10 @@ export default function FestivalsCatalogPage() {
             <InfoTip helpId="festivals.shopifyDraft" label="Shopify product draft" visible={showHelpIcons} />
           </div>
 
-          <Field label="Product title" helpId="festivals.shopifyDraft" showHelpIcons={showHelpIcons}>
+          <Field label="Product title" helpId="festivals.productTitle" showHelpIcons={showHelpIcons}>
             <input
               required
-              placeholder="Product Title"
+              placeholder={HELP_TEXT['festivals.productTitle'].placeholder}
               value={prodTitle}
               onChange={(e) => setProdTitle(e.target.value)}
               className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -144,17 +146,17 @@ export default function FestivalsCatalogPage() {
           </Field>
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Product URL slug (handle)" helpId="festivals.shopifyDraft" showHelpIcons={showHelpIcons}>
+            <Field label="Product URL slug (handle)" helpId="festivals.productSlug" showHelpIcons={showHelpIcons}>
               <input
-                placeholder="royal-maroon-katan-silk"
+                placeholder={HELP_TEXT['festivals.productSlug'].placeholder}
                 value={prodHandle}
                 onChange={(e) => setProdHandle(e.target.value)}
                 className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
               />
             </Field>
-            <Field label="Price (INR)" helpId="festivals.shopifyDraft" showHelpIcons={showHelpIcons}>
+            <Field label="Price (INR)" helpId="festivals.productPrice" showHelpIcons={showHelpIcons}>
               <input
-                placeholder="7,800"
+                placeholder={HELP_TEXT['festivals.productPrice'].placeholder}
                 value={prodPrice}
                 onChange={(e) => setProdPrice(e.target.value)}
                 className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -162,9 +164,9 @@ export default function FestivalsCatalogPage() {
             </Field>
           </div>
 
-          <Field label="Fabric or highlight tag" helpId="festivals.shopifyDraft" showHelpIcons={showHelpIcons}>
+          <Field label="Fabric or highlight tag" helpId="festivals.productTag" showHelpIcons={showHelpIcons}>
             <input
-              placeholder="Pure Katan Silk"
+              placeholder={HELP_TEXT['festivals.productTag'].placeholder}
               value={prodTag}
               onChange={(e) => setProdTag(e.target.value)}
               className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -197,27 +199,51 @@ export default function FestivalsCatalogPage() {
         onClose={() => setEventDrawerOpen(false)}
       >
         <form onSubmit={saveFestival} className="space-y-5">
-          <Field label="Event name" helpId="festivals.event" showHelpIcons={showHelpIcons}>
+          <Field label="Event name" helpId="festivals.eventName" showHelpIcons={showHelpIcons}>
             <input
               required
-              placeholder="e.g. Navratri Drop or January Batch"
+              placeholder={HELP_TEXT['festivals.eventName'].placeholder}
               value={festName}
               onChange={(e) => setFestName(e.target.value)}
               className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
             />
           </Field>
 
-          <Field label="Event date" helpId="festivals.event" showHelpIcons={showHelpIcons}>
+          <Field label="Event date" helpId="festivals.eventDate" showHelpIcons={showHelpIcons}>
             <input
               type="date"
+              aria-label="Event date"
               value={festDate}
+              onClick={(e) => openNativePicker(e.currentTarget)}
               onChange={(e) => setFestDate(e.target.value)}
-              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+              className="w-full cursor-pointer rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 font-semibold text-slate-900 hover:border-teal-600"
             />
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {[
+                { label: 'Today', key: istDateKeyOffset(0) },
+                { label: 'Tomorrow', key: istDateKeyOffset(1) },
+                { label: '+7 days', key: istDateKeyOffset(7) },
+                { label: '+14 days', key: istDateKeyOffset(14) },
+                { label: '+30 days', key: istDateKeyOffset(30) },
+              ].map((opt) => (
+                <button
+                  key={opt.label}
+                  type="button"
+                  onClick={() => setFestDate(opt.key)}
+                  className={`rounded-xl border px-2.5 py-1 text-xs font-bold transition ${
+                    festDate === opt.key
+                      ? 'border-teal-700 bg-teal-700 text-white'
+                      : 'border-stone-300 bg-stone-50 text-slate-700 hover:border-teal-600 hover:bg-teal-50'
+                  }`}
+                >
+                  {opt.label} ({formatShortIstDateChip(opt.key)})
+                </button>
+              ))}
+            </div>
           </Field>
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Category" helpId="festivals.event" showHelpIcons={showHelpIcons}>
+            <Field label="Category" helpId="festivals.eventCategory" showHelpIcons={showHelpIcons}>
               <select
                 value={festCategory}
                 onChange={(e) => setFestCategory(e.target.value as 'festival' | 'admission' | 'batch' | 'sale')}
@@ -229,11 +255,12 @@ export default function FestivalsCatalogPage() {
                 <option value="sale">Sale</option>
               </select>
             </Field>
-            <Field label="Extra posts allowed that day" helpId="festivals.event" showHelpIcons={showHelpIcons}>
+            <Field label="Extra posts allowed that day" helpId="festivals.extraSlots" showHelpIcons={showHelpIcons}>
               <input
                 type="number"
                 min={1}
                 max={5}
+                placeholder={HELP_TEXT['festivals.extraSlots'].placeholder}
                 value={extraSlots}
                 onChange={(e) => setExtraSlots(Number(e.target.value))}
                 className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
