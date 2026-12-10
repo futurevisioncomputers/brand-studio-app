@@ -79,7 +79,19 @@ if (!getApps().length) {
 
 setGlobalOptions({ region: 'asia-south1' });
 
-const db = () => getFirestore();
+let firestoreSettingsApplied = false;
+const db = () => {
+  const firestore = getFirestore();
+  if (!firestoreSettingsApplied) {
+    try {
+      firestore.settings({ ignoreUndefinedProperties: true });
+    } catch {
+      // Firestore may already be initialized in test environments.
+    }
+    firestoreSettingsApplied = true;
+  }
+  return firestore;
+};
 
 async function claimPostTransaction(
   postId: string,
@@ -434,8 +446,8 @@ export const socialApi = onRequest(
         accessToken,
         accountId,
         accountLabel: String(req.body?.accountLabel || accountId),
-        expiresAt: req.body?.expiresAt ? String(req.body.expiresAt) : undefined,
-        mode: req.body?.mode,
+        ...(req.body?.expiresAt ? { expiresAt: String(req.body.expiresAt) } : {}),
+        ...(req.body?.mode ? { mode: req.body.mode } : {}),
         ...(req.body?.boardId ? { boardId: String(req.body.boardId) } : {}),
         ...(req.body?.refreshToken ? { refreshToken: String(req.body.refreshToken) } : {}),
         ...(req.body?.clientId ? { clientId: String(req.body.clientId) } : {}),
@@ -443,9 +455,10 @@ export const socialApi = onRequest(
         ...(req.body?.uploadsPlaylist ? { uploadsPlaylist: String(req.body.uploadsPlaylist) } : {}),
         updatedAt: new Date().toISOString(),
       };
+      const summary = maskSecretSummary(platform, secret);
       await db().doc(`brands/${brandId}/socialSecrets/${platform}`).set({ ...secret, updatedBy: user.uid });
-      await db().doc(`brands/${brandId}/socialConnectionStatus/${platform}`).set(maskSecretSummary(platform, secret));
-      res.status(200).json({ ok: true, summary: maskSecretSummary(platform, secret) });
+      await db().doc(`brands/${brandId}/socialConnectionStatus/${platform}`).set(summary);
+      res.status(200).json({ ok: true, summary });
       return;
     }
 

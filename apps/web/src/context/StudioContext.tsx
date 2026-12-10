@@ -19,6 +19,7 @@ import {
   getRoleForBrand,
   shopifyProductToDraft,
   shouldRouteToManualQueue,
+  toIstIsoString,
   toSlug,
   type ArticleSyndicationTarget,
   type BrandAction,
@@ -183,6 +184,7 @@ interface StudioContextValue {
   festivals: FestivalEvent[];
   reportSnapshots: ReportSnapshot[];
   activeTab: NavTab;
+  editingPostId: string | null;
   cliBridgeOnline: boolean;
   cliBridgeUrl: string;
   cliBridgeProvider: string | null;
@@ -212,11 +214,20 @@ interface StudioContextValue {
     accountLabel: string,
     accountId: string,
     token: string,
-    extra?: { boardId?: string; mode?: 'trial' | 'standard' | 'test' | 'live' },
+    extra?: {
+      boardId?: string;
+      mode?: 'trial' | 'standard' | 'test' | 'live';
+      refreshToken?: string;
+      clientId?: string;
+      clientSecret?: string;
+    },
   ) => void;
   disconnectSocial: (brandId: string, platform: SocialPlatform) => void;
   createPost: (draft: Omit<SocialPost, 'id' | 'createdBy' | 'createdAt' | 'updatedAt' | 'results'>) => SocialPost;
-  approvePost: (postId: string, scheduledAt?: string, forceManualQueue?: boolean) => void;
+  startEditingPost: (postId: string) => void;
+  clearEditingPost: () => void;
+  updatePost: (postId: string, patch: Partial<SocialPost>) => SocialPost | undefined;
+  approvePost: (postId: string, scheduledAt?: string, forceManualQueue?: boolean) => Promise<void>;
   publishPostNow: (postId: string) => Promise<void>;
   resolveStartedPlatform: (
     postId: string,
@@ -226,6 +237,7 @@ interface StudioContextValue {
   ) => Promise<void>;
   markManualPosted: (postId: string, liveUrl?: string, note?: string) => void;
   skipPost: (postId: string) => void;
+  restorePost: (postId: string) => void;
   recycleWinnerPost: (postId: string) => void;
   createArticle: (draft: Omit<BrandArticle, 'id' | 'createdBy' | 'createdAt' | 'updatedAt' | 'syndicationLinks'>) => void;
   approveArticle: (articleId: string) => void;
@@ -289,6 +301,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [festivals, setFestivals] = useState<FestivalEvent[]>(initial.festivals);
   const [reportSnapshots, setReportSnapshots] = useState<ReportSnapshot[]>(initial.reportSnapshots);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [editingPostId, setEditingPostId] = useState<string | null>(null);
   const [cliBridgeUrl, setCliBridgeUrlState] = useState<string>(() => {
     try {
       const saved = window.localStorage.getItem('brand-studio:cli-bridge-url');
@@ -654,11 +667,23 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     accountLabel: string,
     accountId: string,
     token: string,
-    extra?: { boardId?: string; mode?: 'trial' | 'standard' | 'test' | 'live' },
+    extra?: {
+      boardId?: string;
+      mode?: 'trial' | 'standard' | 'test' | 'live';
+      refreshToken?: string;
+      clientId?: string;
+      clientSecret?: string;
+    },
   ) {
-    const expiresAt = platform === 'facebook' ? undefined : new Date(Date.now() + 60 * 86_400_000).toISOString();
+    const isGooglePlatform = platform === 'youtube' || platform === 'google_business';
+    const expiresAt =
+      platform === 'facebook'
+        ? undefined
+        : isGooglePlatform
+          ? new Date(Date.now() + 55 * 60_000).toISOString()
+          : new Date(Date.now() + 60 * 86_400_000).toISOString();
     const resolvedMode =
-      extra?.mode ?? (platform === 'pinterest' ? 'standard' : platform === 'youtube' ? 'live' : undefined);
+      extra?.mode ?? (platform === 'pinterest' ? 'standard' : isGooglePlatform ? 'live' : undefined);
     setConnections((prev) => {
       const list = prev[brandId] ?? [];
       const next: SocialConnectionSummary = {
@@ -667,9 +692,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         accountLabel: accountLabel || accountId,
         accountId,
         lastFour: token.slice(-4),
-        expiresAt,
-        daysLeft: expiresAt ? 60 : null,
-        mode: resolvedMode,
+        ...(expiresAt ? { expiresAt, daysLeft: isGooglePlatform ? 1 : 60 } : { daysLeft: null }),
+        ...(resolvedMode ? { mode: resolvedMode } : {}),
         ...(extra?.boardId ? { boardId: extra.boardId } : {}),
         updatedAt: new Date().toISOString(),
       };
@@ -684,9 +708,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         accessToken: token,
         accountId,
         accountLabel,
-        expiresAt,
-        mode: resolvedMode,
-        boardId: extra?.boardId,
+        ...(expiresAt ? { expiresAt } : {}),
+        ...(resolvedMode ? { mode: resolvedMode } : {}),
+        ...(extra?.boardId ? { boardId: extra.boardId } : {}),
+        ...(extra?.refreshToken ? { refreshToken: extra.refreshToken } : {}),
+        ...(extra?.clientId ? { clientId: extra.clientId } : {}),
+        ...(extra?.clientSecret ? { clientSecret: extra.clientSecret } : {}),
       }),
     );
   }
@@ -715,30 +742,34 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return post;
   }
 
-  function approvePost(postId: string, scheduledAt?: string, forceManualQueue?: boolean) {
-    const now = new Date().toISOString();
+  async function approvePost(postId: string, scheduledAt?: string, forceManualQueue?: boolean): Promise<void> {
     const target = posts.find((p) => p.id === postId);
-    let computedPatch: Partial<SocialPost> | null = null;
-    setPosts((prev) =>
-      prev.map((p) => {
-        if (p.id !== postId) return p;
-        const brand = brands.find((b) => b.id === p.brandId);
-        const manual = forceManualQueue ?? (brand ? shouldRouteToManualQueue(p, brand) : Boolean(p.requiresManualPost));
-        computedPatch = {
-          status: manual ? 'manual_queue' : 'scheduled',
-          requiresManualPost: manual,
-          scheduledAt: scheduledAt ?? p.scheduledAt ?? now,
-          scheduledPlatforms: p.platforms,
-          approvedBy: currentUser.uid,
-          updatedAt: now,
-        };
-        return { ...p, ...computedPatch };
-      }),
-    );
-    if (target && computedPatch) {
-      const patchToSend = computedPatch;
-      runCloud(() => cloudApprovePost(target.brandId, postId, patchToSend, scheduledAt, target.platforms, forceManualQueue));
+    if (!target) return;
+    const brand = brands.find((b) => b.id === target.brandId);
+    const manual = forceManualQueue ?? (brand ? shouldRouteToManualQueue(target, brand) : Boolean(target.requiresManualPost));
+    const resolvedManualMusicCue =
+      target.manualMusicCue?.trim() ||
+      (manual && target.format === 'reel'
+        ? 'Trending Instagram Reels audio (attach before publishing)'
+        : undefined);
+    const now = new Date().toISOString();
+    const patch: Partial<SocialPost> = {
+      status: manual ? 'manual_queue' : 'scheduled',
+      requiresManualPost: manual,
+      ...(resolvedManualMusicCue && resolvedManualMusicCue !== target.manualMusicCue
+        ? { manualMusicCue: resolvedManualMusicCue }
+        : {}),
+      scheduledAt: toIstIsoString(scheduledAt ?? target.scheduledAt) ?? now,
+      scheduledPlatforms: target.platforms,
+      approvedBy: currentUser.uid,
+      updatedAt: now,
+    };
+    if (isFirebaseConfigured) {
+      const res = await cloudApprovePost(target.brandId, postId, patch, scheduledAt, target.platforms, forceManualQueue);
+      setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, ...(res.patch ?? patch) } : p)));
+      return;
     }
+    setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, ...patch } : p)));
   }
 
   async function publishPostNow(postId: string): Promise<void> {
@@ -827,8 +858,39 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  function startEditingPost(postId: string) {
+    const target = posts.find((p) => p.id === postId);
+    if (!target) return;
+    setActiveBrandId(target.brandId);
+    setEditingPostId(postId);
+    setActiveTab('composer');
+  }
+
+  function clearEditingPost() {
+    setEditingPostId(null);
+  }
+
+  function updatePost(postId: string, patch: Partial<SocialPost>): SocialPost | undefined {
+    const target = posts.find((p) => p.id === postId);
+    if (!target) return undefined;
+    const nextPatch: Partial<SocialPost> = {
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    const updated: SocialPost = { ...target, ...nextPatch };
+    setPosts((prev) => prev.map((p) => (p.id === postId ? updated : p)));
+    runCloud(() => cloudUpdatePost(postId, nextPatch));
+    return updated;
+  }
+
   function skipPost(postId: string) {
     const patch = { status: 'skipped' as const, updatedAt: new Date().toISOString() };
+    setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, ...patch } : p)));
+    runCloud(() => cloudUpdatePost(postId, patch));
+  }
+
+  function restorePost(postId: string) {
+    const patch = { status: 'pending' as const, updatedAt: new Date().toISOString() };
     setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, ...patch } : p)));
     runCloud(() => cloudUpdatePost(postId, patch));
   }
@@ -1218,6 +1280,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         cloudUserMeta: { email: fbUser?.email ?? undefined, uid: fbUser?.uid ?? undefined },
         cloudError,
         clearCloudError: () => setCloudError(null),
+        editingPostId,
         setActiveTab,
         setActiveBrandId,
         switchDemoUser,
@@ -1231,11 +1294,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         connectSocial,
         disconnectSocial,
         createPost,
+        startEditingPost,
+        clearEditingPost,
+        updatePost,
         approvePost,
         publishPostNow,
         resolveStartedPlatform,
         markManualPosted,
         skipPost,
+        restorePost,
         recycleWinnerPost,
         createArticle,
         approveArticle,

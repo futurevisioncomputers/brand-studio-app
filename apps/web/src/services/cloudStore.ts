@@ -364,13 +364,16 @@ export async function cloudConnectSocial(
     expiresAt?: string;
     mode?: string;
     boardId?: string;
+    refreshToken?: string;
+    clientId?: string;
+    clientSecret?: string;
   },
 ): Promise<void> {
   await callCloudFunction('socialApi', {
     action: 'set-connection',
     brandId,
     platform,
-    ...payload,
+    ...stripUndefined(payload),
   });
 }
 
@@ -428,9 +431,9 @@ export async function cloudApprovePost(
   scheduledAt?: string,
   platforms?: SocialPlatform[],
   forceManualQueue?: boolean,
-): Promise<void> {
+): Promise<{ patch?: Partial<SocialPost> }> {
   if (functionsBaseUrl) {
-    await callCloudFunction('socialApi', {
+    return callCloudFunction<{ ok: boolean; patch?: Partial<SocialPost> }>('socialApi', {
       action: 'approve-post',
       brandId,
       postId,
@@ -438,11 +441,11 @@ export async function cloudApprovePost(
       platforms,
       forceManualQueue,
     });
-    return;
   }
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
   await updateDoc(doc(clients.db, 'socialPosts', postId), patch);
+  return { patch };
 }
 
 export async function cloudMarkManualPosted(

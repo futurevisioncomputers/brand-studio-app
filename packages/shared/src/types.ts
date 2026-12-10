@@ -16,8 +16,15 @@ export interface UserProfile {
   createdAt: string;
 }
 
-export type SocialPlatform = 'instagram' | 'linkedin' | 'facebook' | 'pinterest' | 'youtube';
-export const SOCIAL_PLATFORMS: SocialPlatform[] = ['instagram', 'linkedin', 'facebook', 'pinterest', 'youtube'];
+export type SocialPlatform = 'instagram' | 'linkedin' | 'facebook' | 'pinterest' | 'youtube' | 'google_business';
+export const SOCIAL_PLATFORMS: SocialPlatform[] = [
+  'instagram',
+  'linkedin',
+  'facebook',
+  'pinterest',
+  'youtube',
+  'google_business',
+];
 
 export type DayOfWeek = 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat' | 'Sun';
 export const DAYS_OF_WEEK: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -274,6 +281,7 @@ export interface SocialPost {
   pinterestText?: string;
   youtubeTitle?: string;
   youtubeText?: string;
+  googleBusinessText?: string;
   mediaUrls: string[];
   coverUrl?: string;
   url?: string;
@@ -428,4 +436,37 @@ export interface PublicBioData {
     label: string;
     targetType: 'url' | 'whatsapp';
   }[];
+}
+
+export interface PluginPackPostInput {
+  title: string;
+  format: SocialFormat;
+  platforms: SocialPlatform[];
+  instagramCaption: string;
+  facebookText?: string;
+  linkedinText?: string;
+  pinterestTitle?: string;
+  pinterestText?: string;
+  youtubeTitle?: string;
+  youtubeText?: string;
+  googleBusinessText?: string;
+  mediaFiles?: string[];
+  coverFile?: string;
+  scheduledAt?: string;
+  trackedLinkCode?: string;
+  requiresManualPost?: boolean;
+  manualMusicCue?: string;
+  isFestivalSlot?: boolean;
+  isAiGeneratedImage?: boolean;
+  checkedChecklistIds?: string[];
+  templateId?: string;
+  packId?: string;
+}
+
+export interface PluginSocialPack {
+  version?: number;
+  packId?: string;
+  brandId?: string;
+  templateSource?: string;
+  posts: PluginPackPostInput[];
 }

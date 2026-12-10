@@ -113,7 +113,7 @@ export async function fetchInstagramPostInsights(
   };
 }
 
-/** Fetches reactions, comments, shares, reach & impressions for a Facebook Page post. */
+/** Fetches reactions, comments, shares, reach & views/impressions for a Facebook Page post or Reel. */
 export async function fetchFacebookPostInsights(
   fbPostId: string,
   secret: SecretPayload,
@@ -121,16 +121,15 @@ export async function fetchFacebookPostInsights(
   nowIso: string = new Date().toISOString(),
 ): Promise<PostInsightsMetrics> {
   const encToken = encodeURIComponent(secret.accessToken);
-  const encId = encodeURIComponent(fbPostId);
+  // /video_reels returns bare post_id without "{pageId}_"; prefixing avoids Graph v2.4+ error #12.
+  const targetPostId =
+    !fbPostId.includes('_') && secret.accountId ? `${secret.accountId}_${fbPostId}` : fbPostId;
+  const encPostId = encodeURIComponent(targetPostId);
 
   const postRes = await f(
-    `${FACEBOOK_GRAPH}/${encId}?fields=reactions.summary(total_count),comments.summary(total_count),shares&access_token=${encToken}`,
+    `${FACEBOOK_GRAPH}/${encPostId}?fields=reactions.summary(total_count),comments.summary(total_count),shares&access_token=${encToken}`,
   );
   const postBody = await readJsonSafe(postRes);
-  if (!postRes.ok) {
-    const errMsg = (postBody.error as { message?: string } | undefined)?.message || postBody.message || postRes.statusText;
-    throw new Error(`Facebook ${postRes.status}: ${maskSecretValues(String(errMsg || 'metrics failed'), secret)}`);
-  }
 
   let reach = 0;
   let impressions = 0;
@@ -146,7 +145,7 @@ export async function fetchFacebookPostInsights(
   let insData: unknown = null;
   for (const metrics of metricCandidates) {
     const insRes = await f(
-      `${FACEBOOK_GRAPH}/${encId}/insights?metric=${encodeURIComponent(metrics)}&access_token=${encToken}`,
+      `${FACEBOOK_GRAPH}/${encPostId}/insights?metric=${encodeURIComponent(metrics)}&access_token=${encToken}`,
     );
     if (insRes.ok) {
       const insBody = await readJsonSafe(insRes);
@@ -155,10 +154,33 @@ export async function fetchFacebookPostInsights(
     }
   }
 
+  // Fallback for raw Facebook video IDs via /video_insights
+  if (!insData && !fbPostId.includes('_')) {
+    const rawVidId = encodeURIComponent(fbPostId);
+    for (const metrics of ['total_video_views,total_video_impressions', 'total_video_views']) {
+      const vidRes = await f(
+        `${FACEBOOK_GRAPH}/${rawVidId}/video_insights?metric=${encodeURIComponent(metrics)}&access_token=${encToken}`,
+      );
+      if (vidRes.ok) {
+        const vidBody = await readJsonSafe(vidRes);
+        if (Array.isArray(vidBody.data) && vidBody.data.length > 0) {
+          insData = vidBody.data;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!postRes.ok && !insData) {
+    const errMsg = (postBody.error as { message?: string } | undefined)?.message || postBody.message || postRes.statusText;
+    throw new Error(`Facebook ${postRes.status}: ${maskSecretValues(String(errMsg || 'metrics failed'), secret)}`);
+  }
+
   if (insData) {
     const uniqueReach = extractGraphMetric(insData, 'post_impressions_unique');
-    const mediaViews = extractGraphMetric(insData, 'post_media_view');
-    const legacyImpressions = extractGraphMetric(insData, 'post_impressions');
+    const mediaViews = extractGraphMetric(insData, 'post_media_view') ?? extractGraphMetric(insData, 'total_video_views');
+    const legacyImpressions =
+      extractGraphMetric(insData, 'post_impressions') ?? extractGraphMetric(insData, 'total_video_impressions');
     views = mediaViews;
     impressions = mediaViews ?? legacyImpressions ?? 0;
     reach = uniqueReach ?? mediaViews ?? 0;
@@ -166,9 +188,13 @@ export async function fetchFacebookPostInsights(
     warning = 'Meta Graph /insights metrics unavailable (retired impressions metric or missing permission); reactions/comments/shares saved.';
   }
 
-  const reactionsSummary = (postBody.reactions as { summary?: { total_count?: number } } | undefined)?.summary;
-  const commentsSummary = (postBody.comments as { summary?: { total_count?: number } } | undefined)?.summary;
-  const sharesCount = (postBody.shares as { count?: number } | undefined)?.count;
+  const reactionsSummary = postRes.ok
+    ? (postBody.reactions as { summary?: { total_count?: number } } | undefined)?.summary
+    : undefined;
+  const commentsSummary = postRes.ok
+    ? (postBody.comments as { summary?: { total_count?: number } } | undefined)?.summary
+    : undefined;
+  const sharesCount = postRes.ok ? (postBody.shares as { count?: number } | undefined)?.count : undefined;
 
   return {
     reach,

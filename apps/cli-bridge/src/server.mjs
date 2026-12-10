@@ -1,4 +1,6 @@
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   buildArticleDraftPrompt,
@@ -40,6 +42,36 @@ export function applyBridgeCors(req, res) {
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   res.setHeader('Access-Control-Allow-Private-Network', 'true');
+}
+
+const MEDIA_MIME_BY_EXT = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.m4v': 'video/mp4',
+};
+
+/** Resolves a file inside `packDir` while strictly preventing directory traversal outside the pack root. */
+export function resolveSafePackPath(packDir, relativeFile) {
+  const rootRaw = String(packDir || '').trim();
+  const relRaw = String(relativeFile || '').trim();
+  if (!rootRaw || !relRaw) {
+    throw new Error('packDir and relative file path are required.');
+  }
+  const root = resolve(rootRaw);
+  if (!existsSync(root) || !statSync(root).isDirectory()) {
+    throw new Error('Pack directory does not exist.');
+  }
+  const target = resolve(root, relRaw);
+  if (target !== root && !target.startsWith(`${root}${sep}`)) {
+    throw new Error(`Blocked path outside pack directory: "${relRaw}"`);
+  }
+  return { root, target };
 }
 
 function sendJson(res, status, body) {
@@ -152,6 +184,89 @@ export function createCliBridgeServer(deps = {}) {
         sendJson(res, 400, {
           ok: false,
           error: err instanceof Error ? err.message : 'Failed to generate draft via local CLI.',
+        });
+        return;
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/load-pack') {
+      try {
+        const body = await readJsonBody(req);
+        const manifestName = typeof body.manifestFile === 'string' && body.manifestFile.trim() ? body.manifestFile.trim() : 'social-pack.json';
+        const { root, target } = resolveSafePackPath(body.packDir, manifestName);
+        if (!target.toLowerCase().endsWith('.json') || !existsSync(target) || !statSync(target).isFile()) {
+          sendJson(res, 404, { ok: false, error: `Manifest "${manifestName}" was not found inside "${root}".` });
+          return;
+        }
+        const stat = statSync(target);
+        if (stat.size > 1024 * 1024) {
+          sendJson(res, 413, { ok: false, error: 'Pack manifest JSON exceeds 1 MB limit.' });
+          return;
+        }
+        const pack = JSON.parse(readFileSync(target, 'utf8'));
+        const posts = Array.isArray(pack) ? pack : Array.isArray(pack?.posts) ? pack.posts : [];
+        const fileRefs = new Set();
+        for (const p of posts) {
+          for (const rel of Array.isArray(p?.mediaFiles) ? p.mediaFiles : []) {
+            if (typeof rel === 'string' && rel.trim()) fileRefs.add(rel.trim());
+          }
+          if (typeof p?.coverFile === 'string' && p.coverFile.trim()) {
+            fileRefs.add(p.coverFile.trim());
+          }
+        }
+        const files = [];
+        for (const rel of fileRefs) {
+          const { target: mediaTarget } = resolveSafePackPath(root, rel);
+          const ext = extname(mediaTarget).toLowerCase();
+          const contentType = MEDIA_MIME_BY_EXT[ext];
+          if (contentType && existsSync(mediaTarget) && statSync(mediaTarget).isFile()) {
+            files.push({
+              key: rel.replace(/\\/g, '/').replace(/^(\.\/)+/, ''),
+              relPath: rel,
+              size: statSync(mediaTarget).size,
+              contentType,
+            });
+          }
+        }
+        sendJson(res, 200, { ok: true, packDir: root, pack, files });
+        return;
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to load local plugin pack.',
+        });
+        return;
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/load-pack-file') {
+      try {
+        const body = await readJsonBody(req);
+        const { target } = resolveSafePackPath(body.packDir, body.file);
+        const ext = extname(target).toLowerCase();
+        const contentType = MEDIA_MIME_BY_EXT[ext];
+        if (!contentType) {
+          sendJson(res, 400, { ok: false, error: 'Only image and video pack assets can be streamed.' });
+          return;
+        }
+        if (!existsSync(target) || !statSync(target).isFile()) {
+          sendJson(res, 404, { ok: false, error: 'Pack media file not found.' });
+          return;
+        }
+        const stat = statSync(target);
+        if (stat.size >= 100 * 1024 * 1024) {
+          sendJson(res, 413, { ok: false, error: 'Pack media file must be under 100 MB.' });
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Content-Length', String(stat.size));
+        createReadStream(target).pipe(res);
+        return;
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to read pack media asset.',
         });
         return;
       }

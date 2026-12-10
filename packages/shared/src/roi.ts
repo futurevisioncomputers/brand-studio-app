@@ -474,6 +474,7 @@ export function buildRecycledPostDraft(
     ...(orig.pinterestText ? { pinterestText: swapCode(orig.pinterestText) } : {}),
     ...(orig.youtubeTitle ? { youtubeTitle: orig.youtubeTitle } : {}),
     ...(orig.youtubeText ? { youtubeText: swapCode(orig.youtubeText) } : {}),
+    ...(orig.googleBusinessText ? { googleBusinessText: swapCode(orig.googleBusinessText) } : {}),
     mediaUrls: [...orig.mediaUrls],
     ...(orig.coverUrl ? { coverUrl: orig.coverUrl } : {}),
     ...(orig.url ? { url: swapCode(orig.url) } : {}),

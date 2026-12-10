@@ -1,6 +1,8 @@
 import {
   daysLeft,
+  resolvePlatformPostUrl,
   shouldRouteToManualQueue,
+  toIstIsoString,
   type BrandProfile,
   type PlatformResult,
   type SocialConnectionSummary,
@@ -29,17 +31,18 @@ export function maskSecretSummary(platform: SocialPlatform, secret?: Partial<Sec
     return { platform, connected: false };
   }
   const token = secret.accessToken;
+  const computedDaysLeft = daysLeft(secret.expiresAt);
   return {
     platform,
     connected: true,
     accountId: secret.accountId,
     accountLabel: secret.accountLabel || secret.accountId,
     lastFour: token.slice(-4),
-    expiresAt: secret.expiresAt,
-    daysLeft: daysLeft(secret.expiresAt),
-    mode: secret.mode,
+    ...(secret.expiresAt ? { expiresAt: secret.expiresAt } : {}),
+    ...(computedDaysLeft !== null ? { daysLeft: computedDaysLeft } : {}),
+    ...(secret.mode ? { mode: secret.mode } : {}),
     ...(secret.boardId ? { boardId: secret.boardId } : {}),
-    updatedAt: secret.updatedAt,
+    ...(secret.updatedAt ? { updatedAt: secret.updatedAt } : {}),
   };
 }
 
@@ -81,10 +84,17 @@ export function preparePostApproval(
 ): { ok: true; patch: Partial<SocialPost> } | { ok: false; errors: string[] } {
   const targetPlatforms = platforms?.length ? platforms : post.platforms;
   const requiresManual = forceManualQueue ?? shouldRouteToManualQueue(post, brand);
+  const normalizedScheduledAt = toIstIsoString(scheduledAt ?? post.scheduledAt) ?? (scheduledAt ?? post.scheduledAt);
+  const resolvedManualMusicCue =
+    post.manualMusicCue?.trim() ||
+    (requiresManual && post.format === 'reel'
+      ? 'Trending Instagram Reels audio (attach before publishing)'
+      : undefined);
   const candidate: SocialPost = {
     ...post,
     requiresManualPost: requiresManual,
-    scheduledAt: scheduledAt ?? post.scheduledAt,
+    ...(resolvedManualMusicCue ? { manualMusicCue: resolvedManualMusicCue } : {}),
+    scheduledAt: normalizedScheduledAt,
     scheduledPlatforms: targetPlatforms,
   };
   const errors = validateSocialPost(candidate, brand);
@@ -100,6 +110,9 @@ export function preparePostApproval(
     patch: {
       status: requiresManual ? 'manual_queue' : 'scheduled',
       requiresManualPost: requiresManual,
+      ...(resolvedManualMusicCue && resolvedManualMusicCue !== post.manualMusicCue
+        ? { manualMusicCue: resolvedManualMusicCue }
+        : {}),
       scheduledAt: candidate.scheduledAt || nowIso,
       scheduledPlatforms: targetPlatforms,
       approvedBy,
@@ -209,9 +222,12 @@ export function resolveStartedPlatformResult(
       at: nowIso,
     };
   } else {
+    const cleanId = livePostId?.trim() || 'verified-manual';
+    const postUrl = resolvePlatformPostUrl(platform, cleanId, undefined, post.format);
     nextResults[platform] = {
       status: 'posted',
-      postId: livePostId?.trim() || 'verified-manual',
+      postId: cleanId,
+      ...(postUrl ? { postUrl } : {}),
       at: nowIso,
     };
   }

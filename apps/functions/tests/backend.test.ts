@@ -89,6 +89,26 @@ describe('Backend Role Enforcement & Approval Routing', () => {
         expect(done.patch.postedBy).toBe('u-poster');
       }
     }
+
+    const reelWithoutCue = {
+      ...reel,
+      requiresManualPost: false,
+      manualMusicCue: undefined,
+    };
+    const forcedApproval = preparePostApproval(
+      reelWithoutCue,
+      akruti,
+      'u-manager',
+      '2026-12-10T20:00:00+05:30',
+      ['instagram'],
+      true,
+    );
+    expect(forcedApproval.ok).toBe(true);
+    if (forcedApproval.ok) {
+      expect(forcedApproval.patch.status).toBe('manual_queue');
+      expect(forcedApproval.patch.requiresManualPost).toBe(true);
+      expect(forcedApproval.patch.manualMusicCue).toContain('Trending Instagram Reels audio');
+    }
   });
 
   it('rejects approval on closed days', () => {
@@ -351,11 +371,20 @@ describe('Multi-Brand Scheduler (Fail-Closed)', () => {
     const vidPost = { ...SEED_POSTS[0], format: 'reel' as const, mediaUrls: ['gs://bucket/reel.mp4'] };
 
     expect(await adapter.publish(fv, imgPost, 'instagram', { accessToken: 'IGQ_TEST_1234', accountId: '1784', updatedAt: '' })).toEqual({ postId: 'ig-pub-99' });
-    expect(await adapter.publish(fv, imgPost, 'facebook', { accessToken: 'EAA_TEST_1234', accountId: '9988', updatedAt: '' })).toEqual({ postId: 'fb-post-77' });
-    expect(await adapter.publish(fv, vidPost, 'facebook', { accessToken: 'EAA_TEST_1234', accountId: '9988', updatedAt: '' })).toEqual({ postId: 'fb-reel-99' });
+    expect(await adapter.publish(fv, imgPost, 'facebook', { accessToken: 'EAA_TEST_1234', accountId: '9988', updatedAt: '' })).toEqual({
+      postId: 'fb-post-77',
+      postUrl: 'https://www.facebook.com/fb-post-77',
+    });
+    expect(await adapter.publish(fv, vidPost, 'facebook', { accessToken: 'EAA_TEST_1234', accountId: '9988', updatedAt: '' })).toEqual({
+      postId: 'fb-reel-99',
+      postUrl: 'https://www.facebook.com/fb-reel-99',
+    });
 
     // LinkedIn defaults bare IDs to urn:li:person:
-    expect(await adapter.publish(fv, imgPost, 'linkedin', { accessToken: 'LI_TEST_1234', accountId: '12345', updatedAt: '' })).toEqual({ postId: 'urn:li:share:555' });
+    expect(await adapter.publish(fv, imgPost, 'linkedin', { accessToken: 'LI_TEST_1234', accountId: '12345', updatedAt: '' })).toEqual({
+      postId: 'urn:li:share:555',
+      postUrl: 'https://www.linkedin.com/feed/update/urn%3Ali%3Ashare%3A555/',
+    });
     const liInit = calls.find((c) => c.url.includes('initializeUpload') && c.body?.includes('urn:li:person:12345'));
     expect(liInit).toBeDefined();
 
@@ -363,7 +392,10 @@ describe('Multi-Brand Scheduler (Fail-Closed)', () => {
     await expect(
       adapter.publish(fv, imgPost, 'pinterest', { accessToken: 'PINA_TEST_1234', accountId: 'pin-user', mode: 'standard', updatedAt: '' }),
     ).rejects.toThrow(/Board ID is required/i);
-    expect(await adapter.publish(fv, imgPost, 'pinterest', { accessToken: 'PINA_TEST_1234', accountId: 'pin-user', boardId: 'board-1', mode: 'standard', updatedAt: '' })).toEqual({ postId: 'pin-88' });
+    expect(await adapter.publish(fv, imgPost, 'pinterest', { accessToken: 'PINA_TEST_1234', accountId: 'pin-user', boardId: 'board-1', mode: 'standard', updatedAt: '' })).toEqual({
+      postId: 'pin-88',
+      postUrl: 'https://www.pinterest.com/pin/pin-88/',
+    });
 
     // YouTube refreshes even when expiresAt is absent
     expect(
@@ -374,7 +406,10 @@ describe('Multi-Brand Scheduler (Fail-Closed)', () => {
         { accessToken: 'YT_OLD', refreshToken: 'REF_123', clientId: 'cid', clientSecret: 'csec', accountId: 'UC123', updatedAt: '' },
         refreshedSpy,
       ),
-    ).toEqual({ postId: 'yt-short-42' });
+    ).toEqual({
+      postId: 'yt-short-42',
+      postUrl: 'https://www.youtube.com/shorts/yt-short-42',
+    });
     expect(refreshedSpy).toHaveBeenCalledTimes(1);
     expect(calls.some((c) => c.url === 'https://api.pinterest.com/v5/pins')).toBe(true);
     expect(calls.some((c) => c.url.endsWith('/video_reels'))).toBe(true);
@@ -906,5 +941,182 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     expect(requests.some((r) => r.method === 'PUT' && r.url.includes('/blogs/888/articles/999.json'))).toBe(true);
 
     await expect(publishArticleViaConnector(shaurya, sampleArt, null, cmsFetch)).rejects.toThrow(/no website CMS/i);
+  });
+
+  it('omits undefined fields in maskSecretSummary and publishes to Google Business Profile locations with OAuth refresh', async () => {
+    const fbSummary = maskSecretSummary('facebook', {
+      accessToken: 'EAA_NEVER_EXPIRES_TOKEN_1234',
+      accountId: '204147652941501',
+      accountLabel: 'Futurevisioncomputers.com',
+      updatedAt: '2026-12-09T08:00:00Z',
+    });
+    expect(fbSummary.connected).toBe(true);
+    expect('expiresAt' in fbSummary).toBe(false);
+    expect('daysLeft' in fbSummary).toBe(false);
+    expect('mode' in fbSummary).toBe(false);
+    expect('boardId' in fbSummary).toBe(false);
+
+    const fv = SEED_BRANDS.find((b) => b.id === 'futurevision')!;
+    const gbpRequests: Array<{ url: string; method: string; auth?: string; body?: Record<string, unknown> }> = [];
+    const refreshedPatches: Array<Record<string, unknown>> = [];
+
+    const gbpFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+      const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      const body = typeof init?.body === 'string' && init.body.startsWith('{')
+        ? (JSON.parse(init.body) as Record<string, unknown>)
+        : undefined;
+      gbpRequests.push({ url, method, auth, body });
+
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return new Response(JSON.stringify({ access_token: 'GBP_FRESH_TOKEN', expires_in: 3600 }), { status: 200 });
+      }
+      if (url.includes('mybusinessbusinessinformation.googleapis.com/v1/accounts/999/locations')) {
+        return new Response(
+          JSON.stringify({
+            locations: [
+              { name: 'locations/111', title: 'Future Vision Vesu' },
+              { name: 'locations/222', title: 'Future Vision Citylight' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://mybusiness.googleapis.com/v4/accounts/999/locations/111/localPosts') {
+        return new Response(JSON.stringify({ name: 'accounts/999/locations/111/localPosts/lp-1' }), { status: 200 });
+      }
+      if (url === 'https://mybusiness.googleapis.com/v4/accounts/999/locations/222/localPosts') {
+        return new Response(JSON.stringify({ name: 'accounts/999/locations/222/localPosts/lp-2' }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const adapter = createLivePublishAdapter({
+      fetch: gbpFetch,
+      signMediaUrl: async (u) => u,
+    });
+    const out = await adapter.publish(
+      fv,
+      {
+        ...SEED_POSTS[0],
+        id: 'post-gbp-1',
+        brandId: fv.id,
+        format: 'feed',
+        platforms: ['google_business'],
+        mediaUrls: ['https://cdn.test/fv-pilot.png'],
+      },
+      'google_business',
+      {
+        accessToken: 'GBP_EXPIRED_TOKEN',
+        accountId: 'accounts/999',
+        refreshToken: 'GBP_REFRESH_TOKEN',
+        clientId: 'client-id',
+        clientSecret: 'client-secret',
+        expiresAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-09T00:00:00Z',
+      },
+      async (patch) => {
+        refreshedPatches.push(patch);
+      },
+    );
+
+    expect(out.postId).toBe('accounts/999/locations/111/localPosts/lp-1,accounts/999/locations/222/localPosts/lp-2');
+    expect(refreshedPatches).toHaveLength(1);
+    expect(refreshedPatches[0].accessToken).toBe('GBP_FRESH_TOKEN');
+    const postCalls = gbpRequests.filter((r) => r.url.endsWith('/localPosts'));
+    expect(postCalls).toHaveLength(2);
+    expect(postCalls[0].auth).toBe('Bearer GBP_FRESH_TOKEN');
+    expect(postCalls[0].body?.media).toEqual([{ mediaFormat: 'PHOTO', sourceUrl: 'https://cdn.test/fv-pilot.png' }]);
+  });
+
+  it('captures Instagram permalink best-effort and persists postUrl through processDuePosts', async () => {
+    const adapter = createLivePublishAdapter({
+      signMediaUrl: async (u) => u,
+      sleep: async () => {},
+      fetch: (async (url: string) => {
+        if (url.includes('/media?')) {
+          return new Response(JSON.stringify({ status_code: 'FINISHED' }), { status: 200 });
+        }
+        if (url.endsWith('/media')) {
+          return new Response(JSON.stringify({ id: 'cont-1' }), { status: 200 });
+        }
+        if (url.endsWith('/media_publish')) {
+          return new Response(JSON.stringify({ id: 'ig-live-42' }), { status: 200 });
+        }
+        if (url.includes('fields=permalink')) {
+          return new Response(JSON.stringify({ permalink: 'https://www.instagram.com/p/C_pilot/' }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ error: { message: 'unexpected' } }), { status: 400 });
+      }) as typeof fetch,
+    });
+
+    const fv = { ...SEED_BRANDS.find((b) => b.id === 'futurevision')!, publishingPaused: false };
+    const saved: Record<string, unknown> = {};
+    const post = {
+      ...SEED_POSTS[0],
+      id: 'post-ig-permalink',
+      brandId: 'futurevision',
+      format: 'feed' as const,
+      status: 'scheduled' as const,
+      platforms: ['instagram'] as ('instagram')[],
+      mediaUrls: ['https://cdn.test/pilot.png'],
+      scheduledAt: '2026-12-09T11:30:00+05:30',
+      results: {},
+    };
+    const out = await processDuePosts(
+      [post],
+      async () => fv,
+      async () => ({ accessToken: 'EAA_TEST_IG_TOKEN', accountId: '17841407050569077', updatedAt: '' }),
+      async (_id, patch) => Object.assign(saved, patch),
+      adapter,
+      '2026-12-09T11:30:00Z',
+    );
+    expect(out.posted).toBe(1);
+    expect((saved.results as Record<string, { postUrl?: string }>).instagram.postUrl).toBe(
+      'https://www.instagram.com/p/C_pilot/',
+    );
+  });
+
+  it('normalizes bare Facebook Reel IDs, handles non-fatal reactions #10, and supports /video_insights fallback', async () => {
+    const reelMetrics = await fetchFacebookPostInsights(
+      '1787333226733799',
+      { accessToken: 'EAA_TEST', accountId: '204147652941501', updatedAt: '' },
+      (async (url: string) => {
+        if (url.includes('204147652941501_1787333226733799/insights') && url.includes('metric=post_media_view&')) {
+          return new Response(
+            JSON.stringify({ data: [{ name: 'post_media_view', values: [{ value: 14 }] }] }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({ error: { message: '(#10) requires pages_read_user_content' } }),
+          { status: 400 },
+        );
+      }) as typeof fetch,
+      '2026-12-09T13:00:00Z',
+    );
+    expect(reelMetrics).toMatchObject({ views: 14, impressions: 14, reach: 14, likes: 0 });
+
+    const videoInsightsMetrics = await fetchFacebookPostInsights(
+      '99887766',
+      { accessToken: 'EAA_TEST', accountId: '204147652941501', updatedAt: '' },
+      (async (url: string) => {
+        if (url.includes('99887766/video_insights')) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                { name: 'total_video_views', values: [{ value: 42 }] },
+                { name: 'total_video_impressions', values: [{ value: 55 }] },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ error: { message: 'not found' } }), { status: 400 });
+      }) as typeof fetch,
+      '2026-12-09T13:00:00Z',
+    );
+    expect(videoInsightsMetrics).toMatchObject({ views: 42, impressions: 42, reach: 42 });
   });
 });

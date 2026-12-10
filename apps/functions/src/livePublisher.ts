@@ -1,6 +1,12 @@
 import { getApps } from 'firebase-admin/app';
 import { getStorage } from 'firebase-admin/storage';
-import type { BrandProfile, SocialPlatform, SocialPost } from '@brand-studio/shared';
+import {
+  isVideoMediaUrl,
+  resolvePlatformPostUrl,
+  type BrandProfile,
+  type SocialPlatform,
+  type SocialPost,
+} from '@brand-studio/shared';
 import type { SecretPayload } from './brandService';
 import type { PublishAdapter } from './scheduler';
 
@@ -114,9 +120,35 @@ function apiError(platform: string, res: Response, body: Record<string, unknown>
 }
 
 function isVideoUrl(url?: string, post?: SocialPost): boolean {
-  if (!url) return false;
-  if (post?.mediaMeta?.kind === 'video') return true;
-  return /\.(mp4|mov|m4v|webm)(\?|$)/i.test(url);
+  return isVideoMediaUrl(url, post?.format, post?.mediaMeta?.kind);
+}
+
+/** Fetches an Instagram post's public permalink best-effort after publishing. */
+async function fetchInstagramPermalink(
+  api: string,
+  postId: string,
+  accessToken: string,
+  f: FetchLike,
+): Promise<string | undefined> {
+  try {
+    const res = await f(
+      `${api}/${encodeURIComponent(postId)}?fields=permalink&access_token=${encodeURIComponent(accessToken)}`,
+    );
+    if (!res.ok) return undefined;
+    const body = await readJson(res);
+    return typeof body.permalink === 'string' && body.permalink.trim() ? body.permalink.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function withResolvedUrl(
+  platform: SocialPlatform,
+  postId: string,
+  format?: SocialPost['format'],
+): { postId: string; postUrl?: string } {
+  const postUrl = resolvePlatformPostUrl(platform, postId, undefined, format);
+  return { postId, ...(postUrl ? { postUrl } : {}) };
 }
 
 async function downloadBuffer(url: string, f: FetchLike): Promise<Uint8Array> {
@@ -130,7 +162,7 @@ export async function publishToInstagram(
   post: SocialPost,
   secret: SecretPayload,
   deps: PublisherDeps = {},
-): Promise<{ postId: string }> {
+): Promise<{ postId: string; postUrl?: string }> {
   const f = deps.fetch ?? fetch;
   const sleep = deps.sleep ?? defaultSleep;
   const api = instagramApiBase(secret.accessToken);
@@ -142,7 +174,7 @@ export async function publishToInstagram(
     throw new Error('Instagram requires at least one public image or video URL in mediaUrls.');
   }
 
-  async function waitAndPublish(containerId: string, video: boolean): Promise<{ postId: string }> {
+  async function waitAndPublish(containerId: string, video: boolean): Promise<{ postId: string; postUrl?: string }> {
     let finished = false;
     for (let i = 0; i < (video ? 30 : 10); i++) {
       const st = await f(`${api}/${containerId}?fields=status_code&access_token=${encodeURIComponent(secret.accessToken)}`);
@@ -165,7 +197,9 @@ export async function publishToInstagram(
     });
     const pubBody = await readJson(pub);
     if (!pub.ok || !pubBody.id) throw apiError('Instagram', pub, pubBody, secret);
-    return { postId: String(pubBody.id) };
+    const postId = String(pubBody.id);
+    const postUrl = await fetchInstagramPermalink(api, postId, secret.accessToken, f);
+    return { postId, ...(postUrl ? { postUrl } : {}) };
   }
 
   if (post.format === 'carousel' && mediaUrls.length >= 2) {
@@ -264,7 +298,7 @@ export async function publishToFacebook(
       });
       const done = await readJson(finish);
       if (!finish.ok || !(done.post_id || done.success)) throw apiError('Facebook', finish, done, secret);
-      return { postId: String(done.post_id || started.video_id) };
+      return withResolvedUrl('facebook', String(done.post_id || started.video_id), post.format);
     }
     const up = await f(`${FACEBOOK_GRAPH}/${page}/photos`, {
       method: 'POST',
@@ -278,7 +312,7 @@ export async function publishToFacebook(
     });
     const stBody = await readJson(st);
     if (!st.ok || !(stBody.post_id || stBody.success)) throw apiError('Facebook', st, stBody, secret);
-    return { postId: String(stBody.post_id || photo.id) };
+    return withResolvedUrl('facebook', String(stBody.post_id || photo.id), post.format);
   }
 
   if (mediaUrls.length >= 2 && post.format === 'carousel') {
@@ -297,7 +331,7 @@ export async function publishToFacebook(
     const res = await f(`${FACEBOOK_GRAPH}/${page}/feed`, { method: 'POST', body: params });
     const body = await readJson(res);
     if (!res.ok || !body.id) throw apiError('Facebook', res, body, secret);
-    return { postId: String(body.id) };
+    return withResolvedUrl('facebook', String(body.id), post.format);
   }
 
   const primary = mediaUrls[0];
@@ -310,7 +344,7 @@ export async function publishToFacebook(
     const res = await f(`${FACEBOOK_GRAPH}/${page}/feed`, { method: 'POST', body: params });
     const body = await readJson(res);
     if (!res.ok || !body.id) throw apiError('Facebook', res, body, secret);
-    return { postId: String(body.id) };
+    return withResolvedUrl('facebook', String(body.id), post.format);
   }
 
   const isReel = post.format === 'reel' && isVideoUrl(primary, post);
@@ -342,7 +376,7 @@ export async function publishToFacebook(
     });
     const done = await readJson(finish);
     if (!finish.ok || (!done.success && !done.post_id && !done.id)) throw apiError('Facebook', finish, done, secret);
-    return { postId: String(done.post_id || done.id || started.video_id) };
+    return withResolvedUrl('facebook', String(done.post_id || done.id || started.video_id), post.format);
   }
 
   const isVid = isVideoUrl(primary, post);
@@ -357,7 +391,7 @@ export async function publishToFacebook(
       });
   const body = await readJson(res);
   if (!res.ok || !(body.post_id || body.id)) throw apiError('Facebook', res, body, secret);
-  return { postId: String(body.post_id || body.id) };
+  return withResolvedUrl('facebook', String(body.post_id || body.id), post.format);
 }
 
 /** Publishes to LinkedIn Posts API (single image, multi-image carousel, or text/article post). */
@@ -440,7 +474,7 @@ export async function publishToLinkedIn(
     if (postRes.status !== 426) break;
   }
   if (postRes.status !== 201) throw apiError('LinkedIn', postRes, await readJson(postRes), secret);
-  return { postId: postRes.headers.get('x-restli-id') || 'posted' };
+  return withResolvedUrl('linkedin', postRes.headers.get('x-restli-id') || 'posted', post.format);
 }
 
 /** Publishes a Pin (image, carousel, or video) via Pinterest v5 API (`standard` or `trial` sandbox). */
@@ -526,19 +560,16 @@ export async function publishToPinterest(
   });
   const pinBody = await readJson(pinRes);
   if (!pinRes.ok || !pinBody.id) throw apiError('Pinterest', pinRes, pinBody, secret);
-  return { postId: String(pinBody.id) };
+  return withResolvedUrl('pinterest', String(pinBody.id), post.format);
 }
 
-/** Publishes a YouTube Short via Data API v3 resumable upload. */
-export async function publishToYouTube(
-  post: SocialPost,
+/** Refreshes a Google OAuth 2.0 access token when refresh credentials exist and expiry is missing/imminent. */
+async function refreshGoogleOAuthToken(
+  platformLabel: string,
   secret: SecretPayload,
-  deps: PublisherDeps = {},
-): Promise<{ postId: string }> {
+  deps: PublisherDeps,
+): Promise<string> {
   const f = deps.fetch ?? fetch;
-  const videoUrl = (post.mediaUrls ?? []).find((u) => isVideoUrl(u, post)) || post.mediaUrls?.[0];
-  if (!videoUrl) throw new Error('YouTube Short requires an uploaded video URL in mediaUrls.');
-
   let accessToken = secret.accessToken;
   if (secret.refreshToken && secret.clientId && secret.clientSecret) {
     const parsedExpiry = secret.expiresAt ? Date.parse(secret.expiresAt) : NaN;
@@ -556,7 +587,7 @@ export async function publishToYouTube(
       });
       const tokBody = await readJson(tokRes);
       if (!tokRes.ok || !tokBody.access_token) {
-        throw apiError('YouTube', tokRes, tokBody, secret);
+        throw apiError(platformLabel, tokRes, tokBody, secret);
       }
       accessToken = String(tokBody.access_token);
       const ttlSec = Number(tokBody.expires_in) || 3600;
@@ -564,6 +595,20 @@ export async function publishToYouTube(
       await deps.onSecretRefresh?.({ accessToken, expiresAt: nextExpiresAt });
     }
   }
+  return accessToken;
+}
+
+/** Publishes a YouTube Short via Data API v3 resumable upload. */
+export async function publishToYouTube(
+  post: SocialPost,
+  secret: SecretPayload,
+  deps: PublisherDeps = {},
+): Promise<{ postId: string }> {
+  const f = deps.fetch ?? fetch;
+  const videoUrl = (post.mediaUrls ?? []).find((u) => isVideoUrl(u, post)) || post.mediaUrls?.[0];
+  if (!videoUrl) throw new Error('YouTube Short requires an uploaded video URL in mediaUrls.');
+
+  const accessToken = await refreshGoogleOAuthToken('YouTube', secret, deps);
 
   const videoBytes = await downloadBuffer(videoUrl, f);
   const title = (post.youtubeTitle || post.title).slice(0, 100);
@@ -597,10 +642,85 @@ export async function publishToYouTube(
   });
   const body = await readJson(put);
   if (!put.ok || !body.id) throw apiError('YouTube', put, body, secret);
-  return { postId: String(body.id) };
+  return withResolvedUrl('youtube', String(body.id), post.format);
 }
 
-/** Creates a live multi-platform PublishAdapter wired to Meta, LinkedIn, Pinterest, and YouTube. */
+/**
+ * Publishes a Local Post update to one or more Google Business Profile locations
+ * (pass comma-separated `accounts/{acct}/locations/{loc}` paths or an `accounts/{acct}` parent ID).
+ */
+export async function publishToGoogleBusiness(
+  brand: BrandProfile,
+  post: SocialPost,
+  secret: SecretPayload,
+  deps: PublisherDeps = {},
+): Promise<{ postId: string }> {
+  const f = deps.fetch ?? fetch;
+  const accessToken = await refreshGoogleOAuthToken('Google Business Profile', secret, deps);
+  const authHeaders = { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' };
+
+  const rawTargets = secret.accountId
+    .split(',')
+    .map((s) => s.trim().replace(/^\/+|\/+$/g, ''))
+    .filter(Boolean);
+  if (rawTargets.length === 0) {
+    throw new Error('Google Business Profile Account or Location ID is required.');
+  }
+
+  let locationPaths: string[] = [];
+  for (const target of rawTargets) {
+    if (target.includes('/locations/')) {
+      locationPaths.push(target);
+    } else {
+      const acctPath = target.startsWith('accounts/') ? target : `accounts/${target}`;
+      const listRes = await f(
+        `https://mybusinessbusinessinformation.googleapis.com/v1/${acctPath}/locations?readMask=name,title&pageSize=20`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+      const listBody = await readJson(listRes);
+      if (!listRes.ok) throw apiError('Google Business Profile', listRes, listBody, secret);
+      const locs = Array.isArray(listBody.locations)
+        ? (listBody.locations as { name?: string }[])
+        : [];
+      for (const loc of locs) {
+        if (!loc.name) continue;
+        locationPaths.push(loc.name.startsWith('accounts/') ? loc.name : `${acctPath}/${loc.name}`);
+      }
+    }
+  }
+  locationPaths = Array.from(new Set(locationPaths));
+  if (locationPaths.length === 0) {
+    throw new Error('No Google Business Profile locations found for this account.');
+  }
+
+  const summary = (post.googleBusinessText || post.facebookText || post.instagramCaption || post.title).slice(0, 1500);
+  const rawCtaUrl = (post.url || brand.website || '').trim();
+  const ctaUrl = rawCtaUrl && !/^https?:\/\//i.test(rawCtaUrl) ? `https://${rawCtaUrl}` : rawCtaUrl;
+  const photoUrl = (post.mediaUrls ?? []).find((u) => !isVideoUrl(u, post));
+
+  const createdIds: string[] = [];
+  for (const locPath of locationPaths) {
+    const payload: Record<string, unknown> = {
+      languageCode: 'en',
+      topicType: 'STANDARD',
+      summary,
+      ...(ctaUrl ? { callToAction: { actionType: 'LEARN_MORE', url: ctaUrl } } : {}),
+      ...(photoUrl ? { media: [{ mediaFormat: 'PHOTO', sourceUrl: photoUrl }] } : {}),
+    };
+    const res = await f(`https://mybusiness.googleapis.com/v4/${locPath}/localPosts`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify(payload),
+    });
+    const body = await readJson(res);
+    if (!res.ok || !body.name) throw apiError('Google Business Profile', res, body, secret);
+    createdIds.push(String(body.name));
+  }
+
+  return { postId: createdIds.join(',') };
+}
+
+/** Creates a live multi-platform PublishAdapter wired to Meta, LinkedIn, Pinterest, YouTube, and Google Business Profile. */
 export function createLivePublishAdapter(deps: PublisherDeps = {}): PublishAdapter {
   return {
     async publish(
@@ -623,6 +743,8 @@ export function createLivePublishAdapter(deps: PublisherDeps = {}): PublishAdapt
           return publishToPinterest(brand, resolvedPost, secret, callDeps);
         case 'youtube':
           return publishToYouTube(resolvedPost, secret, callDeps);
+        case 'google_business':
+          return publishToGoogleBusiness(brand, resolvedPost, secret, callDeps);
       }
     },
   };

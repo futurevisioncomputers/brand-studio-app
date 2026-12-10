@@ -1,12 +1,14 @@
-import type {
-  BrandArticle,
-  BrandProfile,
-  ChecklistItem,
-  DayOfWeek,
-  SocialConnectionSummary,
-  SocialFormat,
-  SocialPlatform,
-  SocialPost,
+import {
+  SOCIAL_PLATFORMS,
+  type BrandArticle,
+  type BrandProfile,
+  type ChecklistItem,
+  type DayOfWeek,
+  type PluginPackPostInput,
+  type SocialConnectionSummary,
+  type SocialFormat,
+  type SocialPlatform,
+  type SocialPost,
 } from './types';
 
 export const SOCIAL_LIMITS = {
@@ -19,6 +21,7 @@ export const SOCIAL_LIMITS = {
   pinterestText: 800,
   youtubeTitle: 100,
   youtubeTextBytes: 5000,
+  googleBusinessText: 1500,
 } as const;
 
 export function daysLeft(iso?: string, now: Date = new Date()): number | null {
@@ -40,6 +43,7 @@ export function canPostFormatToPlatform(
     return true;
   }
   if (platform === 'youtube') return format === 'reel';
+  if (platform === 'google_business') return format !== 'reel';
   return true;
 }
 
@@ -54,9 +58,26 @@ export function countHashtags(text: string): number {
   return (text.match(/#[\p{L}\p{N}_]+/gu) ?? []).length;
 }
 
-/** Returns IST day of week, HH:mm, and YYYY-MM-DD for a timestamp. */
+/**
+ * Normalizes a local or ISO timestamp into an ISO-8601 UTC string (`...Z`),
+ * treating naive `YYYY-MM-DDTHH:mm` values as India Standard Time (`+05:30`).
+ */
+export function toIstIsoString(value?: string): string | undefined {
+  const raw = value?.trim();
+  if (!raw) return undefined;
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+  const withTz = hasTz
+    ? raw
+    : `${/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(raw) ? `${raw}:00` : raw}+05:30`;
+  const ms = Date.parse(withTz);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+}
+
+/** Returns IST day of week, HH:mm, and YYYY-MM-DD for a timestamp (naive values treated as +05:30). */
 export function istDayAndTime(iso: string): { day: DayOfWeek; hhmm: string; dateKey: string } | null {
-  const ms = Date.parse(iso);
+  const normalized = toIstIsoString(iso);
+  if (!normalized) return null;
+  const ms = Date.parse(normalized);
   if (Number.isNaN(ms)) return null;
   const ist = new Date(ms + 5.5 * 3_600_000);
   const days: DayOfWeek[] = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -66,6 +87,12 @@ export function istDayAndTime(iso: string): { day: DayOfWeek; hhmm: string; date
     hhmm: `${pad(ist.getUTCHours())}:${pad(ist.getUTCMinutes())}`,
     dateKey: `${ist.getUTCFullYear()}-${pad(ist.getUTCMonth() + 1)}-${pad(ist.getUTCDate())}`,
   };
+}
+
+/** Formats an ISO/IST timestamp for a `<input type="datetime-local">` control in IST (+05:30). */
+export function toIstDatetimeLocalValue(iso?: string): string {
+  const parts = iso ? istDayAndTime(iso) : null;
+  return parts ? `${parts.dateKey}T${parts.hhmm}` : '';
 }
 
 /** Collects manual checklist items applicable to a post's format and platforms. */
@@ -143,14 +170,32 @@ export function evaluateSocialPostRules(
         hardErrors.push(`${p} is disabled in ${brand.name}'s platform rulebook.`);
       }
       if (pRule?.maxCaptionChars) {
-        const txt = p === 'instagram' ? ig : p === 'linkedin' ? li : p === 'facebook' ? fb : '';
+        const txt =
+          p === 'instagram'
+            ? ig
+            : p === 'linkedin'
+              ? li
+              : p === 'facebook'
+                ? fb
+                : p === 'google_business'
+                  ? (post.googleBusinessText ?? fb)
+                  : '';
         if (txt.length > pRule.maxCaptionChars) {
           hardErrors.push(`${p} copy exceeds brand limit (${pRule.maxCaptionChars} chars).`);
         }
       }
     }
 
-    const allCopy = [post.title, ig, li, fb, post.pinterestTitle, post.pinterestText, post.youtubeTitle]
+    const allCopy = [
+      post.title,
+      ig,
+      li,
+      fb,
+      post.pinterestTitle,
+      post.pinterestText,
+      post.youtubeTitle,
+      post.googleBusinessText,
+    ]
       .filter(Boolean)
       .join('\n');
     const hits = findBannedPhrases(allCopy, brand.creative.bannedPhrases);
@@ -168,8 +213,9 @@ export function evaluateSocialPostRules(
     }
 
     if (post.scheduledAt) {
-      const slot = istDayAndTime(post.scheduledAt);
-      const postMs = Date.parse(post.scheduledAt);
+      const normalizedIso = toIstIsoString(post.scheduledAt);
+      const slot = normalizedIso ? istDayAndTime(normalizedIso) : null;
+      const postMs = normalizedIso ? Date.parse(normalizedIso) : NaN;
       if (!slot || Number.isNaN(postMs)) {
         hardErrors.push('Scheduled date/time is invalid.');
       } else {
@@ -194,7 +240,8 @@ export function evaluateSocialPostRules(
 
         if (rb.schedule.minGapHours > 0) {
           for (const other of activeOthers) {
-            const otherMs = Date.parse(other.scheduledAt!);
+            const otherIso = toIstIsoString(other.scheduledAt);
+            const otherMs = otherIso ? Date.parse(otherIso) : NaN;
             if (Number.isNaN(otherMs)) continue;
             const diffHours = Math.abs(postMs - otherMs) / 3_600_000;
             if (diffHours < rb.schedule.minGapHours) {
@@ -267,6 +314,194 @@ export function validateArticleAgainstRulebook(article: Partial<BrandArticle>, b
 export function shouldRouteToManualQueue(post: Pick<SocialPost, 'format' | 'requiresManualPost'>, brand: BrandProfile): boolean {
   if (post.requiresManualPost) return true;
   return post.format === 'reel' && brand.creative.rulebook.reels.audioMode === 'manual_instagram_music';
+}
+
+/** Detects whether a media URL points to a video asset (handling Firebase Storage URL-encoded paths). */
+export function isVideoMediaUrl(
+  url?: string,
+  format?: SocialFormat,
+  mediaKind?: 'image' | 'video',
+): boolean {
+  if (!url) return false;
+  if (mediaKind === 'video') return true;
+  if (format === 'reel' && !/\.(png|jpe?g|webp|gif)(\?|$)/i.test(url)) return true;
+  const basePath = url.split('?')[0];
+  let decoded = basePath;
+  try {
+    decoded = decodeURIComponent(basePath);
+  } catch {
+    decoded = basePath;
+  }
+  return /\.(mp4|mov|m4v|webm)$/i.test(decoded) || /^data:video\//i.test(url);
+}
+
+/** Resolves a best-effort clickable live post URL from a published platform post ID or explicit permalink. */
+export function resolvePlatformPostUrl(
+  platform: SocialPlatform,
+  postId?: string,
+  explicitUrl?: string,
+  format?: SocialFormat,
+): string | undefined {
+  if (explicitUrl?.trim()) return explicitUrl.trim();
+  const cleanId = postId?.trim();
+  if (!cleanId || cleanId === 'verified-manual' || cleanId === 'posted') return undefined;
+  switch (platform) {
+    case 'youtube':
+      return format === 'reel'
+        ? `https://www.youtube.com/shorts/${encodeURIComponent(cleanId)}`
+        : `https://www.youtube.com/watch?v=${encodeURIComponent(cleanId)}`;
+    case 'facebook':
+      return `https://www.facebook.com/${encodeURIComponent(cleanId)}`;
+    case 'pinterest':
+      return `https://www.pinterest.com/pin/${encodeURIComponent(cleanId)}/`;
+    case 'linkedin':
+      return `https://www.linkedin.com/feed/update/${encodeURIComponent(cleanId)}/`;
+    case 'instagram':
+    case 'google_business':
+      return undefined;
+  }
+}
+
+const VALID_FORMATS: readonly SocialFormat[] = ['feed', 'carousel', 'story', 'reel'];
+
+/** Normalizes a pack-relative media path (e.g. `./media/post.png`) and rejects parent traversal. */
+export function normalizePackMediaPath(rawPath: string): string {
+  const clean = String(rawPath || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(\.\/)+/, '')
+    .replace(/^\/+/, '');
+  if (!clean || clean.split('/').some((seg) => seg === '..')) {
+    throw new Error(`Invalid media file path in plugin pack: "${rawPath}"`);
+  }
+  return clean;
+}
+
+export interface ParsedPluginPackEntry {
+  index: number;
+  title: string;
+  format: SocialFormat;
+  platforms: SocialPlatform[];
+  mediaFiles: string[];
+  coverFile?: string;
+  templateId?: string;
+  draft: Omit<SocialPost, 'id' | 'createdBy' | 'createdAt' | 'updatedAt' | 'results'>;
+  hardErrors: string[];
+  softWarnings: string[];
+}
+
+export interface ParsedPluginPack {
+  packId: string;
+  brandId: string;
+  templateSource?: string;
+  entries: ParsedPluginPackEntry[];
+}
+
+/**
+ * Validates and normalizes a Studio plugin `social-pack.json` payload into
+ * pending proposal drafts checked against the target brand's rulebook.
+ */
+export function parsePluginSocialPack(
+  raw: unknown,
+  fallbackBrandId: string,
+  brand?: BrandProfile,
+  existingBrandPosts: readonly SocialPost[] = [],
+): ParsedPluginPack {
+  const obj = Array.isArray(raw) ? { posts: raw } : (raw as Record<string, unknown> | null);
+  if (!obj || typeof obj !== 'object' || !Array.isArray(obj.posts) || obj.posts.length === 0) {
+    throw new Error('Plugin pack JSON must contain a non-empty "posts" array.');
+  }
+  if (obj.posts.length > 25) {
+    throw new Error('Plugin pack import is capped at 25 posts per batch.');
+  }
+
+  const brandId = (typeof obj.brandId === 'string' && obj.brandId.trim()) || brand?.id || fallbackBrandId;
+  const packId =
+    (typeof obj.packId === 'string' && obj.packId.trim()) ||
+    `pack-${Date.now().toString(36)}`;
+  const templateSource = typeof obj.templateSource === 'string' && obj.templateSource.trim()
+    ? obj.templateSource.trim()
+    : undefined;
+
+  const entries: ParsedPluginPackEntry[] = obj.posts.map((rawItem, idx) => {
+    const item = (rawItem ?? {}) as Partial<PluginPackPostInput>;
+    const format: SocialFormat = VALID_FORMATS.includes(item.format as SocialFormat)
+      ? (item.format as SocialFormat)
+      : 'feed';
+    const platforms = Array.isArray(item.platforms)
+      ? item.platforms.filter((p): p is SocialPlatform => SOCIAL_PLATFORMS.includes(p))
+      : [];
+    const mediaFiles = Array.isArray(item.mediaFiles)
+      ? item.mediaFiles.map((m) => normalizePackMediaPath(String(m)))
+      : [];
+    const coverFile = item.coverFile ? normalizePackMediaPath(String(item.coverFile)) : undefined;
+    const title = String(item.title || '').trim();
+    const instagramCaption = String(item.instagramCaption || '').trim();
+    const facebookText = String(item.facebookText || instagramCaption).trim();
+    const linkedinText = String(item.linkedinText || instagramCaption).trim();
+    const scheduledAt = toIstIsoString(typeof item.scheduledAt === 'string' ? item.scheduledAt : undefined);
+    const defaultManualReel =
+      typeof item.requiresManualPost !== 'boolean' &&
+      format === 'reel' &&
+      brand?.creative.rulebook.reels.audioMode === 'manual_instagram_music';
+    const resolvedRequiresManualPost =
+      typeof item.requiresManualPost === 'boolean' ? item.requiresManualPost : defaultManualReel ? true : undefined;
+    const resolvedManualMusicCue =
+      typeof item.manualMusicCue === 'string' && item.manualMusicCue.trim()
+        ? item.manualMusicCue.trim()
+        : item.manualMusicCue === undefined && resolvedRequiresManualPost && format === 'reel'
+          ? 'Trending Instagram Reels audio (attach before publishing)'
+          : undefined;
+
+    const draft: Omit<SocialPost, 'id' | 'createdBy' | 'createdAt' | 'updatedAt' | 'results'> = {
+      brandId,
+      title,
+      format,
+      status: 'pending',
+      platforms,
+      mediaUrls: [],
+      instagramCaption,
+      facebookText,
+      linkedinText,
+      ...(item.pinterestTitle ? { pinterestTitle: String(item.pinterestTitle).trim() } : {}),
+      ...(item.pinterestText ? { pinterestText: String(item.pinterestText).trim() } : {}),
+      ...(item.youtubeTitle ? { youtubeTitle: String(item.youtubeTitle).trim() } : {}),
+      ...(item.youtubeText ? { youtubeText: String(item.youtubeText).trim() } : {}),
+      ...(item.googleBusinessText ? { googleBusinessText: String(item.googleBusinessText).trim() } : {}),
+      ...(item.trackedLinkCode ? { trackedLinkCode: String(item.trackedLinkCode).trim() } : {}),
+      ...(typeof resolvedRequiresManualPost === 'boolean' ? { requiresManualPost: resolvedRequiresManualPost } : {}),
+      ...(resolvedManualMusicCue ? { manualMusicCue: resolvedManualMusicCue } : {}),
+      ...(typeof item.isFestivalSlot === 'boolean' ? { isFestivalSlot: item.isFestivalSlot } : {}),
+      ...(typeof item.isAiGeneratedImage === 'boolean' ? { isAiGeneratedImage: item.isAiGeneratedImage } : {}),
+      ...(Array.isArray(item.checkedChecklistIds)
+        ? { checkedChecklistIds: item.checkedChecklistIds.map((c) => String(c)) }
+        : {}),
+      ...(scheduledAt ? { scheduledAt } : {}),
+      packId: String(item.packId || packId),
+      ...(brand ? { rulebookVersion: brand.creative.rulebook.version } : {}),
+    };
+
+    const evalOutcome = evaluateSocialPostRules(draft, brand, existingBrandPosts);
+    const hardErrors = [...evalOutcome.hardErrors];
+    if (platforms.length === 0) {
+      hardErrors.push('At least one valid target social platform is required.');
+    }
+
+    return {
+      index: idx,
+      title: title || `Untitled Pack Post #${idx + 1}`,
+      format,
+      platforms,
+      mediaFiles,
+      coverFile,
+      templateId: typeof item.templateId === 'string' ? item.templateId.trim() : undefined,
+      draft,
+      hardErrors,
+      softWarnings: evalOutcome.softWarnings,
+    };
+  });
+
+  return { packId, brandId, templateSource, entries };
 }
 
 /** Slugifies a brand or article name safely. */

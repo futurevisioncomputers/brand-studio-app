@@ -8,7 +8,7 @@ export interface PublishAdapter {
     platform: SocialPlatform,
     secret: SecretPayload,
     onSecretRefresh?: (patch: Partial<SecretPayload>) => Promise<void>,
-  ): Promise<{ postId: string }>;
+  ): Promise<{ postId: string; postUrl?: string }>;
 }
 
 export interface ProcessDueOptions {
@@ -115,7 +115,12 @@ export async function processDuePosts(
               ? (patch) => options.saveRefreshedSecret!(post.brandId, platform, patch)
               : undefined,
           );
-          nextResults[platform] = { status: 'posted', postId: res.postId, at: new Date().toISOString() };
+          nextResults[platform] = {
+            status: 'posted',
+            postId: res.postId,
+            ...(res.postUrl ? { postUrl: res.postUrl } : {}),
+            at: new Date().toISOString(),
+          };
         } catch (err) {
           nextResults[platform] = {
             status: 'failed',

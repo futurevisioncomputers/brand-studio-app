@@ -61,11 +61,11 @@ function StudioShell() {
   }
 
   return (
-    <div className="min-h-screen bg-stone-50 text-slate-900">
+    <div className="min-h-screen bg-[#faf8f5] text-slate-900">
       <TopBar onOpenAddBrand={() => setAddOpen(true)} />
-      <div className="mx-auto flex max-w-7xl flex-col lg:flex-row">
+      <div className="mx-auto flex max-w-[1440px] flex-col lg:flex-row">
         <Sidebar />
-        <main className="flex-1 p-5 lg:p-7 space-y-4">
+        <main className="flex-1 p-6 lg:p-10 space-y-8">
           {cloudError && (
             <div className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800">
               <span>{cloudError}</span>

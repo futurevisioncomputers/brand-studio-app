@@ -18,12 +18,18 @@ import {
   computePackageQuota,
   detectLeadKeywords,
   evaluateMediaPreflight,
+  istDayAndTime,
+  isVideoMediaUrl,
+  parsePluginSocialPack,
+  resolvePlatformPostUrl,
   evaluateSocialPostRules,
   filterByUserBrands,
   getRoleForBrand,
   scorePostForRecycling,
   shopifyProductToDraft,
   shouldRouteToManualQueue,
+  toIstDatetimeLocalValue,
+  toIstIsoString,
   toSlug,
   validateArticleAgainstRulebook,
   validateSocialPost,
@@ -392,5 +398,116 @@ describe('Phase 2 ROI & Growth Engine Helpers', () => {
     expect(newLink?.code).toBe(recycled.trackedLinkCode);
     expect(newLink?.postId).toBe(recycled.id);
     expect(recycled.instagramCaption).toContain(`/l/${newLink!.code}`);
+  });
+
+  it('detects Firebase URL-encoded videos and resolves live platform post URLs', () => {
+    expect(
+      isVideoMediaUrl(
+        'https://firebasestorage.googleapis.com/v0/b/fv.app/o/brands%2Ffuturevision%2Fmedia%2F123-reel.mp4?alt=media&token=abc',
+        'feed',
+      ),
+    ).toBe(true);
+    expect(
+      isVideoMediaUrl(
+        'https://firebasestorage.googleapis.com/v0/b/fv.app/o/brands%2Ffuturevision%2Fmedia%2F123-pic.png?alt=media&token=abc',
+        'feed',
+      ),
+    ).toBe(false);
+    expect(resolvePlatformPostUrl('youtube', 'vid123', undefined, 'reel')).toBe('https://www.youtube.com/shorts/vid123');
+    expect(resolvePlatformPostUrl('youtube', 'vid123', undefined, 'feed')).toBe('https://www.youtube.com/watch?v=vid123');
+    expect(resolvePlatformPostUrl('facebook', 'fb_999')).toBe('https://www.facebook.com/fb_999');
+    expect(resolvePlatformPostUrl('pinterest', 'pin_77')).toBe('https://www.pinterest.com/pin/pin_77/');
+    expect(resolvePlatformPostUrl('instagram', '178001', 'https://www.instagram.com/p/C123/')).toBe(
+      'https://www.instagram.com/p/C123/',
+    );
+    expect(resolvePlatformPostUrl('instagram', '178001')).toBeUndefined();
+  });
+
+  it('normalizes naive Composer datetime-local strings as India (+05:30) timestamps', () => {
+    expect(toIstIsoString('2026-12-10T11:30')).toBe('2026-12-10T06:00:00.000Z');
+    expect(toIstIsoString('2026-12-10T19:00:00+05:30')).toBe('2026-12-10T13:30:00.000Z');
+    expect(toIstIsoString('')).toBeUndefined();
+    expect(toIstDatetimeLocalValue('2026-12-10T06:00:00.000Z')).toBe('2026-12-10T11:30');
+    expect(toIstDatetimeLocalValue(undefined)).toBe('');
+    expect(istDayAndTime('2026-12-10T11:30')).toEqual({
+      day: 'Thu',
+      hhmm: '11:30',
+      dateKey: '2026-12-10',
+    });
+  });
+
+  it('auto-populates manual music cue defaults for manual_instagram_music Reel packs', () => {
+    const shauryaBrand = SEED_BRANDS.find((b) => b.id === 'shaurya-creation')!;
+    const parsed = parsePluginSocialPack(
+      {
+        brandId: 'shaurya-creation',
+        posts: [
+          {
+            title: 'Shaurya Reel Pack Item',
+            format: 'reel',
+            platforms: ['instagram', 'facebook'],
+            instagramCaption: 'Festive Kurti showcase — DM or WhatsApp to Order! #ShauryaCreation',
+            mediaFiles: ['./media/reel.mp4'],
+            scheduledAt: '2026-12-11T13:00',
+            checkedChecklistIds: ['sc-real-photo', 'sc-cta', 'sc-reel-route'],
+          },
+        ],
+      },
+      'shaurya-creation',
+      shauryaBrand,
+    );
+    expect(parsed.entries[0].draft.requiresManualPost).toBe(true);
+    expect(parsed.entries[0].draft.manualMusicCue).toContain('Trending Instagram Reels audio');
+    expect(parsed.entries[0].hardErrors).toEqual([]);
+  });
+
+  it('parses Studio plugin social-pack.json into pending rule-checked proposals and blocks path traversal', () => {
+    const fvBrand = SEED_BRANDS.find((b) => b.id === 'futurevision')!;
+    const parsed = parsePluginSocialPack(
+      {
+        brandId: 'futurevision',
+        packId: 'fv-dec-pack',
+        templateSource: 'canva:DAHdNyhGnuk',
+        posts: [
+          {
+            title: 'Agentic AI Cohort Post',
+            format: 'feed',
+            platforms: ['instagram', 'facebook'],
+            instagramCaption: 'Build AI agents in 11 months across Surat.\n#AgenticAI',
+            mediaFiles: ['./media/pilot-01.png'],
+            scheduledAt: '2026-12-11T11:30',
+            checkedChecklistIds: ['fv-post-canva', 'fv-post-logo', 'fv-post-font', 'fb-url'],
+          },
+        ],
+      },
+      'nerdit',
+      fvBrand,
+    );
+
+    expect(parsed.brandId).toBe('futurevision');
+    expect(parsed.packId).toBe('fv-dec-pack');
+    expect(parsed.entries).toHaveLength(1);
+    expect(parsed.entries[0].mediaFiles).toEqual(['media/pilot-01.png']);
+    expect(parsed.entries[0].draft.status).toBe('pending');
+    expect(parsed.entries[0].draft.scheduledAt).toBe('2026-12-11T06:00:00.000Z');
+    expect(parsed.entries[0].hardErrors).toEqual([]);
+
+    expect(() =>
+      parsePluginSocialPack(
+        {
+          posts: [
+            {
+              title: 'Traversal test',
+              format: 'feed',
+              platforms: ['instagram'],
+              instagramCaption: 'ok',
+              mediaFiles: ['../../secrets.txt'],
+            },
+          ],
+        },
+        'futurevision',
+        fvBrand,
+      ),
+    ).toThrow(/Invalid media file path/i);
   });
 });
