@@ -42,6 +42,7 @@ export default function ArticlesPage() {
   const {
     visibleBrands,
     activeBrand,
+    connections,
     articles,
     can,
     cliBridgeOnline,
@@ -624,7 +625,12 @@ export default function ArticlesPage() {
                   ).map((t) => {
                     const meta = ARTICLE_SYNDICATION_META[t];
                     const liveUrl = art.syndicationLinks?.[t];
-                    const apiConfigured = Boolean(artBrand?.syndicationTargets?.[t]?.configured);
+                    const socialConnected =
+                      (t === 'linkedin' || t === 'pinterest') &&
+                      Boolean(connections[art.brandId]?.some((c) => c.platform === t && c.connected));
+                    const apiConfigured = Boolean(artBrand?.syndicationTargets?.[t]?.configured) || socialConnected;
+                    const ghConfigured =
+                      (t === 'substack' || t === 'dailydev' || t === 'hashnode') && Boolean(artBrand?.githubActionsRepo);
                     const rowBusy = syndicatingKey === `${art.id}:${t}`;
                     return (
                       <div
@@ -640,10 +646,20 @@ export default function ArticlesPage() {
                                   ? 'bg-emerald-100 text-emerald-800'
                                   : apiConfigured
                                     ? 'bg-teal-100 text-teal-800'
-                                    : 'bg-stone-200 text-slate-700'
+                                    : ghConfigured
+                                      ? 'bg-sky-100 text-sky-800'
+                                      : 'bg-stone-200 text-slate-700'
                               }`}
                             >
-                              {liveUrl ? '✓ Posted' : apiConfigured ? 'API Ready' : meta?.supportsApi ? 'Kit / Setup' : 'Browser Kit'}
+                              {liveUrl
+                                ? '✓ Posted'
+                                : apiConfigured
+                                  ? 'API Ready'
+                                  : ghConfigured
+                                    ? 'Cloud Action'
+                                    : meta?.supportsApi
+                                      ? 'Kit / Setup'
+                                      : 'Browser Kit'}
                             </span>
                           </div>
                         </div>

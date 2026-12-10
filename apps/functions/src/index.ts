@@ -14,6 +14,7 @@ import {
   SEED_POSTS,
   SEED_TRACKED_LINKS,
   SOCIAL_PLATFORMS,
+  buildArticleSyndicationKit,
   buildMonthlyReportSnapshot,
   istDayAndTime,
   projectPublicBioData,
@@ -591,10 +592,29 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
 
       const secretsMap = (synSecretSnap.exists ? synSecretSnap.data() : {}) as BrandSyndicationSecretsMap;
       const googleSecret = await loadGoogleWorkspaceSecret(brandId);
-      const requestedTargets: ArticleSyndicationTarget[] =
-        targetParam === 'all'
-          ? (Object.keys(secretsMap) as ArticleSyndicationTarget[]).filter((t) => Boolean(secretsMap[t]?.enabled))
-          : [targetParam as ArticleSyndicationTarget];
+      const requestedTargets: ArticleSyndicationTarget[] = [];
+      if (targetParam === 'all') {
+        for (const t of Object.keys(secretsMap) as ArticleSyndicationTarget[]) {
+          if (secretsMap[t]?.enabled) requestedTargets.push(t);
+        }
+        const [liSnap, pinSnap] = await Promise.all([
+          db().doc(`brands/${brandId}/socialSecrets/linkedin`).get(),
+          db().doc(`brands/${brandId}/socialSecrets/pinterest`).get(),
+        ]);
+        if (liSnap.exists && (liSnap.data() as { accessToken?: string })?.accessToken && !requestedTargets.includes('linkedin')) {
+          requestedTargets.push('linkedin');
+        }
+        if (
+          article.coverImageUrl &&
+          pinSnap.exists &&
+          (pinSnap.data() as { accessToken?: string })?.accessToken &&
+          !requestedTargets.includes('pinterest')
+        ) {
+          requestedTargets.push('pinterest');
+        }
+      } else {
+        requestedTargets.push(targetParam as ArticleSyndicationTarget);
+      }
 
       if (requestedTargets.length === 0) {
         res.status(200).json({
@@ -614,11 +634,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
           continue;
         }
         try {
-          const outcome = await syndicateArticleToTarget(brand, article, t, secretsMap[t], {
-            googleWorkspaceSecret: googleSecret,
-            onGoogleRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(brandId, patch),
-            onTargetRefresh: (patch) => mergeSyndicationTargetSecret(brandId, t, patch),
-          });
+          const outcome = await syndicateOneTargetWithSocialFallback(brand, article, t, secretsMap, googleSecret);
           results.push(outcome);
           if (outcome.ok && outcome.url) {
             nextLinks[t] = outcome.url;
@@ -1870,6 +1886,62 @@ async function mergeSyndicationTargetSecret(
     },
     { merge: true },
   );
+  return;
+}
+
+/** Routes article syndication through `syndicationTargets` or connected `socialSecrets` (`linkedin` / `pinterest`). */
+async function syndicateOneTargetWithSocialFallback(
+  brand: BrandProfile,
+  article: BrandArticle,
+  t: ArticleSyndicationTarget,
+  secretsMap: BrandSyndicationSecretsMap,
+  googleSecret: GoogleWorkspaceSecret | null,
+): Promise<SyndicationExecutionResult> {
+  if ((t === 'linkedin' || t === 'pinterest') && !secretsMap[t]?.apiKey && !secretsMap[t]?.accessToken) {
+    const socialSnap = await db().doc(`brands/${brand.id}/socialSecrets/${t}`).get();
+    const socialSecret = socialSnap.exists ? (socialSnap.data() as SecretPayload) : null;
+    if (!socialSecret?.accessToken) {
+      throw new Error(`Connect ${t} under Settings → Connected accounts first.`);
+    }
+    if (t === 'pinterest' && !article.coverImageUrl) {
+      throw new Error('Pinterest Pin requires a cover image on the article first.');
+    }
+    const kit = buildArticleSyndicationKit(article, brand, t);
+    const nowIso = new Date().toISOString();
+    const synthPost: SocialPost = {
+      id: `art-syn-${article.id}-${t}`,
+      brandId: brand.id,
+      title: article.title,
+      format: 'feed',
+      status: 'scheduled',
+      platforms: [t],
+      mediaUrls: article.coverImageUrl ? [article.coverImageUrl] : [],
+      searchKeyword: article.targetKeyword,
+      instagramCaption: `${article.title}\n\n${kit.summary}\n\n${kit.trackedUrl}`,
+      facebookText: `${article.title}\n\n${kit.summary}\n\n${kit.trackedUrl}`,
+      linkedinText: `${article.title}\n\n${kit.summary}\n\nRead full guide: ${kit.trackedUrl}`,
+      pinterestTitle: article.title.slice(0, 100),
+      pinterestText: `${kit.summary} — ${kit.trackedUrl}`.slice(0, 495),
+      url: kit.trackedUrl,
+      results: {},
+      createdBy: article.approvedBy || article.createdBy,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const pub = await livePublishAdapter.publish(brand, synthPost, t, socialSecret);
+    const liveUrl = pub.postUrl || kit.trackedUrl;
+    return {
+      target: t,
+      ok: true,
+      url: liveUrl,
+      message: `Cross-posted directly to connected ${t} account.`,
+    };
+  }
+  return syndicateArticleToTarget(brand, article, t, secretsMap[t], {
+    googleWorkspaceSecret: googleSecret,
+    onGoogleRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(brand.id, patch),
+    onTargetRefresh: (patch) => mergeSyndicationTargetSecret(brand.id, t, patch),
+  });
 }
 
 async function executePublishArticle(
@@ -1906,11 +1978,7 @@ async function executePublishArticle(
       const tSecret = secretsMap[t];
       if (!tSecret?.enabled || !tSecret.autoPostOnPublish || nextLinks[t]) continue;
       try {
-        const outcome = await syndicateArticleToTarget(brand, articleWithUrl, t, tSecret, {
-          googleWorkspaceSecret: googleSecret,
-          onGoogleRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(brand.id, patch),
-          onTargetRefresh: (patch) => mergeSyndicationTargetSecret(brand.id, t, patch),
-        });
+        const outcome = await syndicateOneTargetWithSocialFallback(brand, articleWithUrl, t, secretsMap, googleSecret);
         syndicationResults.push(outcome);
         if (outcome.ok && outcome.url) nextLinks[t] = outcome.url;
       } catch (err) {
