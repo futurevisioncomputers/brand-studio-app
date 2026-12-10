@@ -27,7 +27,7 @@ def main() -> int:
     sys.path.insert(0, str(CRAFT_SCRIPTS))
     try:
         from fold import fold_errors
-        from hookscore import PASS_MARK, classify, hook_errors, score
+        from hookscore import PASS_MARK, classify, hook_errors, score_hook
         from humanize import slop_errors
     except Exception as exc:
         print(json.dumps({"ok": True, "skipped": True, "reason": f"import error: {exc}", "results": []}))
@@ -43,7 +43,8 @@ def main() -> int:
         fb = str(p.get("facebookText") or "")
         li = str(p.get("linkedinText") or "")
         first_line = ig.splitlines()[0].strip() if ig.strip() else str(p.get("title") or "")
-        h_score, _ = score(first_line)
+        scored = score_hook(first_line)
+        h_score = float(scored.get("score") or 0.0)
         h_formula = classify(first_line)
 
         issues = []

@@ -152,15 +152,14 @@ describe('Local CLI Bridge', () => {
       posts: [
         {
           title: 'Python Hook Test',
-          instagramCaption: 'Build 3 Python apps in 11 months in Surat.\nJoin Future Vision this week!',
+          instagramCaption: 'Build 3 Python apps before you graduate in Surat.\nJoin Future Vision this week!',
           facebookText: 'Hands-on coding classes at Vesu, Citylight & Pal.',
         },
       ],
     });
     expect(audit.ok).toBe(true);
-    if (!audit.skipped) {
-      expect(audit.results[0].hookScore).toBeGreaterThanOrEqual(50);
-    }
+    expect(audit.skipped).toBe(false);
+    expect(audit.results[0].hookScore).toBeGreaterThanOrEqual(50);
 
     const tmpPacksRoot = mkdtempSync(join(tmpdir(), 'bs-packs-root-'));
     try {
