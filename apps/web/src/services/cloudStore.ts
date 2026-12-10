@@ -633,6 +633,9 @@ export async function cloudSaveSyndicationConfig(
     ghToken?: string;
     apiKey?: string;
     accessToken?: string;
+    refreshToken?: string;
+    clientId?: string;
+    clientSecret?: string;
     publicationId?: string;
     siteUrl?: string;
     blogId?: string;
@@ -654,6 +657,21 @@ export async function cloudSaveSyndicationConfig(
     action: 'set-syndication-config',
     brandId,
     ...input,
+  });
+}
+
+export async function cloudStartSyndicationOAuth(
+  brandId: string,
+  target: 'blogger' | 'wordpress' | 'tumblr',
+  input?: { clientId?: string; clientSecret?: string; redirectUri?: string },
+): Promise<{ url: string }> {
+  return callCloudFunction('brandApi', {
+    action: 'oauth-start-syndication',
+    brandId,
+    target,
+    ...(input?.clientId ? { clientId: input.clientId } : {}),
+    ...(input?.clientSecret ? { clientSecret: input.clientSecret } : {}),
+    ...(input?.redirectUri ? { redirectUri: input.redirectUri } : {}),
   });
 }
 

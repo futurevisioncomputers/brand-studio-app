@@ -46,6 +46,7 @@ export default function SettingsPage() {
     showToast,
     saveCmsConfig,
     saveSyndicationConfig,
+    startSyndicationOAuth,
     saveShopifyWebhook,
     saveReportEmailConfig,
     saveGoogleWorkspaceConfig,
@@ -93,6 +94,9 @@ export default function SettingsPage() {
   const [synBlogId, setSynBlogId] = useState('');
   const [synUsername, setSynUsername] = useState('');
   const [synAccountLabel, setSynAccountLabel] = useState('');
+  const [synClientId, setSynClientId] = useState('');
+  const [synClientSecret, setSynClientSecret] = useState('');
+  const [synOAuthBusy, setSynOAuthBusy] = useState(false);
   const [synIndexNowKey, setSynIndexNowKey] = useState('');
   const [synDailyAuto, setSynDailyAuto] = useState(false);
   const [synDailyTime, setSynDailyTime] = useState('10:00');
@@ -234,6 +238,8 @@ export default function SettingsPage() {
         autoPostOnPublish: synAutoTarget,
         autoCrossPostOnPublish: synAutoBrand,
         ...(synApiKey.trim() ? { apiKey: synApiKey.trim() } : {}),
+        ...(synClientId.trim() ? { clientId: synClientId.trim() } : {}),
+        ...(synClientSecret.trim() ? { clientSecret: synClientSecret.trim() } : {}),
         ...(synPubId.trim() ? { publicationId: synPubId.trim() } : {}),
         ...(synSiteUrl.trim() ? { siteUrl: synSiteUrl.trim() } : {}),
         ...(synBlogId.trim() ? { blogId: synBlogId.trim() } : {}),
@@ -250,6 +256,8 @@ export default function SettingsPage() {
         ...(synGhToken.trim() ? { ghToken: synGhToken.trim() } : {}),
       });
       setSynApiKey('');
+      setSynClientId('');
+      setSynClientSecret('');
       setSynGhToken('');
       showToast({ message: `Saved ${ARTICLE_SYNDICATION_META[synTarget].label} cross-posting & daily schedule settings for ${brand.name}.` });
     } catch (err) {
@@ -530,21 +538,24 @@ export default function SettingsPage() {
               </span>
             </div>
 
-            {brand.syndicationTargets && Object.keys(brand.syndicationTargets).length > 0 && (
+            {(['hashnode', 'devto', 'wordpress', 'blogger', 'tumblr', 'medium'] as ArticleSyndicationTarget[]).length > 0 && (
               <div className="flex flex-wrap gap-2">
-                {Object.entries(brand.syndicationTargets).map(([key, cfg]) => (
-                  <span
-                    key={key}
-                    className={`rounded-full border px-3 py-1 text-xs font-bold ${
-                      cfg?.configured
-                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                        : 'border-stone-200 bg-stone-50 text-slate-600'
-                    }`}
-                  >
-                    {ARTICLE_SYNDICATION_META[key as ArticleSyndicationTarget]?.label || key}:{' '}
-                    {cfg?.configured ? `Connected${cfg.lastFour ? ` (••••${cfg.lastFour})` : ''}` : 'Saved'}
-                  </span>
-                ))}
+                {(['hashnode', 'devto', 'wordpress', 'blogger', 'tumblr', 'medium'] as ArticleSyndicationTarget[]).map((key) => {
+                  const cfg = brand.syndicationTargets?.[key];
+                  return (
+                    <span
+                      key={key}
+                      className={`rounded-full border px-3 py-1 text-xs font-bold ${
+                        cfg?.configured
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                          : 'border-stone-200 bg-stone-50 text-slate-500'
+                      }`}
+                    >
+                      {ARTICLE_SYNDICATION_META[key]?.label || key}:{' '}
+                      {cfg?.configured ? `Connected${cfg.lastFour ? ` (••••${cfg.lastFour})` : ''}` : 'Not connected'}
+                    </span>
+                  );
+                })}
               </div>
             )}
 
@@ -662,6 +673,61 @@ export default function SettingsPage() {
               />
               Include {ARTICLE_SYNDICATION_META[synTarget].label} when Auto Cross-Post runs
             </label>
+
+            {(synTarget === 'blogger' || synTarget === 'wordpress' || synTarget === 'tumblr') && (
+              <div className="space-y-3 rounded-2xl border border-sky-200 bg-sky-50/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-extrabold text-slate-900">
+                      1-Click OAuth Connect — {ARTICLE_SYNDICATION_META[synTarget].label}
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      Callback URL: <code className="font-mono text-slate-800">{originBase}/api/articleOAuth</code>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={synOAuthBusy}
+                    onClick={async () => {
+                      setSynOAuthBusy(true);
+                      setSettingsErr('');
+                      try {
+                        const url = await startSyndicationOAuth(brand.id, synTarget, {
+                          ...(synClientId.trim() ? { clientId: synClientId.trim() } : {}),
+                          ...(synClientSecret.trim() ? { clientSecret: synClientSecret.trim() } : {}),
+                        });
+                        window.location.assign(url);
+                      } catch (err) {
+                        setSettingsErr(err instanceof Error ? err.message : 'Could not start OAuth Connect.');
+                        setSynOAuthBusy(false);
+                      }
+                    }}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {synOAuthBusy ? 'Opening OAuth…' : `Connect ${ARTICLE_SYNDICATION_META[synTarget].label} via OAuth`}
+                  </button>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="OAuth Client ID (leave blank if already saved)" helpId="settings.syndicationAccount" showHelpIcons={showHelpIcons}>
+                    <input
+                      placeholder="Paste OAuth App Client ID"
+                      value={synClientId}
+                      onChange={(e) => setSynClientId(e.target.value)}
+                      className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                    />
+                  </Field>
+                  <Field label="OAuth Client Secret (leave blank if already saved)" helpId="settings.syndicationToken" showHelpIcons={showHelpIcons}>
+                    <input
+                      type="password"
+                      placeholder="Paste OAuth App Client Secret"
+                      value={synClientSecret}
+                      onChange={(e) => setSynClientSecret(e.target.value)}
+                      className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                    />
+                  </Field>
+                </div>
+              </div>
+            )}
 
             <Field label="IndexNow Key (optional — instant Bing/Yandex/AI indexing ping)" helpId="settings.indexNow" showHelpIcons={showHelpIcons}>
               <input

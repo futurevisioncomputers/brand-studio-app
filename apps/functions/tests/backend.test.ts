@@ -12,7 +12,14 @@ import {
   evaluateSocialPostRules,
 } from '@brand-studio/shared';
 import { publishArticleViaConnector } from '../src/articleConnectors';
-import { maskSyndicationSummary, pingIndexNow, syndicateArticleToTarget } from '../src/articleSyndication';
+import {
+  SYNDICATION_OAUTH_REDIRECT,
+  buildSyndicationOAuthUrl,
+  exchangeSyndicationOAuthCode,
+  maskSyndicationSummary,
+  pingIndexNow,
+  syndicateArticleToTarget,
+} from '../src/articleSyndication';
 import { matchCommentDmRule, processInstagramCommentAutomationsForBrand, testInstagramCommentPermissions } from '../src/commentAutomation';
 import {
   publishToBluesky,
@@ -1454,6 +1461,107 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     const ping = await pingIndexNow('https://nerdit.in/blog/python-roadmap-2026', 'abcd1234abcd1234', mockFetch);
     expect(ping.ok).toBe(true);
     expect(calls).toContain('https://api.indexnow.org/indexnow');
+
+    // Option A: Blogger & Tumblr refresh_token + rotated refresh persistence + numeric WordPress site ID + OAuth URL/code exchange
+    const oauthUrl = buildSyndicationOAuthUrl('tumblr', 'tb-client-1', 'state123');
+    expect(oauthUrl).toContain('scope=basic+write+offline_access');
+    expect(oauthUrl).toContain(encodeURIComponent(SYNDICATION_OAUTH_REDIRECT));
+
+    const rotatedPatches: Record<string, unknown>[] = [];
+    const oauthFetch = (async (url: string, init?: RequestInit) => {
+      const bodyStr = String(init?.body || '');
+      if (url === 'https://api.tumblr.com/v2/oauth2/token') {
+        if (bodyStr.includes('grant_type=authorization_code')) {
+          return new Response(JSON.stringify({ access_token: 'tb-acc-1', refresh_token: 'tb-ref-1' }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ access_token: 'tb-acc-2', refresh_token: 'tb-ref-2-rotated' }), { status: 200 });
+      }
+      if (url === 'https://api.tumblr.com/v2/user/info') {
+        return new Response(
+          JSON.stringify({ response: { user: { blogs: [{ name: 'futurevisioncomputers-blog', primary: true }] } } }),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return new Response(JSON.stringify({ access_token: 'bg-fresh-acc' }), { status: 200 });
+      }
+      if (url.includes('googleapis.com/blogger/v3/blogs/5188680697034897135/posts/')) {
+        return new Response(JSON.stringify({ url: 'https://surateducation.blogspot.com/2026/12/ai.html' }), { status: 200 });
+      }
+      if (url === 'https://public-api.wordpress.com/rest/v1.1/sites/28460504/posts/new') {
+        return new Response(JSON.stringify({ URL: 'https://futurevisioncomputers.wordpress.com/2026/12/ai/' }), { status: 200 });
+      }
+      if (url.includes('api.tumblr.com/v2/blog/futurevisioncomputers-blog/posts')) {
+        return new Response(JSON.stringify({ response: { id_string: '77665544' } }), { status: 201 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    const exchanged = await exchangeSyndicationOAuthCode(
+      'tumblr',
+      { clientId: 'tb-client-1', clientSecret: 'tb-sec-1' },
+      'auth-code-99',
+      SYNDICATION_OAUTH_REDIRECT,
+      oauthFetch,
+    );
+    expect(exchanged.blogId).toBe('futurevisioncomputers-blog');
+    expect(exchanged.refreshToken).toBe('tb-ref-1');
+
+    const tbRotated = await syndicateArticleToTarget(
+      nerdit,
+      article,
+      'tumblr',
+      {
+        target: 'tumblr',
+        enabled: true,
+        clientId: 'tb-client-1',
+        clientSecret: 'tb-sec-1',
+        refreshToken: 'tb-ref-1',
+        blogId: 'futurevisioncomputers-blog',
+        updatedAt: '2026-12-10T00:00:00Z',
+      },
+      {
+        fetchImpl: oauthFetch,
+        onTargetRefresh: async (patch) => {
+          rotatedPatches.push(patch);
+        },
+      },
+    );
+    expect(tbRotated.url).toBe('https://www.tumblr.com/futurevisioncomputers-blog/77665544');
+    expect(rotatedPatches[0]?.refreshToken).toBe('tb-ref-2-rotated');
+
+    const bgRefresh = await syndicateArticleToTarget(
+      nerdit,
+      article,
+      'blogger',
+      {
+        target: 'blogger',
+        enabled: true,
+        clientId: 'bg-cid',
+        clientSecret: 'bg-sec',
+        refreshToken: 'bg-ref-1',
+        blogId: '5188680697034897135',
+        updatedAt: '2026-12-10T00:00:00Z',
+      },
+      { fetchImpl: oauthFetch },
+    );
+    expect(bgRefresh.url).toContain('surateducation.blogspot.com');
+
+    const wpNumeric = await syndicateArticleToTarget(
+      nerdit,
+      article,
+      'wordpress',
+      {
+        target: 'wordpress',
+        enabled: true,
+        accessToken: 'wp-tok-1',
+        blogId: '28460504',
+        siteUrl: 'http://futurevisioncomputers.wordpress.com',
+        updatedAt: '2026-12-10T00:00:00Z',
+      },
+      { fetchImpl: oauthFetch },
+    );
+    expect(wpNumeric.url).toContain('futurevisioncomputers.wordpress.com');
   });
 
   it('matches Comment-to-DM rules, sends 1 private IG reply within 7d, logs Enquiry, and publishes Collabs/Trial/PDF/Bluesky', async () => {

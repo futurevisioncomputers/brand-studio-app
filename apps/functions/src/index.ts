@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { onRequest } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
@@ -56,11 +57,15 @@ import {
   type WebsiteCmsSecret,
 } from './articleConnectors';
 import {
+  SYNDICATION_OAUTH_REDIRECT,
+  buildSyndicationOAuthUrl,
+  exchangeSyndicationOAuthCode,
   maskSyndicationSummary,
   pingIndexNow,
   syndicateArticleToTarget,
   type BrandSyndicationSecretsMap,
   type SyndicationExecutionResult,
+  type SyndicationOAuthTarget,
   type SyndicationTargetSecret,
 } from './articleSyndication';
 import { HttpError, requireAction, verifyBearerToken } from './auth';
@@ -413,6 +418,9 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
           ...((req.body?.blogId !== undefined ? { blogId: String(req.body.blogId).trim() } : prev?.blogId ? { blogId: prev.blogId } : {})),
           ...((req.body?.username !== undefined ? { username: String(req.body.username).trim() } : prev?.username ? { username: prev.username } : {})),
           ...((req.body?.appPassword ? { appPassword: String(req.body.appPassword).trim() } : prev?.appPassword ? { appPassword: prev.appPassword } : {})),
+          ...((req.body?.clientId ? { clientId: String(req.body.clientId).trim() } : prev?.clientId ? { clientId: prev.clientId } : {})),
+          ...((req.body?.clientSecret ? { clientSecret: String(req.body.clientSecret).trim() } : prev?.clientSecret ? { clientSecret: prev.clientSecret } : {})),
+          ...((req.body?.refreshToken ? { refreshToken: String(req.body.refreshToken).trim() } : prev?.refreshToken ? { refreshToken: prev.refreshToken } : {})),
           ...((req.body?.accountLabel !== undefined ? { accountLabel: String(req.body.accountLabel).trim() } : prev?.accountLabel ? { accountLabel: prev.accountLabel } : {})),
           updatedAt: now,
         };
@@ -452,6 +460,55 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
         dailyArticleTopics: dailyArticleTopics !== undefined ? dailyArticleTopics : brandData.dailyArticleTopics ?? [],
         githubActionsRepo: githubActionsRepo !== undefined ? githubActionsRepo : brandData.githubActionsRepo || '',
         indexNowKey: indexNowKey !== undefined ? indexNowKey : brandData.indexNowKey || '',
+      });
+      return;
+    }
+
+    if (req.body?.action === 'oauth-start-syndication') {
+      const { user } = await requireAction(req.headers.authorization, 'manage_connections', brandId);
+      const target = String(req.body?.target || '').trim() as SyndicationOAuthTarget;
+      if (!['blogger', 'wordpress', 'tumblr'].includes(target)) {
+        throw new HttpError(400, 'OAuth Connect supports blogger, wordpress, or tumblr.');
+      }
+      const brandSnap = await db().doc(`brands/${brandId}`).get();
+      if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+
+      const now = new Date().toISOString();
+      const secretRef = db().doc(`brands/${brandId}/integrationSecrets/syndicationTargets`);
+      const existingSnap = await secretRef.get();
+      const existingMap = (existingSnap.exists ? existingSnap.data() : {}) as BrandSyndicationSecretsMap;
+      const prev = existingMap[target];
+      const clientId = String(req.body?.clientId || prev?.clientId || '').trim();
+      const clientSecret = String(req.body?.clientSecret || prev?.clientSecret || '').trim();
+      if (!clientId || !clientSecret) {
+        throw new HttpError(400, `Save ${target} OAuth Client ID and Client Secret first.`);
+      }
+
+      await secretRef.set(
+        {
+          [target]: {
+            ...(prev ?? { target, enabled: true, autoPostOnPublish: true }),
+            target,
+            clientId,
+            clientSecret,
+            updatedAt: now,
+          },
+        },
+        { merge: true },
+      );
+
+      const state = randomBytes(24).toString('hex');
+      const callbackUrl = String(req.body?.redirectUri || SYNDICATION_OAUTH_REDIRECT).trim();
+      await db().doc(`oauthStates/${state}`).set({
+        brandId,
+        target,
+        redirectUri: callbackUrl,
+        uid: user.uid,
+        createdAt: now,
+      });
+      res.status(200).json({
+        ok: true,
+        url: buildSyndicationOAuthUrl(target, clientId, state, callbackUrl),
       });
       return;
     }
@@ -560,6 +617,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
           const outcome = await syndicateArticleToTarget(brand, article, t, secretsMap[t], {
             googleWorkspaceSecret: googleSecret,
             onGoogleRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(brandId, patch),
+            onTargetRefresh: (patch) => mergeSyndicationTargetSecret(brandId, t, patch),
           });
           results.push(outcome);
           if (outcome.ok && outcome.url) {
@@ -1784,6 +1842,36 @@ async function saveRefreshedWorkspaceSecretDoc(
 }
 
 /** Shared website publisher + IndexNow ping + API cross-posting + Pinterest/LinkedIn/FB promo teaser creator. */
+async function mergeSyndicationTargetSecret(
+  brandId: string,
+  target: ArticleSyndicationTarget,
+  patch: Partial<SyndicationTargetSecret>,
+) {
+  const secretRef = db().doc(`brands/${brandId}/integrationSecrets/syndicationTargets`);
+  const snap = await secretRef.get();
+  const existingMap = (snap.exists ? snap.data() : {}) as BrandSyndicationSecretsMap;
+  const prev = existingMap[target] ?? {
+    target,
+    enabled: true,
+    autoPostOnPublish: true,
+    updatedAt: new Date().toISOString(),
+  };
+  const merged: SyndicationTargetSecret = {
+    ...prev,
+    ...patch,
+    target,
+    updatedAt: patch.updatedAt || new Date().toISOString(),
+  };
+  await secretRef.set({ [target]: merged }, { merge: true });
+  await db().doc(`brands/${brandId}`).set(
+    {
+      syndicationTargets: { [target]: maskSyndicationSummary(target, merged) },
+      updatedAt: merged.updatedAt,
+    },
+    { merge: true },
+  );
+}
+
 async function executePublishArticle(
   brand: BrandProfile,
   articleSnap: FirebaseFirestore.DocumentSnapshot,
@@ -1821,6 +1909,7 @@ async function executePublishArticle(
         const outcome = await syndicateArticleToTarget(brand, articleWithUrl, t, tSecret, {
           googleWorkspaceSecret: googleSecret,
           onGoogleRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(brand.id, patch),
+          onTargetRefresh: (patch) => mergeSyndicationTargetSecret(brand.id, t, patch),
         });
         syndicationResults.push(outcome);
         if (outcome.ok && outcome.url) nextLinks[t] = outcome.url;
@@ -2319,6 +2408,78 @@ export const workspaceApi = onRequest(
       throw new HttpError(400, `Unsupported workspaceApi action: ${action}`);
     } catch (err) {
       sendError(res, err);
+    }
+  },
+);
+
+/** OAuth2 callback for Blogger, WordPress.com & Tumblr article syndication (`/api/articleOAuth`). */
+export const articleOAuth = onRequest(
+  { cors: true, invoker: 'public', region: 'asia-south1' },
+  async (req, res) => {
+    const htmlErr = (msg: string, brandId = '') => {
+      const safe = msg.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const back = `https://fv-brand-studio.web.app/?settings=website${brandId ? `&brandId=${encodeURIComponent(brandId)}` : ''}`;
+      res.status(400).type('html').send(
+        `<!doctype html><meta charset="utf-8"><title>Brand Studio OAuth</title>`
+        + `<body style="font:15px/1.5 system-ui,sans-serif;padding:24px;color:#0f172a">`
+        + `<p>${safe}</p><p><a href="${back}">Back to Brand Studio Settings</a></p></body>`,
+      );
+    };
+
+    const state = String(req.query.state || '').trim();
+    if (!/^[a-f0-9]{48}$/.test(state)) {
+      htmlErr('Missing or invalid OAuth state. Press Connect via OAuth again in Settings.');
+      return;
+    }
+
+    const stateRef = db().doc(`oauthStates/${state}`);
+    let brandId = '';
+    try {
+      const stateSnap = await stateRef.get();
+      const entry = stateSnap.exists
+        ? (stateSnap.data() as { brandId?: string; target?: SyndicationOAuthTarget; redirectUri?: string; createdAt?: string })
+        : undefined;
+      await stateRef.delete().catch(() => {});
+
+      brandId = String(entry?.brandId || '');
+      const target = entry?.target;
+      const createdMs = entry?.createdAt ? Date.parse(entry.createdAt) : 0;
+      if (!entry || !brandId || !target || !['blogger', 'wordpress', 'tumblr'].includes(target) || Date.now() - createdMs > 15 * 60_000) {
+        htmlErr('This OAuth connect session expired. Press Connect via OAuth again.', brandId);
+        return;
+      }
+
+      if (req.query.error) {
+        htmlErr(`Authorization cancelled or failed: ${String(req.query.error_description || req.query.error)}`, brandId);
+        return;
+      }
+
+      const secretSnap = await db().doc(`brands/${brandId}/integrationSecrets/syndicationTargets`).get();
+      const secretsMap = (secretSnap.exists ? secretSnap.data() : {}) as BrandSyndicationSecretsMap;
+      const appCfg = secretsMap[target];
+      if (!appCfg?.clientId || !appCfg?.clientSecret) {
+        htmlErr('OAuth Client ID and Client Secret were not saved on this target.', brandId);
+        return;
+      }
+
+      const tokenPatch = await exchangeSyndicationOAuthCode(
+        target,
+        { clientId: appCfg.clientId, clientSecret: appCfg.clientSecret },
+        String(req.query.code || ''),
+        entry.redirectUri || SYNDICATION_OAUTH_REDIRECT,
+      );
+      await mergeSyndicationTargetSecret(brandId, target, {
+        ...tokenPatch,
+        enabled: true,
+        autoPostOnPublish: true,
+        updatedAt: new Date().toISOString(),
+      });
+      res.redirect(
+        302,
+        `https://fv-brand-studio.web.app/?settings=website&brandId=${encodeURIComponent(brandId)}&connected=${encodeURIComponent(target)}`,
+      );
+    } catch (err) {
+      htmlErr(err instanceof Error ? err.message : 'OAuth exchange failed.', brandId);
     }
   },
 );

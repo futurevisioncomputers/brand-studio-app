@@ -46,6 +46,13 @@
         }
       },
       {
+        "source": "/api/articleOAuth",
+        "function": {
+          "functionId": "articleOAuth",
+          "region": "asia-south1"
+        }
+      },
+      {
         "source": "**",
         "destination": "/index.html"
       }
