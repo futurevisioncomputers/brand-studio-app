@@ -35,6 +35,13 @@ import {
   parseStorageObjectLocation,
 } from '../src/livePublisher';
 import {
+  backupPostsMediaToDrive,
+  extractDriveFolderId,
+  extractSpreadsheetId,
+  generateAutomatedCampaignContent,
+  syncAllBrandDataToSheets,
+} from '../src/googleWorkspace';
+import {
   assertNotAdminSelfLockout,
   buildFirstAdminProfile,
   buildUserProfileDoc,
@@ -1118,5 +1125,135 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
       '2026-12-09T13:00:00Z',
     );
     expect(videoInsightsMetrics).toMatchObject({ views: 42, impressions: 42, reach: 42 });
+  });
+
+  it('syncs Reports/Posts/Articles to Google Sheets, backs up images/Reels to Drive subfolders, and auto-generates posts & articles', async () => {
+    expect(extractSpreadsheetId('https://docs.google.com/spreadsheets/d/1AbC_xYz987/edit#gid=0')).toBe('1AbC_xYz987');
+    expect(extractDriveFolderId('https://drive.google.com/drive/folders/0B1FolderId_XYZ?usp=sharing')).toBe(
+      '0B1FolderId_XYZ',
+    );
+
+    const shaurya = SEED_BRANDS.find((b) => b.id === 'shaurya-creation')!;
+    const snapshot = buildMonthlyReportSnapshot(shaurya, '2026-12', SEED_POSTS, SEED_ARTICLES, [], []);
+    const putRanges: string[] = [];
+
+    const sheetSummary = await syncAllBrandDataToSheets(
+      shaurya,
+      '1AbC_xYz987',
+      {
+        snapshots: [snapshot],
+        posts: SEED_POSTS.filter((p) => p.brandId === 'shaurya-creation'),
+        articles: SEED_ARTICLES.filter((a) => a.brandId === 'shaurya-creation'),
+      },
+      { accessToken: 'ya29.test-token', updatedAt: '2026-12-10T00:00:00Z' },
+      {
+        fetch: (async (url: string, init?: RequestInit) => {
+          if (url.includes('fields=sheets.properties.title')) {
+            return new Response(JSON.stringify({ sheets: [{ properties: { title: 'Reports' } }] }), { status: 200 });
+          }
+          if (url.includes(':batchUpdate')) {
+            return new Response(JSON.stringify({ replies: [] }), { status: 200 });
+          }
+          if (url.includes(':clear')) {
+            return new Response(JSON.stringify({}), { status: 200 });
+          }
+          if (init?.method === 'PUT') {
+            putRanges.push(decodeURIComponent(url));
+            return new Response(JSON.stringify({ updatedRows: 2 }), { status: 200 });
+          }
+          return new Response('{}', { status: 200 });
+        }) as typeof fetch,
+      },
+    );
+    expect(sheetSummary.syncedTabs).toEqual(['Reports', 'Posts & Reels', 'Articles']);
+    expect(putRanges.some((u) => u.includes("'Reports'!A1"))).toBe(true);
+    expect(putRanges.some((u) => u.includes("'Posts & Reels'!A1"))).toBe(true);
+    expect(putRanges.some((u) => u.includes("'Articles'!A1"))).toBe(true);
+
+    const createdFolders: string[] = [];
+    const uploadedNames: string[] = [];
+    const driveSummary = await backupPostsMediaToDrive(
+      shaurya,
+      [
+        {
+          ...SEED_POSTS[0],
+          id: 'p-img-1',
+          brandId: 'shaurya-creation',
+          format: 'carousel',
+          title: 'Silk Kurti Drop',
+          mediaUrls: ['https://cdn.test/kurti.png'],
+          driveFileId: undefined,
+        },
+        {
+          ...SEED_POSTS[0],
+          id: 'p-reel-1',
+          brandId: 'shaurya-creation',
+          format: 'reel',
+          title: 'Sangeet Reel',
+          mediaUrls: ['https://cdn.test/sangeet.mp4'],
+          driveFileId: undefined,
+        },
+      ],
+      '0B1FolderId_XYZ',
+      { accessToken: 'ya29.test-token', updatedAt: '2026-12-10T00:00:00Z' },
+      {
+        fetch: (async (url: string, init?: RequestInit) => {
+          if (url.includes('application%2Fvnd.google-apps.folder') && !init?.method) {
+            return new Response(JSON.stringify({ files: [] }), { status: 200 });
+          }
+          if (url.startsWith('https://www.googleapis.com/drive/v3/files') && init?.method === 'POST') {
+            const body = JSON.parse(String(init.body || '{}')) as { name?: string };
+            createdFolders.push(body.name || '');
+            return new Response(JSON.stringify({ id: `folder-${createdFolders.length}` }), { status: 200 });
+          }
+          if (url.startsWith('https://cdn.test/')) {
+            return new Response(new Uint8Array([1, 2, 3, 4]), {
+              status: 200,
+              headers: { 'Content-Type': url.endsWith('.mp4') ? 'video/mp4' : 'image/png' },
+            });
+          }
+          if (url.startsWith('https://www.googleapis.com/upload/drive/v3/files')) {
+            const payloadStr = Buffer.from(init?.body as Buffer).toString('utf8');
+            uploadedNames.push(payloadStr);
+            const id = `drive-file-${uploadedNames.length}`;
+            return new Response(
+              JSON.stringify({ id, webViewLink: `https://drive.google.com/file/d/${id}/view` }),
+              { status: 200 },
+            );
+          }
+          return new Response('{}', { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    expect(driveSummary.uploadedCount).toBe(2);
+    expect(createdFolders).toEqual(['Images', 'Clips & Reels']);
+    expect(driveSummary.patches[0].driveWebViewLink).toContain('drive-file-1');
+
+    const autoRes = await generateAutomatedCampaignContent({
+      brand: shaurya,
+      existingPosts: [],
+      topicPrompt: 'Winter Chanderi Kurta Edit',
+      postCount: 2,
+      includeArticle: true,
+      createdBy: 'u-admin',
+      driveFiles: [
+        {
+          id: 'df-1',
+          name: 'pastel-kurti-clip.mp4',
+          mimeType: 'video/mp4',
+          webViewLink: 'https://drive.google.com/file/d/df-1/view',
+        },
+      ],
+    });
+    expect(autoRes.engine).toBe('rulebook_briefs');
+    expect(autoRes.posts).toHaveLength(2);
+    expect(autoRes.posts[0].format).toBe('reel');
+    expect(autoRes.posts[0].manualMusicCue).toContain('Trending Instagram Reels audio');
+    expect(autoRes.posts[0].driveFileId).toBe('df-1');
+    expect(autoRes.articles).toHaveLength(1);
+    expect(autoRes.articles[0].status).toBe('proposed');
+    expect(autoRes.articles[0].markdown.split(/\s+/).length).toBeGreaterThanOrEqual(
+      shaurya.creative.rulebook.articles.minWords,
+    );
   });
 });

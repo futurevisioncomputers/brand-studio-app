@@ -205,11 +205,29 @@ export interface BrandProfile {
   };
   articleTargets: ArticleSyndicationTarget[];
   reportRecipients?: string[];
+  googleWorkspace?: GoogleWorkspaceConfig;
   /** When true, both 15-min auto-scheduler and Publish Now refuse to post for this brand. */
   publishingPaused?: boolean;
   active: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface GoogleWorkspaceConfig {
+  connected: boolean;
+  spreadsheetId?: string;
+  spreadsheetUrl?: string;
+  driveFolderId?: string;
+  driveFolderUrl?: string;
+  accountEmail?: string;
+  autoBackupMediaToDrive?: boolean;
+  autoSyncToSheets?: boolean;
+  autoGenerateFromBriefs?: boolean;
+  cloudAiConfigured?: boolean;
+  lastFourRefresh?: string;
+  lastSyncedAt?: string;
+  lastDriveBackupAt?: string;
+  updatedAt?: string;
 }
 
 export interface SocialConnectionSummary {
@@ -284,6 +302,8 @@ export interface SocialPost {
   googleBusinessText?: string;
   mediaUrls: string[];
   coverUrl?: string;
+  driveFileId?: string;
+  driveWebViewLink?: string;
   url?: string;
   isAiGeneratedImage?: boolean;
   packId?: string;
@@ -312,6 +332,8 @@ export interface BrandArticle {
   researchSources: { url: string; quote: string }[];
   markdown: string;
   coverImageUrl?: string;
+  driveFileId?: string;
+  driveWebViewLink?: string;
   canonicalUrl?: string;
   shopifyArticleId?: string;
   status: ArticleStatus;

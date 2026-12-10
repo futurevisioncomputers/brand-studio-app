@@ -8,53 +8,40 @@ import {
   type SocialPostStatus,
 } from '@brand-studio/shared';
 import {
+  CalendarDays,
   Check,
-  ClipboardCheck,
   ExternalLink,
-  Eye,
+  Hand,
   Link2,
+  List,
+  MoreHorizontal,
   PackagePlus,
   PauseCircle,
   Pencil,
   RotateCcw,
   Send,
   SkipForward,
+  Sparkles,
 } from 'lucide-react';
+import AutoGenerateModal from '../components/AutoGenerateModal';
 import PluginPackImporterModal from '../components/PluginPackImporterModal';
-import { SocialPlatformIcon, TargetPlatformRow } from '../components/SocialPlatformBadge';
-import { SocialMediaFrame, SocialPostPreviewModal } from '../components/SocialPostPreview';
-import { StudioPageHeader } from '../components/interactive/StudioOptionCards';
+import { PLATFORM_DISPLAY_META, SocialPlatformIcon, TargetPlatformRow } from '../components/SocialPlatformBadge';
+import { SocialFeedMockup, SocialMediaFrame } from '../components/SocialPostPreview';
+import { BrandAvatar } from '../components/ui/BrandAvatar';
+import { InfoTip } from '../components/ui/InfoTip';
+import { ConfirmDialog, EmptyStateCard, SlideOverDrawer } from '../components/ui/StudioControls';
+import { StatusChip, formatHumanSchedule } from '../components/ui/StudioStatus';
 import { useStudio } from '../context/StudioContext';
 
-const STATUS_BADGE: Record<SocialPostStatus, string> = {
-  pending: 'bg-amber-100 text-amber-900 border-amber-200',
-  scheduled: 'bg-sky-100 text-sky-900 border-sky-200',
-  manual_queue: 'bg-indigo-100 text-indigo-900 border-indigo-200',
-  posting: 'bg-stone-200 text-slate-800 border-stone-300',
-  posted: 'bg-emerald-100 text-emerald-900 border-emerald-200',
-  partial: 'bg-orange-100 text-orange-900 border-orange-200',
-  failed: 'bg-rose-100 text-rose-900 border-rose-200',
-  skipped: 'bg-stone-100 text-slate-600 border-stone-200',
-};
-
-const STATUS_LABEL: Record<SocialPostStatus, string> = {
-  pending: 'Proposed (Pending Manager)',
-  scheduled: 'Scheduled (Auto)',
-  manual_queue: 'Poster Manual Queue',
-  posting: 'Posting',
-  posted: 'Posted',
-  partial: 'Partly Posted',
-  failed: 'Failed',
-  skipped: 'Skipped',
-};
+type CalendarViewMode = 'list' | 'week' | 'month';
 
 const STATUS_FILTERS: { id: 'all' | SocialPostStatus; label: string }[] = [
   { id: 'all', label: 'All' },
-  { id: 'pending', label: 'Pending Review' },
-  { id: 'manual_queue', label: 'Poster Queue' },
+  { id: 'pending', label: 'Waiting for approval' },
+  { id: 'manual_queue', label: 'Post by hand' },
   { id: 'scheduled', label: 'Scheduled' },
   { id: 'posted', label: 'Posted' },
-  { id: 'failed', label: 'Needs Attention' },
+  { id: 'failed', label: 'Needs fix' },
   { id: 'skipped', label: 'Skipped' },
 ];
 
@@ -65,6 +52,8 @@ export default function CalendarQueuePage() {
     connections,
     posts,
     can,
+    showHelpIcons,
+    showToast,
     approvePost,
     publishPostNow,
     resolveStartedPlatform,
@@ -73,15 +62,25 @@ export default function CalendarQueuePage() {
     startEditingPost,
     setActiveTab,
   } = useStudio();
+
+  const [viewMode, setViewMode] = useState<CalendarViewMode>('list');
   const [platformFilter, setPlatformFilter] = useState<'all' | SocialPlatform>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | SocialPostStatus>('all');
+  const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+
   const [publishingId, setPublishingId] = useState<string | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [resolvingKey, setResolvingKey] = useState<string | null>(null);
   const [manualPostIds, setManualPostIds] = useState<Record<string, string>>({});
   const [publishErr, setPublishErr] = useState<string | null>(null);
-  const [previewPost, setPreviewPost] = useState<SocialPost | null>(null);
   const [showPackImporter, setShowPackImporter] = useState(false);
+  const [showAutoGenerate, setShowAutoGenerate] = useState(false);
+
+  const [confirmAction, setConfirmAction] = useState<{
+    type: 'publish' | 'skip';
+    post: SocialPost;
+  } | null>(null);
 
   const brandScoped = useMemo(
     () => posts.filter((p) => !activeBrand || p.brandId === activeBrand.id),
@@ -96,63 +95,158 @@ export default function CalendarQueuePage() {
     });
   }, [brandScoped, platformFilter, statusFilter]);
 
+  const selectedPost = useMemo(
+    () => (selectedPostId ? posts.find((p) => p.id === selectedPostId) ?? null : null),
+    [selectedPostId, posts],
+  );
+
+  // Build 7-day rolling week buckets and current-month grid cells
+  const weekBuckets = useMemo(() => {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(start);
+      d.setDate(start.getDate() + i);
+      const dateKey = d.toISOString().slice(0, 10);
+      const dayPosts = filtered.filter((p) => (p.scheduledAt || p.createdAt).slice(0, 10) === dateKey);
+      return {
+        dateKey,
+        label: d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }),
+        posts: dayPosts,
+      };
+    });
+  }, [filtered]);
+
+  const monthCells = useMemo(() => {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = now.getMonth();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    return Array.from({ length: daysInMonth }, (_, i) => {
+      const day = i + 1;
+      const dateKey = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      return {
+        day,
+        dateKey,
+        posts: filtered.filter((p) => (p.scheduledAt || p.createdAt).slice(0, 10) === dateKey),
+      };
+    });
+  }, [filtered]);
+
+  async function runApprove(post: SocialPost, forceManual?: boolean) {
+    setPublishErr(null);
+    setApprovingId(post.id);
+    try {
+      await approvePost(post.id, post.scheduledAt, forceManual);
+      showToast({
+        message: forceManual
+          ? `Approved "${post.title}" for Post by hand.`
+          : `Approved "${post.title}". Scheduled for ${formatHumanSchedule(post.scheduledAt)}.`,
+      });
+      setSelectedPostId(null);
+    } catch (err) {
+      setPublishErr(err instanceof Error ? err.message : 'Approval failed.');
+    } finally {
+      setApprovingId(null);
+    }
+  }
+
+  async function runPublishNow(post: SocialPost) {
+    setPublishErr(null);
+    setPublishingId(post.id);
+    try {
+      await publishPostNow(post.id);
+      showToast({ message: `Published "${post.title}" now.` });
+      setSelectedPostId(null);
+    } catch (err) {
+      setPublishErr(err instanceof Error ? err.message : 'Publish failed.');
+    } finally {
+      setPublishingId(null);
+    }
+  }
+
   return (
-    <div className="space-y-8">
-      <StudioPageHeader
-        title="Calendar & Approval Queue"
-        subtitle="Brand Managers propose drafts; Managers inspect previews and either Auto-Schedule them or route them to Poster Manual Queue."
-        brandColor={activeBrand?.creative.primaryColor}
-        actions={
-          <>
-            {can('propose_draft', activeBrand?.id) && (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-stone-200 pb-6">
+        <div>
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Calendar</h1>
+          <p className="mt-0.5 text-sm text-slate-600">
+            Click any post to preview it, approve it, or edit its schedule.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* View Mode Switcher */}
+          <div className="inline-flex items-center gap-1 rounded-xl border border-stone-200 bg-white p-1">
+            {(
+              [
+                { id: 'month', label: 'Month', icon: CalendarDays },
+                { id: 'week', label: 'Week', icon: CalendarDays },
+                { id: 'list', label: 'List', icon: List },
+              ] as const
+            ).map((m) => {
+              const Icon = m.icon;
+              const active = viewMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setViewMode(m.id)}
+                  className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                    active ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-stone-100'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{m.label}</span>
+                </button>
+              );
+            })}
+            <InfoTip helpId="calendar.view" label="Calendar view" visible={showHelpIcons} />
+          </div>
+
+          <select
+            aria-label="Filter by platform"
+            value={platformFilter}
+            onChange={(e) => setPlatformFilter(e.target.value as 'all' | SocialPlatform)}
+            className="min-h-11 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-800"
+          >
+            <option value="all">All Platforms</option>
+            {SOCIAL_PLATFORMS.map((p) => (
+              <option key={p} value={p}>
+                {PLATFORM_DISPLAY_META[p].label}
+              </option>
+            ))}
+          </select>
+
+          {can('propose_draft', activeBrand?.id) && (
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setShowPackImporter(true)}
-                className="inline-flex items-center gap-2 rounded-2xl bg-teal-700 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-teal-800"
+                onClick={() => setShowAutoGenerate(true)}
+                className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-bold text-white hover:bg-slate-800"
               >
-                <PackagePlus className="h-4 w-4" /> Import Plugin Pack
+                <Sparkles className="h-4 w-4" /> Auto-generate posts
               </button>
-            )}
-            <select
-              aria-label="Filter by platform"
-              value={platformFilter}
-              onChange={(e) => setPlatformFilter(e.target.value as 'all' | SocialPlatform)}
-              className="rounded-2xl border border-stone-300 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-800"
-            >
-              <option value="all">All Platforms</option>
-              {SOCIAL_PLATFORMS.map((p) => (
-                <option key={p} value={p}>
-                  {p === 'google_business' ? 'Google Business Profile' : p}
-                </option>
-              ))}
-            </select>
+              <span className="inline-flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => setShowPackImporter(true)}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-4 py-2 text-sm font-bold text-white hover:bg-teal-800"
+                >
+                  <PackagePlus className="h-4 w-4" /> Import posts from file
+                </button>
+                <InfoTip helpId="composer.importPack" label="Import posts from file" visible={showHelpIcons} />
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
 
-            <select
-              aria-label="Filter by status"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as 'all' | SocialPostStatus)}
-              className="rounded-2xl border border-stone-300 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-800"
-            >
-              <option value="all">All Statuses</option>
-              <option value="pending">Proposed (Pending)</option>
-              <option value="manual_queue">Poster Manual Queue</option>
-              <option value="scheduled">Scheduled (Auto)</option>
-              <option value="posted">Posted</option>
-              <option value="partial">Partial</option>
-              <option value="failed">Failed</option>
-              <option value="skipped">Skipped</option>
-            </select>
-          </>
-        }
-      />
-
-      {/* Interactive Status Filter Tabs with Counts */}
+      {/* Single row of status filter pills (duplicate dropdown removed) */}
       <div role="tablist" aria-label="Filter posts by status" className="flex flex-wrap gap-2">
         {STATUS_FILTERS.map((f) => {
-          const count =
-            f.id === 'all'
-              ? brandScoped.length
-              : brandScoped.filter((p) => p.status === f.id).length;
+          const count = f.id === 'all' ? brandScoped.length : brandScoped.filter((p) => p.status === f.id).length;
           const active = statusFilter === f.id;
           return (
             <button
@@ -161,7 +255,7 @@ export default function CalendarQueuePage() {
               role="tab"
               aria-selected={active}
               onClick={() => setStatusFilter(f.id)}
-              className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-bold transition ${
+              className={`inline-flex min-h-10 items-center gap-2 rounded-full border px-4 py-1.5 text-xs font-bold transition ${
                 active
                   ? 'border-slate-900 bg-slate-900 text-white'
                   : 'border-stone-200 bg-white text-slate-700 hover:bg-stone-50'
@@ -169,7 +263,7 @@ export default function CalendarQueuePage() {
             >
               <span>{f.label}</span>
               <span
-                className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
+                className={`rounded-full px-2 py-0.5 text-xs font-extrabold ${
                   active ? 'bg-teal-400 text-slate-950' : 'bg-stone-100 text-slate-600'
                 }`}
               >
@@ -181,360 +275,493 @@ export default function CalendarQueuePage() {
       </div>
 
       {publishErr && (
-        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3.5 text-xs font-semibold text-rose-800">
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3.5 text-sm font-semibold text-rose-800">
           {publishErr}
         </div>
       )}
 
-      <div className="space-y-5">
-        {filtered.map((post) => {
-          const brand = allBrands.find((b) => b.id === post.brandId);
-          const autoManual = brand ? shouldRouteToManualQueue(post, brand) : Boolean(post.requiresManualPost);
+      {/* MONTH VIEW */}
+      {viewMode === 'month' && (
+        <div className="grid gap-3 grid-cols-2 sm:grid-cols-4 lg:grid-cols-7">
+          {monthCells.map((cell) => (
+            <div key={cell.dateKey} className="min-h-28 rounded-2xl border border-stone-200 bg-white p-3 space-y-2">
+              <p className="text-xs font-extrabold text-slate-500">{cell.day}</p>
+              {cell.posts.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setSelectedPostId(p.id);
+                  }}
+                  className="block w-full truncate rounded-lg bg-stone-100 px-2 py-1 text-left text-xs font-bold text-slate-800 hover:bg-teal-50 hover:text-teal-900"
+                >
+                  {p.title}
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
 
-          return (
-            <article key={post.id} className="rounded-3xl border border-stone-200 bg-white p-6 lg:p-7 space-y-5">
-              <div className="flex flex-wrap items-start justify-between gap-4">
+      {/* WEEK VIEW */}
+      {viewMode === 'week' && (
+        <div className="grid gap-4 md:grid-cols-7">
+          {weekBuckets.map((day) => (
+            <div key={day.dateKey} className="rounded-2xl border border-stone-200 bg-white p-4 space-y-3">
+              <p className="border-b border-stone-100 pb-2 text-xs font-extrabold text-slate-700">{day.label}</p>
+              {day.posts.length === 0 ? (
+                <p className="text-xs text-slate-400">Open slot</p>
+              ) : (
                 <div className="space-y-2">
+                  {day.posts.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setSelectedPostId(p.id);
+                      }}
+                      className="w-full rounded-xl border border-stone-200 bg-stone-50 p-2.5 text-left hover:border-teal-500"
+                    >
+                      <p className="truncate text-xs font-extrabold text-slate-900">{p.title}</p>
+                      <p className="mt-0.5 text-xs text-slate-500">{formatHumanSchedule(p.scheduledAt)}</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* LIST VIEW */}
+      {viewMode === 'list' && (
+        <div className="space-y-4">
+          {filtered.map((post) => {
+            const brand = allBrands.find((b) => b.id === post.brandId);
+            const autoManual = brand ? shouldRouteToManualQueue(post, brand) : Boolean(post.requiresManualPost);
+
+            return (
+              <article
+                key={post.id}
+                className="rounded-3xl border border-stone-200 bg-white p-6 space-y-4 transition hover:border-stone-300"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="flex items-start gap-4 min-w-0 flex-1">
+                    <div className="shrink-0">
+                      <SocialMediaFrame
+                        compact
+                        mediaUrls={post.mediaUrls}
+                        format={post.format}
+                        mediaMeta={post.mediaMeta}
+                        title={post.title}
+                      />
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {brand && <BrandAvatar brand={brand} size="sm" />}
+                        {brand && <span className="text-xs font-extrabold text-slate-700">{brand.name}</span>}
+                        <span className="rounded-full border border-stone-200 bg-stone-50 px-2.5 py-0.5 text-xs font-bold capitalize text-slate-700">
+                          {post.format === 'feed' ? 'Picture' : post.format}
+                        </span>
+                        <StatusChip status={post.status} showHelpIcons={showHelpIcons} />
+                      </div>
+
+                      <h2 className="text-lg font-extrabold text-slate-900">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            setSelectedPostId(post.id);
+                          }}
+                          className="text-left hover:text-teal-800"
+                        >
+                          {post.title}
+                        </button>
+                      </h2>
+
+                      <p className="text-xs font-semibold text-slate-500">
+                        {formatHumanSchedule(post.scheduledAt)}
+                      </p>
+
+                      <TargetPlatformRow platforms={post.platforms} connections={connections[post.brandId]} />
+
+                      <p className="line-clamp-2 text-sm text-slate-600">
+                        {post.instagramCaption || post.facebookText || post.linkedinText}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Calm Ranked Action Area: 1 Primary + Inspect/More */}
                   <div className="flex flex-wrap items-center gap-2">
-                    {brand && (
-                      <span
-                        className="rounded-full px-3 py-1 text-xs font-bold text-white"
-                        style={{ backgroundColor: brand.creative.primaryColor }}
-                      >
-                        {brand.name}
+                    {can('approve_schedule', post.brandId) && post.status === 'pending' && (
+                      <span className="inline-flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          disabled={approvingId === post.id}
+                          onClick={() => void runApprove(post, autoManual ? undefined : false)}
+                          className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-sm font-bold text-white hover:bg-teal-800 disabled:opacity-40"
+                        >
+                          <Check className="h-4 w-4" />
+                          {approvingId === post.id
+                            ? 'Approving…'
+                            : autoManual
+                              ? 'Approve, post by hand'
+                              : 'Approve'}
+                        </button>
+                        <InfoTip
+                          helpId={autoManual ? 'calendar.approveManual' : 'calendar.approveAuto'}
+                          label={autoManual ? 'Approve, post by hand' : 'Approve'}
+                          visible={showHelpIcons}
+                        />
                       </span>
                     )}
-                    <span className="rounded-full border border-stone-200 bg-stone-50 px-3 py-1 text-xs font-bold uppercase text-slate-700">
-                      {post.format}
-                    </span>
-                    <span className={`rounded-full border px-3 py-1 text-xs font-bold ${STATUS_BADGE[post.status]}`}>
-                      {STATUS_LABEL[post.status]}
-                    </span>
-                  </div>
-                  <h3 className="text-lg font-extrabold text-slate-900">{post.title}</h3>
-                  <TargetPlatformRow platforms={post.platforms} connections={connections[post.brandId]} />
-                  {post.scheduledAt && (
-                    <p className="text-xs text-slate-500">
-                      Target time: <strong className="text-slate-700">{new Date(post.scheduledAt).toLocaleString('en-IN')}</strong>
-                    </p>
-                  )}
-                  {post.manualMusicCue && (
-                    <p className="inline-block rounded-xl bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-900">
-                      Music cue: {post.manualMusicCue}
-                    </p>
-                  )}
-                </div>
 
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPreviewPost(post)}
-                    className="inline-flex items-center gap-1.5 rounded-2xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-stone-50"
-                  >
-                    <Eye className="h-4 w-4" /> Preview Post
-                  </button>
-                  {can('approve_schedule', post.brandId) && post.status === 'pending' && (
-                    <>
+                    {post.status === 'manual_queue' && can('manual_post', post.brandId) && (
                       <button
                         type="button"
-                        disabled={approvingId === post.id}
-                        title={
-                          autoManual
-                            ? 'Brand Rulebook requires manual upload for this format'
-                            : 'Approves post and queues for automated publishing at target time'
-                        }
-                        onClick={async () => {
-                          setPublishErr(null);
-                          setApprovingId(post.id);
-                          try {
-                            await approvePost(post.id, post.scheduledAt, autoManual ? undefined : false);
-                          } catch (err) {
-                            setPublishErr(err instanceof Error ? err.message : 'Approval failed.');
-                          } finally {
-                            setApprovingId(null);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-2xl bg-teal-700 px-4 py-2 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-40"
+                        onClick={() => setActiveTab('poster')}
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-purple-700 px-4 py-2 text-sm font-bold text-white hover:bg-purple-800"
                       >
-                        <Check className="h-4 w-4" />
-                        {approvingId === post.id
-                          ? 'Approving…'
-                          : autoManual
-                            ? 'Approve (Rulebook -> Poster)'
-                            : 'Approve & Schedule'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={approvingId === post.id}
-                        title="Approves post and hands it off to a human Poster for manual Instagram audio or Story stickers"
-                        onClick={async () => {
-                          setPublishErr(null);
-                          setApprovingId(post.id);
-                          try {
-                            await approvePost(post.id, post.scheduledAt, true);
-                          } catch (err) {
-                            setPublishErr(err instanceof Error ? err.message : 'Approval failed.');
-                          } finally {
-                            setApprovingId(null);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-2xl bg-indigo-700 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-800 disabled:opacity-40"
-                      >
-                        <ClipboardCheck className="h-4 w-4" /> Send to Poster Queue
-                      </button>
-                    </>
-                  )}
-                  {post.status === 'pending' && !can('approve_schedule', post.brandId) && (
-                    <span className="rounded-2xl bg-amber-50 px-4 py-2 text-xs font-bold text-amber-800">
-                      Awaiting Manager Approval
-                    </span>
-                  )}
-                  {post.status === 'manual_queue' && can('manual_post', post.brandId) && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('poster')}
-                      className="inline-flex items-center gap-1.5 rounded-2xl bg-indigo-700 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-800"
-                    >
-                      Open in Poster Queue →
-                    </button>
-                  )}
-                  {can('publish_now', post.brandId) &&
-                    ['scheduled', 'partial', 'failed'].includes(post.status) &&
-                    Boolean(post.approvedBy) &&
-                    !post.requiresManualPost && (
-                      <button
-                        type="button"
-                        disabled={Boolean(brand?.publishingPaused) || publishingId === post.id}
-                        title={
-                          brand?.publishingPaused
-                            ? `Auto-publishing is paused for ${brand.name}`
-                            : 'Publish immediately via wired platform APIs'
-                        }
-                        onClick={async () => {
-                          setPublishErr(null);
-                          setPublishingId(post.id);
-                          try {
-                            await publishPostNow(post.id);
-                          } catch (err) {
-                            setPublishErr(err instanceof Error ? err.message : 'Publish failed.');
-                          } finally {
-                            setPublishingId(null);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-2xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-40"
-                      >
-                        {brand?.publishingPaused ? (
-                          <>
-                            <PauseCircle className="h-4 w-4 text-amber-300" /> Paused
-                          </>
-                        ) : (
-                          <>
-                            <Send className="h-4 w-4" /> {publishingId === post.id ? 'Publishing…' : 'Publish Now'}
-                          </>
-                        )}
+                        <Hand className="h-4 w-4" /> Open Post by hand
                       </button>
                     )}
-                  {can('approve_schedule', post.brandId) && post.status === 'skipped' && (
-                    <button
-                      type="button"
-                      onClick={() => restorePost(post.id)}
-                      className="inline-flex items-center gap-1.5 rounded-2xl bg-amber-600 px-4 py-2 text-xs font-bold text-white hover:bg-amber-700"
-                    >
-                      <RotateCcw className="h-4 w-4" /> Restore to Pending
-                    </button>
-                  )}
-                  {post.status !== 'posted' &&
-                    (can('approve_schedule', post.brandId) ||
-                      (post.status === 'pending' && can('propose_draft', post.brandId))) && (
+
+                    {can('approve_schedule', post.brandId) && post.status === 'skipped' && (
                       <button
                         type="button"
-                        onClick={() => startEditingPost(post.id)}
-                        className="inline-flex items-center gap-1.5 rounded-2xl border border-stone-300 px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-stone-50"
+                        onClick={() => {
+                          restorePost(post.id);
+                          showToast({ message: `Restored "${post.title}" to Waiting for approval.` });
+                        }}
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-sm font-bold text-white hover:bg-amber-700"
+                      >
+                        <RotateCcw className="h-4 w-4" /> Restore
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setSelectedPostId(post.id);
+                      }}
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-4 py-2 text-sm font-bold text-slate-800 hover:bg-stone-50"
+                    >
+                      Open details
+                    </button>
+                  </div>
+                </div>
+
+                {post.errorAlert && (
+                  <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+                    {post.errorAlert}
+                  </div>
+                )}
+
+                {Object.keys(post.results ?? {}).length > 0 && (
+                  <div className="space-y-2 border-t border-stone-100 pt-3 text-xs">
+                    <div className="flex flex-wrap gap-2">
+                      {Object.entries(post.results).map(([plat, res]) => {
+                        const typedPlat = plat as SocialPlatform;
+                        const liveUrl =
+                          res?.status === 'posted'
+                            ? resolvePlatformPostUrl(typedPlat, res.postId, res.postUrl, post.format)
+                            : undefined;
+                        return (
+                          <span
+                            key={plat}
+                            className={`inline-flex items-center gap-2 rounded-xl px-3 py-1.5 font-bold ${
+                              res?.status === 'posted'
+                                ? 'bg-emerald-50 text-emerald-800'
+                                : res?.status === 'started'
+                                  ? 'bg-amber-50 text-amber-800'
+                                  : 'bg-rose-50 text-rose-800'
+                            }`}
+                          >
+                            <SocialPlatformIcon platform={typedPlat} className="h-3.5 w-3.5" />
+                            <span>
+                              {PLATFORM_DISPLAY_META[typedPlat].label}:{' '}
+                              {res?.status === 'posted'
+                                ? `posted (${res.postId})`
+                                : res?.status === 'started'
+                                  ? 'upload started — verify before retry'
+                                  : res?.error || 'needs fix'}
+                            </span>
+                            {liveUrl && (
+                              <a
+                                href={liveUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2 py-0.5 text-xs font-bold text-white hover:bg-emerald-800"
+                              >
+                                View <ExternalLink className="h-3 w-3" />
+                              </a>
+                            )}
+                          </span>
+                        );
+                      })}
+                    </div>
+
+                    {can('publish_now', post.brandId) &&
+                      Object.entries(post.results)
+                        .filter(([, res]) => res?.status === 'started')
+                        .map(([plat]) => {
+                          const key = `${post.id}:${plat}`;
+                          const busy = resolvingKey === key;
+                          return (
+                            <div
+                              key={key}
+                              className="flex flex-wrap items-center gap-2 rounded-2xl border border-amber-200 bg-amber-50/70 p-3"
+                            >
+                              <span className="font-extrabold capitalize text-amber-900">{plat} check:</span>
+                              <input
+                                type="text"
+                                placeholder="Live Post ID (optional)"
+                                value={manualPostIds[key] ?? ''}
+                                onChange={(e) => setManualPostIds((p) => ({ ...p, [key]: e.target.value }))}
+                                className="rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs"
+                              />
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={async () => {
+                                  setResolvingKey(key);
+                                  try {
+                                    await resolveStartedPlatform(post.id, plat as SocialPlatform, 'not_posted');
+                                  } finally {
+                                    setResolvingKey(null);
+                                  }
+                                }}
+                                className="rounded-xl border border-rose-300 bg-white px-3 py-1.5 font-bold text-rose-800"
+                              >
+                                Not posted, allow retry
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={async () => {
+                                  setResolvingKey(key);
+                                  try {
+                                    await resolveStartedPlatform(
+                                      post.id,
+                                      plat as SocialPlatform,
+                                      'mark_posted',
+                                      manualPostIds[key],
+                                    );
+                                  } finally {
+                                    setResolvingKey(null);
+                                  }
+                                }}
+                                className="rounded-xl bg-emerald-700 px-3 py-1.5 font-bold text-white"
+                              >
+                                Mark as posted
+                              </button>
+                            </div>
+                          );
+                        })}
+                  </div>
+                )}
+              </article>
+            );
+          })}
+
+          {filtered.length === 0 && (
+            <EmptyStateCard
+              icon={<CalendarDays className="h-6 w-6" />}
+              title="No posts in this view"
+              description="Create a new post or clear your platform/status filters to see all posts."
+              actionLabel={can('propose_draft', activeBrand?.id) ? 'Create new post' : undefined}
+              onAction={can('propose_draft', activeBrand?.id) ? () => setActiveTab('composer') : undefined}
+            />
+          )}
+        </div>
+      )}
+
+      {/* Slide-over Post Inspection & Approval Drawer */}
+      <SlideOverDrawer
+        open={Boolean(selectedPost)}
+        title={selectedPost?.title ?? 'Post details'}
+        subtitle={selectedPost ? formatHumanSchedule(selectedPost.scheduledAt) : undefined}
+        onClose={() => setSelectedPostId(null)}
+      >
+        {selectedPost && (() => {
+          const brand = allBrands.find((b) => b.id === selectedPost.brandId);
+          const autoManual = brand ? shouldRouteToManualQueue(selectedPost, brand) : Boolean(selectedPost.requiresManualPost);
+          const canApprove = can('approve_schedule', selectedPost.brandId);
+          const canEdit =
+            selectedPost.status !== 'posted' &&
+            (canApprove || (selectedPost.status === 'pending' && can('propose_draft', selectedPost.brandId)));
+
+          return (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusChip status={selectedPost.status} showHelpIcons={showHelpIcons} />
+                {selectedPost.trackedLinkCode && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-3 py-1 text-xs font-bold text-teal-800">
+                    <Link2 className="h-3.5 w-3.5" /> /l/{selectedPost.trackedLinkCode}
+                  </span>
+                )}
+                {selectedPost.driveWebViewLink && (
+                  <a
+                    href={selectedPost.driveWebViewLink}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-3 py-1 text-xs font-bold text-sky-800 hover:bg-sky-100"
+                  >
+                    Google Drive <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+
+              {brand && (
+                <SocialFeedMockup
+                  post={selectedPost}
+                  brand={brand}
+                  connections={connections[selectedPost.brandId]}
+                />
+              )}
+
+              {/* Approval & Action Panel */}
+              <div className="space-y-3 rounded-2xl border border-stone-200 bg-stone-50 p-4">
+                <p className="text-sm font-extrabold text-slate-900">Ready to go?</p>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {canApprove && selectedPost.status === 'pending' && (
+                    <span className="inline-flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        disabled={approvingId === selectedPost.id}
+                        onClick={() => void runApprove(selectedPost, autoManual ? undefined : false)}
+                        className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-teal-800"
+                      >
+                        <Check className="h-4 w-4" />
+                        {autoManual ? 'Approve, post by hand' : 'Approve, posts automatically'}
+                      </button>
+                      <InfoTip
+                        helpId={autoManual ? 'calendar.approveManual' : 'calendar.approveAuto'}
+                        label="Approve"
+                        visible={showHelpIcons}
+                      />
+                    </span>
+                  )}
+
+                  {canEdit && (
+                    <span className="inline-flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedPostId(null);
+                          startEditingPost(selectedPost.id);
+                        }}
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-4 py-2 text-sm font-bold text-slate-800 hover:bg-stone-100"
                       >
                         <Pencil className="h-4 w-4" /> Edit
                       </button>
-                    )}
-                  {can('approve_schedule', post.brandId) && post.status !== 'posted' && post.status !== 'skipped' && (
+                      <InfoTip helpId="calendar.edit" label="Edit post" visible={showHelpIcons} />
+                    </span>
+                  )}
+
+                  <div className="relative">
                     <button
                       type="button"
-                      onClick={() => skipPost(post.id)}
-                      className="inline-flex items-center gap-1.5 rounded-2xl border border-stone-300 px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-stone-50"
+                      aria-label="More post actions"
+                      onClick={() => setMoreMenuOpen((v) => !v)}
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-700 hover:bg-stone-100"
                     >
-                      <SkipForward className="h-4 w-4" /> Skip
+                      <MoreHorizontal className="h-4 w-4" /> More
                     </button>
-                  )}
-                </div>
-              </div>
 
-              <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
-                <div className="sm:shrink-0">
-                  <SocialMediaFrame
-                    compact
-                    mediaUrls={post.mediaUrls}
-                    format={post.format}
-                    mediaMeta={post.mediaMeta}
-                    title={post.title}
-                  />
-                </div>
-                <div className="min-w-0 flex-1 space-y-3">
-                  <p className="rounded-2xl border border-stone-100 bg-stone-50/80 p-4 text-sm leading-relaxed whitespace-pre-line text-slate-700">
-                    {post.instagramCaption || post.facebookText || post.linkedinText}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    {post.trackedLinkCode && (
-                      <span className="inline-flex items-center gap-1.5 rounded-xl bg-teal-50 px-3 py-1 font-bold text-teal-800">
-                        <Link2 className="h-3.5 w-3.5" /> Tracked CTA: /l/{post.trackedLinkCode}
-                      </span>
-                    )}
-                    {post.manualLiveUrl && (
-                      <a
-                        href={post.manualLiveUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-1 font-bold text-emerald-800 hover:underline"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" /> View Manual Live Post
-                      </a>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {post.errorAlert && (
-                <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
-                  {post.errorAlert}
-                </div>
-              )}
-
-              {Object.keys(post.results ?? {}).length > 0 && (
-                <div className="space-y-3 border-t border-stone-100 pt-4 text-xs">
-                  <div className="flex flex-wrap gap-2">
-                    {Object.entries(post.results).map(([plat, res]) => {
-                      const typedPlat = plat as SocialPlatform;
-                      const liveUrl =
-                        res?.status === 'posted'
-                          ? resolvePlatformPostUrl(typedPlat, res.postId, res.postUrl, post.format)
-                          : undefined;
-                      return (
-                        <span
-                          key={plat}
-                          className={`inline-flex items-center gap-2 rounded-xl px-3 py-1.5 font-bold ${
-                            res?.status === 'posted'
-                              ? 'bg-emerald-50 text-emerald-800'
-                              : res?.status === 'started'
-                                ? 'bg-amber-50 text-amber-800'
-                                : 'bg-rose-50 text-rose-800'
-                          }`}
-                        >
-                          <SocialPlatformIcon platform={typedPlat} className="h-3.5 w-3.5" />
-                          <span>
-                            {plat}:{' '}
-                            {res?.status === 'posted'
-                              ? `posted (${res.postId})`
-                              : res?.status === 'started'
-                                ? 'upload started — verify on platform before retry'
-                                : res?.error || 'failed'}
-                          </span>
-                          {liveUrl && (
-                            <a
-                              href={liveUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-emerald-800"
-                            >
-                              View <ExternalLink className="h-3 w-3" />
-                            </a>
-                          )}
-                        </span>
-                      );
-                    })}
-                  </div>
-
-                  {can('publish_now', post.brandId) &&
-                    Object.entries(post.results)
-                      .filter(([, res]) => res?.status === 'started')
-                      .map(([plat]) => {
-                        const key = `${post.id}:${plat}`;
-                        const busy = resolvingKey === key;
-                        return (
-                          <div
-                            key={key}
-                            className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5"
+                    {moreMenuOpen && (
+                      <div className="studio-animate-in absolute right-0 bottom-full z-20 mb-2 w-64 rounded-2xl border border-stone-200 bg-white p-2 shadow-xl space-y-1 text-sm">
+                        {canApprove && selectedPost.status === 'pending' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              void runApprove(selectedPost, true);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-bold text-purple-800 hover:bg-purple-50"
                           >
-                            <span className="font-extrabold capitalize text-amber-900">{plat} check:</span>
-                            <input
-                              type="text"
-                              placeholder="Live Post ID (optional)"
-                              value={manualPostIds[key] ?? ''}
-                              onChange={(e) => setManualPostIds((p) => ({ ...p, [key]: e.target.value }))}
-                              className="rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs text-slate-900"
-                            />
+                            <Hand className="h-4 w-4" /> Approve, post by hand
+                          </button>
+                        )}
+                        {can('publish_now', selectedPost.brandId) &&
+                          ['scheduled', 'partial', 'failed'].includes(selectedPost.status) &&
+                          Boolean(selectedPost.approvedBy) &&
+                          !selectedPost.requiresManualPost && (
                             <button
                               type="button"
-                              disabled={busy}
-                              onClick={async () => {
-                                setPublishErr(null);
-                                setResolvingKey(key);
-                                try {
-                                  await resolveStartedPlatform(post.id, plat as SocialPlatform, 'not_posted');
-                                } catch (err) {
-                                  setPublishErr(err instanceof Error ? err.message : 'Failed to clear started mark.');
-                                } finally {
-                                  setResolvingKey(null);
-                                }
+                              disabled={Boolean(brand?.publishingPaused) || publishingId === selectedPost.id}
+                              onClick={() => {
+                                setMoreMenuOpen(false);
+                                setConfirmAction({ type: 'publish', post: selectedPost });
                               }}
-                              className="rounded-xl border border-rose-300 bg-white px-3 py-1.5 font-bold text-rose-800 hover:bg-rose-50 disabled:opacity-50"
+                              className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-bold text-slate-800 hover:bg-stone-100 disabled:opacity-45"
                             >
-                              Not posted, allow retry
+                              {brand?.publishingPaused ? (
+                                <>
+                                  <PauseCircle className="h-4 w-4 text-amber-600" /> Auto-posting paused
+                                </>
+                              ) : (
+                                <>
+                                  <Send className="h-4 w-4" /> Publish now
+                                </>
+                              )}
                             </button>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={async () => {
-                                setPublishErr(null);
-                                setResolvingKey(key);
-                                try {
-                                  await resolveStartedPlatform(
-                                    post.id,
-                                    plat as SocialPlatform,
-                                    'mark_posted',
-                                    manualPostIds[key],
-                                  );
-                                } catch (err) {
-                                  setPublishErr(err instanceof Error ? err.message : 'Failed to mark platform posted.');
-                                } finally {
-                                  setResolvingKey(null);
-                                }
-                              }}
-                              className="rounded-xl bg-emerald-700 px-3 py-1.5 font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
-                            >
-                              Mark as posted
-                            </button>
-                          </div>
-                        );
-                      })}
+                          )}
+                        {canApprove && selectedPost.status !== 'posted' && selectedPost.status !== 'skipped' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              setConfirmAction({ type: 'skip', post: selectedPost });
+                            }}
+                            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-bold text-rose-700 hover:bg-rose-50"
+                          >
+                            <SkipForward className="h-4 w-4" /> Skip post
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              )}
-            </article>
+              </div>
+            </div>
           );
-        })}
+        })()}
+      </SlideOverDrawer>
 
-        {filtered.length === 0 && (
-          <div className="rounded-3xl border border-dashed border-stone-300 bg-white p-12 text-center text-sm font-semibold text-slate-500">
-            No posts match the current brand/platform filter.
-          </div>
-        )}
-      </div>
+      {/* Confirmation dialog for Publish now & Skip */}
+      <ConfirmDialog
+        open={Boolean(confirmAction)}
+        tone={confirmAction?.type === 'skip' ? 'amber' : 'danger'}
+        title={confirmAction?.type === 'publish' ? 'Publish this post right now?' : 'Skip this post?'}
+        message={
+          confirmAction?.type === 'publish'
+            ? `"${confirmAction.post.title}" will go live immediately on ${confirmAction.post.platforms.join(', ')}. Once published to social platforms, it cannot be undone automatically.`
+            : `"${confirmAction?.post.title}" will be taken off the schedule without deleting it. You can restore it anytime from Skipped.`
+        }
+        confirmLabel={confirmAction?.type === 'publish' ? 'Yes, publish now' : 'Yes, skip post'}
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={() => {
+          if (!confirmAction) return;
+          const target = confirmAction;
+          setConfirmAction(null);
+          if (target.type === 'publish') {
+            void runPublishNow(target.post);
+          } else {
+            skipPost(target.post.id);
+            showToast({ message: `Skipped "${target.post.title}".` });
+            setSelectedPostId(null);
+          }
+        }}
+      />
 
-      {previewPost && (
-        <SocialPostPreviewModal
-          post={previewPost}
-          brand={allBrands.find((b) => b.id === previewPost.brandId)}
-          connections={connections[previewPost.brandId]}
-          onClose={() => setPreviewPost(null)}
-        />
-      )}
       {showPackImporter && <PluginPackImporterModal onClose={() => setShowPackImporter(false)} />}
+      {showAutoGenerate && <AutoGenerateModal onClose={() => setShowAutoGenerate(false)} />}
     </div>
   );
 }

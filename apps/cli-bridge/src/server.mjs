@@ -4,6 +4,7 @@ import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   buildArticleDraftPrompt,
+  buildAutoCampaignPrompt,
   buildPostDraftPrompt,
   detectAvailableProviders,
   executeLocalCliPrompt,
@@ -184,6 +185,38 @@ export function createCliBridgeServer(deps = {}) {
         sendJson(res, 400, {
           ok: false,
           error: err instanceof Error ? err.message : 'Failed to generate draft via local CLI.',
+        });
+        return;
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/auto-generate') {
+      try {
+        const body = await readJsonBody(req);
+        const availableProviders = getProviders();
+        const requested = typeof body.provider === 'string' ? body.provider : process.env.CLI_PROVIDER;
+        const provider = pickProvider(requested, availableProviders);
+        if (!provider) {
+          sendJson(res, 503, {
+            ok: false,
+            error: 'No matching local AI CLI is installed on PATH (codex, claude, or gemini).',
+          });
+          return;
+        }
+        const prompt = buildAutoCampaignPrompt(body);
+        const raw = await runCli(provider, prompt, 180_000);
+        const parsed = parseCliJsonResponse(raw);
+        sendJson(res, 200, {
+          ok: true,
+          provider,
+          posts: Array.isArray(parsed.posts) ? parsed.posts : [],
+          article: parsed.article && typeof parsed.article === 'object' ? parsed.article : null,
+        });
+        return;
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to auto-generate campaign via local CLI.',
         });
         return;
       }

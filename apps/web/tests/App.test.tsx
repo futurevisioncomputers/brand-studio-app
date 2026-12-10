@@ -1,10 +1,20 @@
 import '@testing-library/jest-dom/vitest';
 import { SEED_USERS } from '@brand-studio/shared';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import LoginScreen from '../src/components/LoginScreen';
 import { buildBrandMediaStoragePath, resolveQueryMode, stripUndefined } from '../src/services/cloudStore';
+
+function openRoleMenuAndSwitch(uid: string) {
+  fireEvent.click(screen.getByRole('button', { name: /Account & help preferences/i }));
+  const userSelect = screen.getByLabelText(/Switch active user role/i);
+  fireEvent.change(userSelect, { target: { value: uid } });
+}
+
+function getSidebarNav() {
+  return screen.getByRole('navigation', { name: /Brand Studio navigation/i });
+}
 
 describe('Brand Studio Graphical App', () => {
   beforeEach(() => {
@@ -13,14 +23,12 @@ describe('Brand Studio Graphical App', () => {
 
   it('supports per-brand mixed roles (brand_manager on Akruti, poster on Shaurya) and blocks approval for brand_manager', () => {
     render(<App />);
-    expect(screen.getByText(/CLI Bridge: Offline/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Team & Roles/i })).toBeInTheDocument();
+    const nav = getSidebarNav();
+    expect(within(nav).getByRole('button', { name: /^Settings$/i })).toBeInTheDocument();
 
-    const userSelect = screen.getByLabelText(/Switch active user role/i);
-    fireEvent.change(userSelect, { target: { value: 'u-mixed' } });
+    openRoleMenuAndSwitch('u-mixed');
 
-    expect(screen.queryByRole('button', { name: /Team & Roles/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Social Accounts/i })).not.toBeInTheDocument();
+    expect(within(nav).queryByRole('button', { name: /^Settings$/i })).not.toBeInTheDocument();
 
     const brandSelect = screen.getByLabelText(/Active brand/i) as HTMLSelectElement;
     const options = Array.from(brandSelect.options).map((o) => o.value);
@@ -28,45 +36,52 @@ describe('Brand Studio Graphical App', () => {
     expect(options).toContain('shaurya-creation');
     expect(options).not.toContain('nerdit');
 
+    // Brand Manager on Akruti: sees New post, Articles, Calendar, Enquiries; no Post by hand
     fireEvent.change(brandSelect, { target: { value: 'akruti-sarees' } });
-    expect(screen.getByRole('button', { name: /Propose Post/i })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Poster Manual Queue/i })).not.toBeInTheDocument();
+    expect(within(nav).getByRole('button', { name: /^New post$/i })).toBeInTheDocument();
+    expect(within(nav).queryByRole('button', { name: /^Post by hand/i })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Calendar & Queue/i }));
-    expect(screen.queryByRole('button', { name: /Approve/i })).not.toBeInTheDocument();
+    fireEvent.click(within(nav).getByRole('button', { name: /^Calendar/i }));
+    expect(screen.queryByRole('button', { name: /^Approve$/i })).not.toBeInTheDocument();
 
+    // Poster on Shaurya: sees Home, Post by hand, Calendar; no New post / Articles / Bio / Results
     fireEvent.change(brandSelect, { target: { value: 'shaurya-creation' } });
-    expect(screen.getByRole('button', { name: /Poster Manual Queue/i })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Propose Post/i })).not.toBeInTheDocument();
+    expect(within(nav).getByRole('button', { name: /^Post by hand/i })).toBeInTheDocument();
+    expect(within(nav).queryByRole('button', { name: /^New post$/i })).not.toBeInTheDocument();
+    expect(within(nav).queryByRole('button', { name: /^Articles$/i })).not.toBeInTheDocument();
   });
 
-  it('supports Phase 2 ROI screens: Enquiry Inbox keyword detection, Link-in-Bio, and Festivals/Shopify', () => {
+  it('supports Phase 2 ROI screens: Enquiries drawer keyword detection, Bio page & links, and Festivals/Shopify', () => {
     render(<App />);
+    const nav = getSidebarNav();
     const brandSelect = screen.getByLabelText(/Active brand/i);
     fireEvent.change(brandSelect, { target: { value: 'akruti-sarees' } });
 
-    fireEvent.click(screen.getByRole('button', { name: /Enquiry Inbox/i }));
+    fireEvent.click(within(nav).getByRole('button', { name: /^Enquiries/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Add enquiry by hand/i }));
     fireEvent.change(screen.getByPlaceholderText(/Customer Name/i), { target: { value: 'Kavita' } });
     fireEvent.change(screen.getByPlaceholderText(/Phone \/ WhatsApp/i), { target: { value: '+91 98250 11111' } });
-    fireEvent.change(screen.getByPlaceholderText(/Enquiry message/i), { target: { value: 'Share wholesale bridal price' } });
-    fireEvent.click(screen.getByRole('button', { name: /Add Enquiry/i }));
-    expect(screen.getByText(/Kavita/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(/Looking for bridal saree/i), {
+      target: { value: 'Share wholesale bridal price' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save enquiry/i }));
+    expect(screen.getAllByText(/Kavita/i).length).toBeGreaterThan(0);
 
-    fireEvent.click(screen.getByRole('button', { name: /Link-in-Bio & Links/i }));
-    expect(screen.getByText(/Hosted Link-in-Bio Mini-Site/i)).toBeInTheDocument();
+    fireEvent.click(within(nav).getByRole('button', { name: /^Bio page & links$/i }));
+    expect(screen.getByText(/Bio page visibility/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Festivals & Catalog/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Generate Draft from Product/i }));
-    expect(screen.getByRole('heading', { name: /New Arrival: Royal Maroon Katan Silk Saree/i })).toBeInTheDocument();
+    fireEvent.click(within(nav).getByRole('button', { name: /^Festivals & products$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Create draft from product/i }));
+    expect(screen.getByRole('button', { name: /New Arrival: Royal Maroon Katan Silk Saree/i })).toBeInTheDocument();
   });
 
-  it('onboards a new brand and persists in localStorage', () => {
+  it('onboards a new brand via 3-step wizard and persists in localStorage', () => {
     render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: /Add Brand/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Add brand$/i }));
     fireEvent.change(screen.getByPlaceholderText(/Vastra Heritage/i), { target: { value: 'Kala Silk House' } });
     fireEvent.click(screen.getByRole('button', { name: /Create Brand/i }));
 
-    expect(screen.getByRole('heading', { level: 1, name: /Kala Silk House/i })).toBeInTheDocument();
+    expect(screen.getByText(/Working on Kala Silk House/i)).toBeInTheDocument();
     expect(window.localStorage.getItem('brand-studio:local-state:v5')).toContain('Kala Silk House');
   });
 
@@ -106,7 +121,7 @@ describe('Brand Studio Graphical App', () => {
     expect(onBootstrap).toHaveBeenCalledTimes(1);
   });
 
-  it('shows downloadable media asset link inside Poster Manual Queue when a post has mediaUrls', () => {
+  it('shows downloadable media asset link inside Post by hand when a post has mediaUrls', () => {
     const first = render(<App />);
     const savedRaw = window.localStorage.getItem('brand-studio:local-state:v5');
     first.unmount();
@@ -125,77 +140,90 @@ describe('Brand Studio Graphical App', () => {
     window.localStorage.setItem('brand-studio:local-state:v5', JSON.stringify(parsed));
 
     render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: /Poster Manual Queue/i }));
-    const downloadLink = screen.getByRole('link', { name: /Download Media Asset/i });
+    const nav = getSidebarNav();
+    fireEvent.click(within(nav).getByRole('button', { name: /^Post by hand/i }));
+    const downloadLink = screen.getByRole('link', { name: /Download video\/image/i });
     expect(downloadLink).toHaveAttribute('href', 'https://firebasestorage.googleapis.com/v0/b/demo/o/reel.mp4');
   });
 
-  it('opens the Local LLM CLI Bridge config popover from TopBar with Codex, Claude, and Gemini options', () => {
+  it('configures Local LLM CLI Bridge inside Settings -> System with Codex, Claude, and Gemini options', () => {
     render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: /CLI Bridge: Offline/i }));
+    const nav = getSidebarNav();
+    fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /^System$/i }));
     expect(screen.getByText(/Local LLM CLI Bridge/i)).toBeInTheDocument();
     expect(screen.getByText(/npm run cli-bridge/i)).toBeInTheDocument();
-    const providerSelect = screen.getByLabelText(/Local AI CLI Provider/i) as HTMLSelectElement;
+    const providerSelect = screen.getByLabelText(/^Local AI CLI Provider$/i) as HTMLSelectElement;
     const values = Array.from(providerSelect.options).map((o) => o.value);
     expect(values).toEqual(['auto', 'codex', 'claude', 'gemini']);
     fireEvent.change(providerSelect, { target: { value: 'claude' } });
     expect(providerSelect.value).toBe('claude');
-    expect(screen.getByRole('button', { name: /Save & Test/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Save & test bridge/i })).toBeInTheDocument();
   });
 
-  it('supports team invite role editing, status toggling, and Shopify webhook setup UI', async () => {
+  it('supports team invite drawer, role editing, Shopify webhook in Settings -> Shopify, and pause confirm', async () => {
     render(<App />);
+    const nav = getSidebarNav();
+    fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Team$/i }));
 
-    fireEvent.click(screen.getByRole('button', { name: /Team & Roles/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Invite member/i }));
     fireEvent.change(screen.getByPlaceholderText(/Full Name/i), { target: { value: 'Meera Desai' } });
     fireEvent.change(screen.getByPlaceholderText(/Email Address/i), { target: { value: 'meera@akruti.in' } });
     fireEvent.change(screen.getByLabelText(/Role for Akruti Sarees/i), { target: { value: 'brand_manager' } });
-    fireEvent.submit(screen.getByRole('button', { name: /Add Member & Prepare Invite/i }).closest('form')!);
+    fireEvent.submit(screen.getByRole('button', { name: /Add member & prepare invite/i }).closest('form')!);
 
-    expect(await screen.findByText(/meera@akruti\.in.*is provisioned/i)).toBeInTheDocument();
+    expect(await screen.findByText(/meera@akruti\.in.*is ready/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Copy Sign-In URL/i })).toBeInTheDocument();
 
-    const editButtons = screen.getAllByRole('button', { name: /Edit/i });
+    const editButtons = screen.getAllByRole('button', { name: /^Edit$/i });
     fireEvent.click(editButtons[editButtons.length - 1]);
-    expect(screen.getByRole('button', { name: /Save Member Roles/i })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Cancel Edit/i }));
+    expect(screen.getByRole('button', { name: /Save member roles/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Close drawer/i }));
 
-    fireEvent.click(screen.getByRole('button', { name: /Festivals & Catalog/i }));
-    expect(screen.getByText(/Live Shopify Webhook Setup/i)).toBeInTheDocument();
+    // Shopify webhook setup lives under Settings -> Shopify for Shopify brands (Akruti)
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'akruti-sarees' } });
+    fireEvent.click(screen.getByRole('tab', { name: /^Shopify$/i }));
+    expect(screen.getByText(/Shopify product sync — Akruti Sarees/i)).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText(/Shopify Webhook Signing Secret/i), {
       target: { value: 'shpss_demo_secret_9876' },
     });
-    fireEvent.submit(screen.getByRole('button', { name: /Save Webhook Signing Secret/i }).closest('form')!);
-    expect(await screen.findByText(/Secret Active \(••••9876\)/i)).toBeInTheDocument();
+    fireEvent.submit(screen.getByRole('button', { name: /Save Shopify secret/i }).closest('form')!);
+    expect(await screen.findByText(/Active \(••••9876\)/i)).toBeInTheDocument();
 
+    // NerdIT is paused by default in Connected accounts
     fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'nerdit' } });
-    fireEvent.click(screen.getByRole('button', { name: /Social Accounts/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Connected accounts$/i }));
     expect(screen.getByRole('button', { name: /Auto-Publishing: PAUSED/i })).toBeInTheDocument();
   });
 
-  it('generates monthly report snapshots and saves automated client email recipients in ReportsPage', async () => {
+  it('generates monthly report snapshots in Results and saves client report emails in Settings -> Report emails', async () => {
     render(<App />);
-    fireEvent.click(screen.getByRole('button', { name: /ROI Reports/i }));
+    const nav = getSidebarNav();
+    fireEvent.click(within(nav).getByRole('button', { name: /^Results$/i }));
+    expect(screen.getByText(/Performance & best time insight/i)).toBeInTheDocument();
 
-    expect(screen.getByText(/Meta & YouTube Performance \+ Rulebook Tuning/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Generate Monthly Snapshot/i }));
-    expect(await screen.findByText(/Saved monthly report snapshot for/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /More report actions/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Save this month’s report$/i }));
+    expect((await screen.findAllByText(/Saved monthly report snapshot for/i)).length).toBeGreaterThan(0);
 
+    fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Report emails$/i }));
     fireEvent.change(screen.getByPlaceholderText(/owner@brand\.com/i), {
       target: { value: 'owner@akrutiwholesale.com, marketing@akrutiwholesale.com' },
     });
-    fireEvent.submit(screen.getByRole('button', { name: /Save Email Automation Settings/i }).closest('form')!);
-    expect(await screen.findByText(/Saved 2 client report recipient\(s\)/i)).toBeInTheDocument();
+    fireEvent.submit(screen.getByRole('button', { name: /Save report email settings/i }).closest('form')!);
+    expect(await screen.findByText(/Saved 2 client report email/i)).toBeInTheDocument();
   });
 
-  it('renders public Link-in-Bio mini-site at /b/shaurya-creation without login and lets editors customize showcase items', async () => {
+  it('renders public Link-in-Bio mini-site at /b/shaurya-creation without login and uses "Send enquiry"', async () => {
     render(<App initialPathname="/b/shaurya-creation" />);
     expect(screen.getByRole('heading', { name: /Shaurya Creation — Designer Ethnic Wear/i })).toBeInTheDocument();
     expect(screen.getByText(/Haldi & Mehendi Festive Edit/i)).toBeInTheDocument();
 
     fireEvent.change(screen.getByPlaceholderText(/Your Name/i), { target: { value: 'Kavita Shah' } });
     fireEvent.change(screen.getByPlaceholderText(/WhatsApp Number or Email/i), { target: { value: '+91 98989 11223' } });
-    fireEvent.submit(screen.getByPlaceholderText(/Your Name/i).closest('form')!);
+    fireEvent.click(screen.getByRole('button', { name: /^Send enquiry$/i }));
     expect(await screen.findByText(/Thanks Kavita Shah! Your enquiry has been sent to Shaurya Creation/i)).toBeInTheDocument();
   });
 
@@ -204,19 +232,22 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getByRole('heading', { name: /Page Not Found/i })).toBeInTheDocument();
   });
 
-  it('configures Website CMS connectors in ArticlesPage and displays Google Business Profile checklist in PosterQueuePage', async () => {
+  it('configures Website for articles in Settings and displays Google Business Profile checklist in Post by hand', async () => {
     render(<App />);
+    const nav = getSidebarNav();
     fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'futurevision' } });
-    fireEvent.click(screen.getByRole('button', { name: /Articles Studio/i }));
+    fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Website for articles$/i }));
 
-    expect(screen.getByText(/Website CMS Connector — Future Vision Computers Institute/i)).toBeInTheDocument();
+    expect(screen.getByText(/Website for articles — Future Vision Computers Institute/i)).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText(/futurevision\/website/i), { target: { value: 'fv-org/fv-site' } });
     fireEvent.change(screen.getByPlaceholderText(/github_pat_/i), { target: { value: 'github_pat_demo_9999' } });
-    fireEvent.submit(screen.getByRole('button', { name: /Save CMS Connector/i }).closest('form')!);
+    fireEvent.submit(screen.getByRole('button', { name: /Save website connector/i }).closest('form')!);
     expect(await screen.findByText(/Saved github_pages website connector/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Poster Manual Queue/i }));
-    expect(screen.getByText(/Google Business Profile — Manual Branch Checklist/i)).toBeInTheDocument();
+    fireEvent.click(within(nav).getByRole('button', { name: /^Post by hand/i }));
+    expect(screen.getByText(/Google Business Profile — Branch Checklist/i)).toBeInTheDocument();
+    expect(screen.getByText(/Resets every Monday/i)).toBeInTheDocument();
     expect(screen.getByText(/Future Vision Computers Institute — Vesu/i)).toBeInTheDocument();
     expect(screen.getByText(/Future Vision Computers Institute — Citylight/i)).toBeInTheDocument();
     expect(screen.getByText(/Future Vision Computers Institute — Pal/i)).toBeInTheDocument();
@@ -238,7 +269,7 @@ describe('Brand Studio Graphical App', () => {
     expect('postId' in cleaned).toBe(false);
   });
 
-  it('shows visual preview modal, target social badges with account handles, live view link, and restore from skipped in CalendarQueuePage', async () => {
+  it('shows Calendar detail drawer, target social badges, live view link, and skip confirmation/restore', async () => {
     const first = render(<App />);
     const savedRaw = window.localStorage.getItem('brand-studio:local-state:v5');
     first.unmount();
@@ -273,41 +304,52 @@ describe('Brand Studio Graphical App', () => {
     window.localStorage.setItem('brand-studio:local-state:v5', JSON.stringify(parsed));
 
     render(<App />);
+    const nav = getSidebarNav();
     fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'futurevision' } });
-    fireEvent.click(screen.getByRole('button', { name: /Calendar & Queue/i }));
+    fireEvent.click(within(nav).getByRole('button', { name: /^Calendar/i }));
 
     expect(screen.getByAltText(/Visual Approval Test Post/i)).toHaveAttribute('src', 'https://cdn.test/preview-pilot.png');
-    const previewBtns = screen.getAllByRole('button', { name: /Preview Post/i });
-    fireEvent.click(previewBtns[0]);
+    const detailBtns = screen.getAllByRole('button', { name: /Open details/i });
+    fireEvent.click(detailBtns[0]);
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Close preview/i }));
+
+    // Skip via More menu -> Confirm dialog -> Restore
+    fireEvent.click(screen.getByRole('button', { name: /More post actions/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Skip post/i }));
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Yes, skip post/i }));
+
+    const restoreBtn = await screen.findByRole('button', { name: /^Restore$/i });
+    fireEvent.click(restoreBtn);
+    expect(screen.queryByRole('button', { name: /^Restore$/i })).not.toBeInTheDocument();
 
     const liveViewLink = screen.getByRole('link', { name: /View/i });
     expect(liveViewLink).toHaveAttribute('href', 'https://www.youtube.com/shorts/yt_short_99');
-
-    // Skip and then Restore back to Pending
-    const skipBtns = screen.getAllByRole('button', { name: /Skip/i });
-    fireEvent.click(skipBtns[0]);
-    const restoreBtn = await screen.findByRole('button', { name: /Restore to Pending/i });
-    fireEvent.click(restoreBtn);
-    expect(screen.queryByRole('button', { name: /Restore to Pending/i })).not.toBeInTheDocument();
   });
 
-  it('saves Composer datetime-local schedules normalized from India (+05:30) offset', () => {
+  it('saves 4-step New post datetime-local schedules normalized from India (+05:30) offset', () => {
     render(<App />);
+    const nav = getSidebarNav();
     fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'futurevision' } });
-    fireEvent.click(screen.getByRole('button', { name: /Propose Post/i }));
+    fireEvent.click(within(nav).getByRole('button', { name: /^New post$/i }));
 
+    // Step 1
     fireEvent.change(screen.getByPlaceholderText(/Bridal Katan Silk Drop/i), {
       target: { value: 'IST Schedule Normalized Post' },
     });
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
+    // Step 2 -> Step 3
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
+    const dtInput = screen.getByLabelText(/^Proposed Date & Time$/i);
+    fireEvent.change(dtInput, { target: { value: '2026-12-10T11:30' } });
+    // Step 3 -> Step 4
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
+
     const checkboxes = screen.getAllByRole('checkbox');
-    checkboxes.slice(0, 4).forEach((box) => {
+    checkboxes.forEach((box) => {
       if (!(box as HTMLInputElement).checked) fireEvent.click(box);
     });
-    const dtInput = screen.getByLabelText(/Proposed Date & Time/i);
-    fireEvent.change(dtInput, { target: { value: '2026-12-10T11:30' } });
-    fireEvent.submit(dtInput.closest('form')!);
+    fireEvent.click(screen.getByRole('button', { name: /^Send for approval$/i }));
 
     const stored = JSON.parse(window.localStorage.getItem('brand-studio:local-state:v5') || '{}');
     const created = (stored.posts || []).find((p: { title?: string }) => p.title === 'IST Schedule Normalized Post');
@@ -315,11 +357,12 @@ describe('Brand Studio Graphical App', () => {
     expect(created.scheduledAt).toBe('2026-12-10T06:00:00.000Z');
   });
 
-  it('imports a Studio plugin social-pack.json + media folder as pending proposals via Import Plugin Pack modal', async () => {
+  it('imports a Studio plugin social-pack.json + media folder via Import posts from file modal', async () => {
     render(<App />);
+    const nav = getSidebarNav();
     fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'futurevision' } });
-    fireEvent.click(screen.getByRole('button', { name: /Calendar & Queue/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Import Plugin Pack/i }));
+    fireEvent.click(within(nav).getByRole('button', { name: /^Calendar/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Import posts from file$/i }));
 
     expect(screen.getByRole('dialog', { name: /Import Studio Plugin Pack/i })).toBeInTheDocument();
 
@@ -357,7 +400,7 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(submitBtn);
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(screen.getByRole('heading', { name: /Pack Imported Cohort Post/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Pack Imported Cohort Post/i })).toBeInTheDocument();
     await waitFor(() => {
       const stored = JSON.parse(window.localStorage.getItem('brand-studio:local-state:v5') || '{}');
       const imported = (stored.posts || []).find((p: { title?: string }) => p.title === 'Pack Imported Cohort Post');
@@ -368,7 +411,7 @@ describe('Brand Studio Graphical App', () => {
     });
   });
 
-  it('edits an existing Calendar & Queue post in Propose Post with all fields hydrated and auto-fills Reel manual audio cue', async () => {
+  it('edits an existing Calendar post in 4-step New post wizard and auto-fills Reel manual audio cue', async () => {
     const first = render(<App />);
     const savedRaw = window.localStorage.getItem('brand-studio:local-state:v5');
     first.unmount();
@@ -394,30 +437,39 @@ describe('Brand Studio Graphical App', () => {
     window.localStorage.setItem('brand-studio:local-state:v5', JSON.stringify(parsed));
 
     render(<App />);
+    const nav = getSidebarNav();
     fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'shaurya-creation' } });
-    fireEvent.click(screen.getByRole('button', { name: /Calendar & Queue/i }));
+    fireEvent.click(within(nav).getByRole('button', { name: /^Calendar/i }));
 
+    fireEvent.click(screen.getByRole('button', { name: /Open details/i }));
     fireEvent.click(screen.getByRole('button', { name: /^Edit$/i }));
 
     expect(screen.getByRole('heading', { name: /Edit Post — Shaurya Creation/i })).toBeInTheDocument();
     expect((screen.getByPlaceholderText(/Bridal Katan Silk Drop/i) as HTMLInputElement).value).toBe(
       'Original Shaurya Kurti Drop',
     );
-    const dtInput = screen.getByLabelText(/Proposed Date & Time/i) as HTMLInputElement;
-    expect(dtInput.value).toBe('2026-12-10T19:00');
-    expect(screen.getByText(/1 existing media asset\(s\) attached/i)).toBeInTheDocument();
-
     fireEvent.change(screen.getByPlaceholderText(/Bridal Katan Silk Drop/i), {
       target: { value: 'Updated Shaurya Kurti Drop' },
     });
+
+    // Step 2: Caption & existing media
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
+    expect(screen.getByText(/1 existing media asset\(s\) attached/i)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/Instagram Caption/i), {
       target: { value: 'Updated festive caption — WhatsApp to Order #ShauryaCreation' },
     });
+
+    // Step 3: Schedule
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
+    const dtInput = screen.getByLabelText(/^Proposed Date & Time$/i) as HTMLInputElement;
+    expect(dtInput.value).toBe('2026-12-10T19:00');
     fireEvent.change(dtInput, { target: { value: '2026-12-12T13:00' } });
 
+    // Step 4: Save
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
     fireEvent.click(screen.getByRole('button', { name: /Save Changes & Return to Queue/i }));
 
-    expect(await screen.findByRole('heading', { name: /Updated Shaurya Kurti Drop/i })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Updated Shaurya Kurti Drop/i })).toBeInTheDocument();
     const storedAfterEdit = JSON.parse(window.localStorage.getItem('brand-studio:local-state:v5') || '{}');
     const updated = (storedAfterEdit.posts || []).find((p: { id?: string }) => p.id === 'post-edit-flow');
     expect(updated.title).toBe('Updated Shaurya Kurti Drop');
@@ -425,15 +477,17 @@ describe('Brand Studio Graphical App', () => {
     expect(updated.scheduledAt).toBe('2026-12-12T07:30:00.000Z');
     expect(updated.mediaUrls).toEqual(['https://cdn.test/kurti-slide-1.png']);
 
-    // Verify selecting Reel format on Shaurya auto-fills a valid manual audio cue without blocking
-    fireEvent.click(screen.getByRole('button', { name: /Propose Post/i }));
+    // Verify selecting Reel format auto-fills manual audio cue on Step 3
+    fireEvent.click(within(nav).getByRole('button', { name: /^New post$/i }));
+    fireEvent.change(screen.getByPlaceholderText(/Bridal Katan Silk Drop/i), { target: { value: 'Reel Test' } });
     fireEvent.change(screen.getByLabelText(/^Format$/i), { target: { value: 'reel' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
     const audioInput = screen.getByPlaceholderText(/Music \/ Audio cue for Poster/i) as HTMLInputElement;
     expect(audioInput.value).toContain('Trending Instagram Reels audio');
-    expect(screen.queryByText(/Manual Reel for Poster requires a music\/audio cue/i)).not.toBeInTheDocument();
   });
 
-  it('routes an existing pending Reel without manualMusicCue to Poster Manual Queue with default audio cue', async () => {
+  it('routes a pending Reel to Post by hand and lets Poster update audio cue', async () => {
     const first = render(<App />);
     const savedRaw = window.localStorage.getItem('brand-studio:local-state:v5');
     first.unmount();
@@ -457,16 +511,16 @@ describe('Brand Studio Graphical App', () => {
     window.localStorage.setItem('brand-studio:local-state:v5', JSON.stringify(parsed));
 
     render(<App />);
+    const nav = getSidebarNav();
     fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'shaurya-creation' } });
-    fireEvent.click(screen.getByRole('button', { name: /Calendar & Queue/i }));
+    fireEvent.click(within(nav).getByRole('button', { name: /^Calendar/i }));
 
-    fireEvent.click(screen.getByRole('button', { name: /Send to Poster Queue/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Open details/i }));
+    fireEvent.click(screen.getByRole('button', { name: /More post actions/i }));
+    const manualButtons = screen.getAllByRole('button', { name: /^Approve, post by hand$/i });
+    fireEvent.click(manualButtons[manualButtons.length - 1]);
 
-    expect(await screen.findByText(/Music cue: Trending Instagram Reels audio/i)).toBeInTheDocument();
-    expect(screen.queryByText(/Manual Reel for Poster requires a music\/audio cue/i)).not.toBeInTheDocument();
-
-    // Open Poster Manual Queue to verify inline video preview, test audio track previewer, and inline cue edit
-    fireEvent.click(screen.getByRole('button', { name: /Open in Poster Queue/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Open Post by hand/i }));
     expect(screen.getByText(/Preview Reel with Test Music Track/i)).toBeInTheDocument();
     const cueInput = screen.getByLabelText(/Music \/ Audio cue for Shaurya Reel Missing Cue/i);
     fireEvent.change(cueInput, { target: { value: 'Kesariya Lo-Fi — Instagram Reels Audio' } });
@@ -477,28 +531,77 @@ describe('Brand Studio Graphical App', () => {
     expect(queuedReel.manualMusicCue).toBe('Kesariya Lo-Fi — Instagram Reels Audio');
   });
 
-  it('provides interactive option explainers, tabbed rulebook builder, and interactive role explorer', () => {
+  it('supports (i) InfoTip popovers, Help icon toggle, searchable Help page, and Calendar Month/Week switch', () => {
     render(<App />);
 
-    // 1. AddBrandModal 3-step interactive onboarding wizard
-    fireEvent.click(screen.getByRole('button', { name: /Add Brand/i }));
-    fireEvent.click(screen.getByRole('button', { name: /2\. Content Style & Design/i }));
-    expect(screen.getByText(/Industry Content Playbook/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /EdTech & Career/i }));
-    expect(screen.getByText(/Selected "EdTech & Career":/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Close modal/i }));
+    // Open an (i) InfoTip popover
+    const infoBtn = screen.getByRole('button', { name: /What is Brand switcher\?/i });
+    fireEvent.click(infoBtn);
+    expect(screen.getByRole('dialog', { name: /Brand switcher/i })).toBeInTheDocument();
 
-    // 2. BrandSettingsPage 5-tab layout + InteractiveRuleBuilder (no raw [HARD]/[SOFT] syntax)
-    fireEvent.click(screen.getByRole('button', { name: /Creative & Rulebook/i }));
-    fireEvent.click(screen.getByRole('button', { name: /2\. Format Rules/i }));
-    expect(screen.getByText(/Resulting Reel Workflow for This Brand/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Auto-Mux Royalty-Free Track/i }));
-    expect(screen.getByText(/Auto-Scheduled & Posted/i)).toBeInTheDocument();
+    // Toggle "Show (i) help icons" off in Account menu
+    fireEvent.click(screen.getByRole('button', { name: /Account & help preferences/i }));
+    const toggle = screen.getByLabelText(/Show \(i\) help icons/i);
+    fireEvent.click(toggle);
+    expect(screen.queryByRole('button', { name: /What is Brand switcher\?/i })).not.toBeInTheDocument();
 
-    // 3. TeamPage Interactive Role Guide
-    fireEvent.click(screen.getByRole('button', { name: /Team & Roles/i }));
-    expect(screen.getByText(/Interactive Role Guide/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Poster \(Manual Execution\)/i }));
-    expect(screen.getByText(/Cannot propose new drafts or edit brand rulebooks/i)).toBeInTheDocument();
+    // Open searchable Help page
+    fireEvent.click(screen.getByRole('button', { name: /Help & guides/i }));
+    expect(screen.getByRole('heading', { name: /Help & Plain-English Guides/i })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Search help topics/i), { target: { value: 'Instagram' } });
+    expect(screen.getByText(/Connect social account/i)).toBeInTheDocument();
+
+    // Calendar Month & Week view switch
+    const nav = getSidebarNav();
+    fireEvent.click(within(nav).getByRole('button', { name: /^Calendar/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Month$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Week$/i }));
+    expect(screen.getAllByText(/Open slot/i).length).toBeGreaterThan(0);
+  });
+
+  it('configures Google Drive & Sheets automation, backs up media, syncs Sheets in Results, and auto-generates posts & article', async () => {
+    render(<App />);
+    const nav = getSidebarNav();
+    fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Google Drive & Sheets$/i }));
+
+    fireEvent.change(screen.getByPlaceholderText(/docs\.google\.com\/spreadsheets/i), {
+      target: { value: 'https://docs.google.com/spreadsheets/d/1SheetDemoABC/edit' },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/drive\.google\.com\/drive\/folders/i), {
+      target: { value: 'https://drive.google.com/drive/folders/1DriveFolderXYZ' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save Google Workspace Config/i }));
+
+    expect(await screen.findByText(/Saved Google Drive & Sheets automation/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Open Google Sheet/i })).toHaveAttribute(
+      'href',
+      'https://docs.google.com/spreadsheets/d/1SheetDemoABC/edit',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Sync to Google Sheets/i }));
+    expect(await screen.findByText(/Synced \d+ report\(s\), \d+ post\(s\), and \d+ article\(s\) to Google Sheets/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Backup Media to Drive/i }));
+    expect(await screen.findByText(/Backed up \d+ media asset\(s\) to Google Drive/i)).toBeInTheDocument();
+
+    // Auto-generate posts + article from Calendar modal
+    fireEvent.click(within(nav).getByRole('button', { name: /^Calendar/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Auto-generate posts/i }));
+    expect(screen.getByRole('dialog', { name: /Auto-Generate Posts & Article/i })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/Festive Kurtis Edit/i), {
+      target: { value: 'Bridal Paithani Automated Series' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Generate & Queue for Approval/i }));
+
+    expect(await screen.findByText(/Generated 3 pending post\(s\) and 1 article\(s\)/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Bridal Paithani Automated Series/i).length).toBeGreaterThan(0);
+
+    // Sync to Google Sheets button also available in Results -> More
+    fireEvent.click(within(nav).getByRole('button', { name: /^Results$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /More report actions/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Sync all data to Google Sheets/i }));
+    expect((await screen.findAllByText(/Synced \d+ report\(s\)/i)).length).toBeGreaterThan(0);
   });
 });

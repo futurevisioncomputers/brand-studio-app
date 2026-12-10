@@ -9,6 +9,7 @@ import {
   type TrackedLink,
 } from '@brand-studio/shared';
 import { CheckCircle2, ExternalLink, Globe, MapPin, MessageCircle, Send } from 'lucide-react';
+import { BrandAvatar } from '../components/ui/BrandAvatar';
 import { functionsBaseUrl, isFirebaseConfigured } from '../firebase';
 
 export function extractPublicBioSlug(pathname: string, search: string): string | null {
@@ -165,20 +166,9 @@ export default function PublicBioPage({ slug }: { slug: string }) {
     >
       <div className="mx-auto max-w-md space-y-5">
         <header className="rounded-3xl border border-stone-200/80 bg-white p-6 text-center shadow-xs">
-          {bio.logoLightUrl ? (
-            <img
-              src={bio.logoLightUrl}
-              alt={`${bio.name} logo`}
-              className="mx-auto h-14 w-auto max-w-[180px] object-contain"
-            />
-          ) : (
-            <div
-              className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl text-lg font-black text-white shadow-xs"
-              style={{ backgroundColor: bio.creative.primaryColor }}
-            >
-              {bio.name.slice(0, 2).toUpperCase()}
-            </div>
-          )}
+          <div className="flex justify-center">
+            <BrandAvatar brand={{ ...bio, primaryColor: bio.creative.primaryColor }} size="lg" />
+          </div>
 
           <p className="mt-3 text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
             {bio.industryLabel}
@@ -371,7 +361,7 @@ export default function PublicBioPage({ slug }: { slug: string }) {
             style={{ backgroundColor: bio.creative.accentColor || bio.creative.primaryColor }}
           >
             <Send className="h-3.5 w-3.5" />
-            {submitting ? 'Sending…' : bio.cta || 'Send Enquiry'}
+            {submitting ? 'Sending…' : 'Send enquiry'}
           </button>
         </form>
 

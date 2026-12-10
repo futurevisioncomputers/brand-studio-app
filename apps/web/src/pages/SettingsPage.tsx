@@ -1,0 +1,935 @@
+import { useEffect, useState } from 'react';
+import type { WebsiteCmsType } from '@brand-studio/shared';
+import {
+  BookOpenCheck,
+  Check,
+  Cloud,
+  Copy,
+  Database,
+  ExternalLink,
+  FolderUp,
+  Globe,
+  KeyRound,
+  Link2,
+  Mail,
+  RefreshCw,
+  RotateCcw,
+  ShoppingBag,
+  Sparkles,
+  Table2,
+  Terminal,
+  Unlink,
+  Users,
+} from 'lucide-react';
+import AutoGenerateModal from '../components/AutoGenerateModal';
+import { BrandAvatar } from '../components/ui/BrandAvatar';
+import { InfoTip } from '../components/ui/InfoTip';
+import { Field } from '../components/ui/StudioControls';
+import { useStudio, type SettingsSection } from '../context/StudioContext';
+import BrandSettingsPage from './BrandSettingsPage';
+import SocialAccountsPage from './SocialAccountsPage';
+import TeamPage from './TeamPage';
+
+export default function SettingsPage() {
+  const {
+    visibleBrands,
+    activeBrand,
+    can,
+    settingsSection,
+    setSettingsSection,
+    showHelpIcons,
+    showToast,
+    saveCmsConfig,
+    saveShopifyWebhook,
+    saveReportEmailConfig,
+    saveGoogleWorkspaceConfig,
+    disconnectGoogleWorkspace,
+    syncBrandToGoogleSheets,
+    backupBrandMediaToGoogleDrive,
+    cliBridgeOnline,
+    cliBridgeUrl,
+    cliBridgeProvider,
+    cliBridgeAvailableProviders,
+    cliBridgePreferredProvider,
+    setCliBridgeUrl,
+    setCliBridgePreferredProvider,
+    checkCliBridge,
+    firebaseReady,
+    resetLocalDemo,
+  } = useStudio();
+
+  const brand = activeBrand ?? visibleBrands[0];
+  const hasShopify = Boolean(brand?.websiteCms.type === 'shopify_blog' || brand?.shopifyIntegration?.connected);
+  const canManageConns = Boolean(brand && can('manage_connections', brand.id));
+  const canEditBrand = Boolean(brand && can('edit_brand_settings', brand.id));
+  const canManageUsers = can('manage_users');
+
+  // Website CMS form state
+  const [cmsType, setCmsType] = useState<WebsiteCmsType>('none');
+  const [cmsEndpoint, setCmsEndpoint] = useState('');
+  const [cmsRepo, setCmsRepo] = useState('');
+  const [cmsBranch, setCmsBranch] = useState('main');
+  const [cmsPostsDir, setCmsPostsDir] = useState('_posts');
+  const [cmsSiteUrl, setCmsSiteUrl] = useState('');
+  const [cmsShopDomain, setCmsShopDomain] = useState('');
+  const [cmsBlogId, setCmsBlogId] = useState('');
+  const [cmsApiKey, setCmsApiKey] = useState('');
+  const [cmsSaving, setCmsSaving] = useState(false);
+
+  // Shopify webhook state
+  const [shopDomain, setShopDomain] = useState('');
+  const [webhookSecret, setWebhookSecret] = useState('');
+  const [webhookBusy, setWebhookBusy] = useState(false);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
+
+  // Report email config state
+  const [recipientsInput, setRecipientsInput] = useState('');
+  const [emailMode, setEmailMode] = useState<'none' | 'resend' | 'webhook'>('none');
+  const [endpointUrl, setEndpointUrl] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [fromEmail, setFromEmail] = useState('');
+  const [emailSaving, setEmailSaving] = useState(false);
+
+  // System CLI bridge state
+  const [bridgeDraftUrl, setBridgeDraftUrl] = useState(cliBridgeUrl);
+  const [checkingBridge, setCheckingBridge] = useState(false);
+  const [settingsErr, setSettingsErr] = useState('');
+
+  // Google Drive & Sheets automation state
+  const [sheetInput, setSheetInput] = useState('');
+  const [driveInput, setDriveInput] = useState('');
+  const [gwRefreshToken, setGwRefreshToken] = useState('');
+  const [gwClientId, setGwClientId] = useState('');
+  const [gwClientSecret, setGwClientSecret] = useState('');
+  const [gwGeminiKey, setGwGeminiKey] = useState('');
+  const [gwAutoDrive, setGwAutoDrive] = useState(true);
+  const [gwAutoSheets, setGwAutoSheets] = useState(true);
+  const [gwAutoBriefs, setGwAutoBriefs] = useState(true);
+  const [gwBusy, setGwBusy] = useState<'save' | 'sheets' | 'drive' | null>(null);
+  const [showAutoGen, setShowAutoGen] = useState(false);
+
+  useEffect(() => {
+    if (!brand) return;
+    setCmsType(brand.websiteCms.type);
+    setCmsEndpoint(brand.websiteCms.endpointUrl ?? '');
+    setCmsSiteUrl(brand.website ?? '');
+    setCmsShopDomain(
+      brand.shopifyIntegration?.shopDomain ??
+        brand.website?.replace(/^https?:\/\//i, '').replace(/\/+$/, '') ??
+        '',
+    );
+    setCmsApiKey('');
+    setRecipientsInput(brand.reportRecipients?.join(', ') ?? '');
+    setSheetInput(brand.googleWorkspace?.spreadsheetUrl || brand.googleWorkspace?.spreadsheetId || '');
+    setDriveInput(brand.googleWorkspace?.driveFolderUrl || brand.googleWorkspace?.driveFolderId || '');
+    setGwRefreshToken('');
+    setGwClientId('');
+    setGwClientSecret('');
+    setGwGeminiKey('');
+    setGwAutoDrive(brand.googleWorkspace?.autoBackupMediaToDrive ?? true);
+    setGwAutoSheets(brand.googleWorkspace?.autoSyncToSheets ?? true);
+    setGwAutoBriefs(brand.googleWorkspace?.autoGenerateFromBriefs ?? true);
+    setSettingsErr('');
+  }, [brand?.id]);
+
+  const sections: { id: SettingsSection; label: string; icon: typeof BookOpenCheck; visible: boolean }[] = [
+    { id: 'rules', label: 'Brand style & rules', icon: BookOpenCheck, visible: canEditBrand },
+    { id: 'accounts', label: 'Connected accounts', icon: Link2, visible: canManageConns },
+    { id: 'website', label: 'Website for articles', icon: Globe, visible: canManageConns },
+    { id: 'google', label: 'Google Drive & Sheets', icon: Table2, visible: canManageConns },
+    { id: 'shopify', label: 'Shopify', icon: ShoppingBag, visible: canManageConns && hasShopify },
+    { id: 'emails', label: 'Report emails', icon: Mail, visible: canManageConns },
+    { id: 'team', label: 'Team', icon: Users, visible: canManageUsers },
+    { id: 'system', label: 'System', icon: Terminal, visible: canManageUsers },
+  ];
+
+  const visibleSections = sections.filter((s) => s.visible);
+  const currentSection = visibleSections.some((s) => s.id === settingsSection)
+    ? settingsSection
+    : visibleSections[0]?.id ?? 'rules';
+
+  async function handleSaveCms(e: React.FormEvent) {
+    e.preventDefault();
+    if (!brand) return;
+    setCmsSaving(true);
+    setSettingsErr('');
+    try {
+      await saveCmsConfig(brand.id, {
+        type: cmsType,
+        endpointUrl: cmsEndpoint,
+        apiKey: cmsApiKey,
+        repo: cmsRepo,
+        branch: cmsBranch,
+        postsDir: cmsPostsDir,
+        siteUrl: cmsSiteUrl,
+        shopDomain: cmsShopDomain,
+        blogId: cmsBlogId,
+      });
+      setCmsApiKey('');
+      showToast({ message: `Saved ${cmsType} website connector for ${brand.name}.` });
+    } catch (err) {
+      setSettingsErr(err instanceof Error ? err.message : 'Failed to save website connector.');
+    } finally {
+      setCmsSaving(false);
+    }
+  }
+
+  const originBase = typeof window !== 'undefined' ? window.location.origin : 'https://fv-brand-studio.web.app';
+  const liveWebhookUrl = brand
+    ? `${originBase.includes('localhost') ? 'https://fv-brand-studio.web.app' : originBase}/api/shopifyWebhook?brandId=${brand.id}`
+    : '';
+
+  async function handleSaveWebhook(e: React.FormEvent) {
+    e.preventDefault();
+    if (!brand || webhookSecret.trim().length < 8) return;
+    setWebhookBusy(true);
+    setSettingsErr('');
+    try {
+      await saveShopifyWebhook(brand.id, shopDomain, webhookSecret.trim());
+      setWebhookSecret('');
+      showToast({ message: `Shopify webhook secret saved for ${brand.name}.` });
+    } catch (err) {
+      setSettingsErr(err instanceof Error ? err.message : 'Failed to save webhook secret.');
+    } finally {
+      setWebhookBusy(false);
+    }
+  }
+
+  async function handleSaveEmails(e: React.FormEvent) {
+    e.preventDefault();
+    if (!brand) return;
+    setEmailSaving(true);
+    setSettingsErr('');
+    try {
+      const recipients = recipientsInput
+        .split(/[\s,;]+/)
+        .map((r) => r.trim())
+        .filter(Boolean);
+      await saveReportEmailConfig(brand.id, {
+        recipients,
+        ...(emailMode !== 'none' ? { mode: emailMode, endpointUrl, apiKey, fromEmail } : {}),
+      });
+      setApiKey('');
+      showToast({ message: `Saved ${recipients.length} client report email(s).` });
+    } catch (err) {
+      setSettingsErr(err instanceof Error ? err.message : 'Failed to save email settings.');
+    } finally {
+      setEmailSaving(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-stone-200 pb-6">
+        <div className="flex items-center gap-3.5">
+          {brand && <BrandAvatar brand={brand} size="lg" />}
+          <div>
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
+              Settings{brand ? ` — ${brand.name}` : ''}
+            </h1>
+            <p className="mt-0.5 text-sm text-slate-600">
+              All brand setup, connected accounts, team roles, and system tools in one place.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Top Settings Tabs */}
+      <div role="tablist" aria-label="Settings sections" className="flex flex-wrap gap-2">
+        {visibleSections.map((sec) => {
+          const Icon = sec.icon;
+          const active = currentSection === sec.id;
+          return (
+            <button
+              key={sec.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setSettingsSection(sec.id)}
+              className={`inline-flex min-h-11 items-center gap-2 rounded-xl border px-4 py-2 text-sm font-bold transition ${
+                active
+                  ? 'border-slate-900 bg-slate-900 text-white'
+                  : 'border-stone-200 bg-white text-slate-700 hover:bg-stone-50'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{sec.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {settingsErr && (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3.5 text-sm font-semibold text-rose-800">
+          {settingsErr}
+        </div>
+      )}
+
+      {currentSection === 'rules' && <BrandSettingsPage />}
+      {currentSection === 'accounts' && <SocialAccountsPage />}
+      {currentSection === 'team' && <TeamPage />}
+
+      {/* Website for articles */}
+      {currentSection === 'website' && brand && (
+        <form onSubmit={handleSaveCms} className="max-w-2xl rounded-3xl border border-stone-200 bg-white p-6 lg:p-8 space-y-5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <h2 className="text-lg font-extrabold text-slate-900">Website for articles — {brand.name}</h2>
+              <InfoTip helpId="settings.cms" label="Website for articles" visible={showHelpIcons} />
+            </div>
+            <span
+              className={`rounded-full px-3 py-1 text-xs font-bold ${
+                brand.websiteCms.configured ? 'bg-emerald-50 text-emerald-800' : 'bg-stone-100 text-slate-600'
+              }`}
+            >
+              {brand.websiteCms.configured ? `Connected (${brand.websiteCms.type})` : brand.websiteCms.type}
+            </span>
+          </div>
+
+          <Field label="Connector type" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+            <select
+              value={cmsType}
+              onChange={(e) => setCmsType(e.target.value as WebsiteCmsType)}
+              className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
+            >
+              <option value="github_pages">GitHub Pages (Future Vision)</option>
+              <option value="shopify_blog">Shopify Admin Blog (Akruti)</option>
+              <option value="nerdit_firestore">NERDIT Drafts-Only Import Key</option>
+              <option value="custom_webhook">Custom HTTPS Webhook</option>
+              <option value="none">None (Hold in Studio)</option>
+            </select>
+          </Field>
+
+          {cmsType === 'github_pages' && (
+            <div className="space-y-4">
+              <Field label="GitHub repo (owner/repo)" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+                <input
+                  placeholder="futurevision/website"
+                  value={cmsRepo}
+                  onChange={(e) => setCmsRepo(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                />
+              </Field>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Branch" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+                  <input
+                    placeholder="main"
+                    value={cmsBranch}
+                    onChange={(e) => setCmsBranch(e.target.value)}
+                    className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                  />
+                </Field>
+                <Field label="Posts folder" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+                  <input
+                    placeholder="_posts"
+                    value={cmsPostsDir}
+                    onChange={(e) => setCmsPostsDir(e.target.value)}
+                    className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                  />
+                </Field>
+              </div>
+              <Field label="GitHub access token (Contents write)" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+                <input
+                  type="password"
+                  placeholder="github_pat_..."
+                  value={cmsApiKey}
+                  onChange={(e) => setCmsApiKey(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                />
+              </Field>
+            </div>
+          )}
+
+          {cmsType === 'shopify_blog' && (
+            <div className="space-y-4">
+              <Field label="Shopify domain" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+                <input
+                  placeholder="akrutiwholesale.com"
+                  value={cmsShopDomain}
+                  onChange={(e) => setCmsShopDomain(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                />
+              </Field>
+              <Field label="Blog ID or handle (optional)" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+                <input
+                  placeholder="news or 123456789"
+                  value={cmsBlogId}
+                  onChange={(e) => setCmsBlogId(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                />
+              </Field>
+              <Field label="Shopify Admin API token" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+                <input
+                  type="password"
+                  placeholder="shpat_..."
+                  value={cmsApiKey}
+                  onChange={(e) => setCmsApiKey(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                />
+              </Field>
+            </div>
+          )}
+
+          {cmsType === 'nerdit_firestore' && (
+            <div className="space-y-4">
+              <Field label="NERDIT articleAction URL" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+                <input
+                  type="url"
+                  placeholder="https://us-central1-nerdit-....cloudfunctions.net/articleAction"
+                  value={cmsEndpoint}
+                  onChange={(e) => setCmsEndpoint(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                />
+              </Field>
+              <Field label="NERDIT writer key" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+                <input
+                  type="password"
+                  placeholder="Paste NERDIT drafts-only writer key..."
+                  value={cmsApiKey}
+                  onChange={(e) => setCmsApiKey(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                />
+              </Field>
+            </div>
+          )}
+
+          {cmsType === 'custom_webhook' && (
+            <div className="space-y-4">
+              <Field label="Webhook HTTPS URL" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+                <input
+                  type="url"
+                  placeholder="https://..."
+                  value={cmsEndpoint}
+                  onChange={(e) => setCmsEndpoint(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                />
+              </Field>
+              <Field label="Bearer secret (optional)" helpId="settings.cms" showHelpIcons={showHelpIcons}>
+                <input
+                  type="password"
+                  placeholder="Optional bearer token"
+                  value={cmsApiKey}
+                  onChange={(e) => setCmsApiKey(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                />
+              </Field>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={cmsSaving}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            {cmsSaving ? 'Saving…' : 'Save website connector'}
+          </button>
+        </form>
+      )}
+
+      {/* Shopify (shown only for Shopify brands) */}
+      {currentSection === 'shopify' && brand && (
+        <form onSubmit={handleSaveWebhook} className="max-w-2xl rounded-3xl border border-stone-200 bg-white p-6 lg:p-8 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <h2 className="text-lg font-extrabold text-slate-900">Shopify product sync — {brand.name}</h2>
+              <InfoTip helpId="settings.shopifyWebhook" label="Shopify product sync" visible={showHelpIcons} />
+            </div>
+            <span
+              className={`rounded-full px-3 py-1 text-xs font-bold ${
+                brand.shopifyIntegration?.connected ? 'bg-emerald-50 text-emerald-700' : 'bg-stone-100 text-slate-600'
+              }`}
+            >
+              {brand.shopifyIntegration?.connected
+                ? `Active (••••${brand.shopifyIntegration.lastFour || '****'})`
+                : 'Not configured'}
+            </span>
+          </div>
+
+          <div className="rounded-2xl border border-stone-200 bg-stone-50 p-4 space-y-2 text-xs">
+            <p className="font-bold text-slate-700">Paste this URL in Shopify Admin → Settings → Notifications → Webhooks:</p>
+            <div className="flex items-center gap-2">
+              <code className="flex-1 overflow-x-auto rounded-xl border border-stone-200 bg-white px-3 py-2 font-mono text-slate-800">
+                {liveWebhookUrl}
+              </code>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(liveWebhookUrl).catch(() => {});
+                  setCopiedWebhook(true);
+                  window.setTimeout(() => setCopiedWebhook(false), 1800);
+                }}
+                className="inline-flex min-h-10 shrink-0 items-center gap-1 rounded-xl border border-stone-300 bg-white px-3 font-bold text-slate-700"
+              >
+                {copiedWebhook ? <Check className="h-4 w-4 text-emerald-700" /> : <Copy className="h-4 w-4" />}
+                {copiedWebhook ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+          </div>
+
+          <Field label="Shopify domain (optional)" helpId="settings.shopifyWebhook" showHelpIcons={showHelpIcons}>
+            <input
+              placeholder={brand.shopifyIntegration?.shopDomain || 'my-store.myshopify.com'}
+              value={shopDomain}
+              onChange={(e) => setShopDomain(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+            />
+          </Field>
+
+          <Field label="Shopify webhook signing secret" helpId="settings.shopifyWebhook" showHelpIcons={showHelpIcons}>
+            <input
+              required
+              type="password"
+              minLength={8}
+              placeholder="Shopify Webhook Signing Secret (min 8 chars)"
+              value={webhookSecret}
+              onChange={(e) => setWebhookSecret(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+            />
+          </Field>
+
+          <button
+            type="submit"
+            disabled={webhookBusy || webhookSecret.trim().length < 8}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            <KeyRound className="h-4 w-4" />
+            {webhookBusy ? 'Saving…' : 'Save Shopify secret'}
+          </button>
+        </form>
+      )}
+
+      {/* Report emails */}
+      {currentSection === 'google' && brand && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setGwBusy('save');
+            setSettingsErr('');
+            try {
+              await saveGoogleWorkspaceConfig(brand.id, {
+                spreadsheetId: sheetInput,
+                driveFolderId: driveInput,
+                ...(gwRefreshToken.trim() ? { refreshToken: gwRefreshToken.trim() } : {}),
+                ...(gwClientId.trim() ? { clientId: gwClientId.trim() } : {}),
+                ...(gwClientSecret.trim() ? { clientSecret: gwClientSecret.trim() } : {}),
+                ...(gwGeminiKey.trim() ? { geminiApiKey: gwGeminiKey.trim() } : {}),
+                autoBackupMediaToDrive: gwAutoDrive,
+                autoSyncToSheets: gwAutoSheets,
+                autoGenerateFromBriefs: gwAutoBriefs,
+              });
+              setGwRefreshToken('');
+              setGwGeminiKey('');
+              showToast({ message: `Saved Google Drive & Sheets automation for ${brand.name}.` });
+            } catch (err) {
+              setSettingsErr(err instanceof Error ? err.message : 'Failed to save Google Workspace config.');
+            } finally {
+              setGwBusy(null);
+            }
+          }}
+          className="max-w-2xl rounded-3xl border border-stone-200 bg-white p-6 lg:p-8 space-y-5"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="flex items-center gap-2 text-lg font-extrabold text-slate-900">
+                <Cloud className="h-5 w-5 text-teal-700" /> Google Drive &amp; Sheets Automation — {brand.name}
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Sync reports, generated posts &amp; articles to Google Sheets, store images/clips/Reels in Google Drive, and auto-generate campaigns in the cloud.
+              </p>
+            </div>
+            {brand.googleWorkspace?.connected && (
+              <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">
+                Connected
+              </span>
+            )}
+          </div>
+
+          <Field
+            label="Google Sheet URL or Spreadsheet ID (Reports, Posts & Reels, Articles, Content Briefs)"
+            helpId="settings.googleWorkspace"
+            showHelpIcons={showHelpIcons}
+            hint="Paste the full docs.google.com/spreadsheets/d/... link or just the Spreadsheet ID."
+          >
+            <input
+              type="text"
+              placeholder="https://docs.google.com/spreadsheets/d/..."
+              value={sheetInput}
+              onChange={(e) => setSheetInput(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+            />
+          </Field>
+
+          <Field
+            label="Google Drive Folder URL or Folder ID (stores Images & Clips / Reels)"
+            helpId="settings.googleWorkspace"
+            showHelpIcons={showHelpIcons}
+            hint="Paste drive.google.com/drive/folders/... link or Folder ID. Subfolders Images and Clips & Reels are created automatically."
+          >
+            <input
+              type="text"
+              placeholder="https://drive.google.com/drive/folders/..."
+              value={driveInput}
+              onChange={(e) => setDriveInput(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+            />
+          </Field>
+
+          <div className="space-y-3 rounded-2xl border border-stone-200 bg-stone-50 p-4">
+            <p className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
+              Google OAuth &amp; Cloud AI Credentials (Stored Encrypted in Secret Store)
+            </p>
+            <input
+              type="password"
+              placeholder={
+                brand.googleWorkspace?.lastFourRefresh
+                  ? `Google OAuth Refresh Token saved (••••${brand.googleWorkspace.lastFourRefresh}) — paste to replace`
+                  : 'Google OAuth Refresh Token (drive + spreadsheets scopes)'
+              }
+              value={gwRefreshToken}
+              onChange={(e) => setGwRefreshToken(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+            />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <input
+                type="text"
+                placeholder="Google OAuth Client ID (optional if YouTube connected)"
+                value={gwClientId}
+                onChange={(e) => setGwClientId(e.target.value)}
+                className="rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm"
+              />
+              <input
+                type="password"
+                placeholder="Google OAuth Client Secret (optional)"
+                value={gwClientSecret}
+                onChange={(e) => setGwClientSecret(e.target.value)}
+                className="rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm"
+              />
+            </div>
+            <input
+              type="password"
+              placeholder={
+                brand.googleWorkspace?.cloudAiConfigured
+                  ? 'Gemini API Key saved — paste new key to replace (optional)'
+                  : 'Optional Gemini API Key (enables 24x7 Cloud AI post & article writing)'
+              }
+              value={gwGeminiKey}
+              onChange={(e) => setGwGeminiKey(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm"
+            />
+          </div>
+
+          <div className="space-y-2 text-sm font-semibold text-slate-800">
+            <label className="flex items-center gap-2.5">
+              <input type="checkbox" checked={gwAutoSheets} onChange={(e) => setGwAutoSheets(e.target.checked)} />
+              Auto-sync Reports, Posts &amp; Articles to Google Sheets (daily + on report generation)
+            </label>
+            <label className="flex items-center gap-2.5">
+              <input type="checkbox" checked={gwAutoDrive} onChange={(e) => setGwAutoDrive(e.target.checked)} />
+              Auto-backup images, clips &amp; Reels to Google Drive
+            </label>
+            <label className="flex items-center gap-2.5">
+              <input type="checkbox" checked={gwAutoBriefs} onChange={(e) => setGwAutoBriefs(e.target.checked)} />
+              Read Ready rows from Sheet &ldquo;Content Briefs&rdquo; tab when auto-generating
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-2">
+            <button
+              type="submit"
+              disabled={gwBusy !== null}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-teal-800 disabled:opacity-50"
+            >
+              <Check className="h-4 w-4" />
+              {gwBusy === 'save' ? 'Saving…' : 'Save Google Workspace Config'}
+            </button>
+
+            {brand.googleWorkspace?.spreadsheetId && (
+              <button
+                type="button"
+                disabled={gwBusy !== null}
+                onClick={async () => {
+                  setGwBusy('sheets');
+                  setSettingsErr('');
+                  try {
+                    const summary = await syncBrandToGoogleSheets(brand.id);
+                    showToast({
+                      message: `Synced ${summary.reportsRows} report(s), ${summary.postsRows} post(s), and ${summary.articlesRows} article(s) to Google Sheets.`,
+                    });
+                  } catch (err) {
+                    setSettingsErr(err instanceof Error ? err.message : 'Google Sheets sync failed.');
+                  } finally {
+                    setGwBusy(null);
+                  }
+                }}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-4 py-2 text-sm font-bold text-slate-800 hover:bg-stone-50"
+              >
+                <Table2 className="h-4 w-4 text-emerald-700" />
+                {gwBusy === 'sheets' ? 'Syncing Sheets…' : 'Sync to Google Sheets'}
+              </button>
+            )}
+
+            {brand.googleWorkspace?.driveFolderId && (
+              <button
+                type="button"
+                disabled={gwBusy !== null}
+                onClick={async () => {
+                  setGwBusy('drive');
+                  setSettingsErr('');
+                  try {
+                    const summary = await backupBrandMediaToGoogleDrive(brand.id);
+                    showToast({
+                      message: `Backed up ${summary.uploadedCount} media asset(s) to Google Drive.`,
+                    });
+                  } catch (err) {
+                    setSettingsErr(err instanceof Error ? err.message : 'Google Drive backup failed.');
+                  } finally {
+                    setGwBusy(null);
+                  }
+                }}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-4 py-2 text-sm font-bold text-slate-800 hover:bg-stone-50"
+              >
+                <FolderUp className="h-4 w-4 text-sky-700" />
+                {gwBusy === 'drive' ? 'Uploading to Drive…' : 'Backup Media to Drive'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowAutoGen(true)}
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-bold text-white hover:bg-slate-800"
+            >
+              <Sparkles className="h-4 w-4" /> Auto-Generate Posts &amp; Article
+            </button>
+
+            {brand.googleWorkspace?.connected && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await disconnectGoogleWorkspace(brand.id);
+                  showToast({ message: `Disconnected Google Workspace for ${brand.name}.` });
+                }}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-bold text-rose-800 hover:bg-rose-100"
+              >
+                <Unlink className="h-4 w-4" /> Disconnect
+              </button>
+            )}
+          </div>
+
+          {(brand.googleWorkspace?.spreadsheetUrl || brand.googleWorkspace?.driveFolderUrl) && (
+            <div className="flex flex-wrap gap-3 border-t border-stone-100 pt-3 text-xs font-bold">
+              {brand.googleWorkspace.spreadsheetUrl && (
+                <a
+                  href={brand.googleWorkspace.spreadsheetUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-emerald-800 hover:underline"
+                >
+                  Open Google Sheet <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              )}
+              {brand.googleWorkspace.driveFolderUrl && (
+                <a
+                  href={brand.googleWorkspace.driveFolderUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-sky-800 hover:underline"
+                >
+                  Open Google Drive Folder <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              )}
+            </div>
+          )}
+        </form>
+      )}
+
+      {showAutoGen && <AutoGenerateModal onClose={() => setShowAutoGen(false)} />}
+
+      {/* Report emails */}
+      {currentSection === 'emails' && brand && (
+        <form onSubmit={handleSaveEmails} className="max-w-2xl rounded-3xl border border-stone-200 bg-white p-6 lg:p-8 space-y-5">
+          <div className="flex items-center gap-1">
+            <h2 className="text-lg font-extrabold text-slate-900">Monthly report emails — {brand.name}</h2>
+            <InfoTip helpId="settings.reportEmails" label="Monthly report emails" visible={showHelpIcons} />
+          </div>
+
+          <Field
+            label="Client report email recipients"
+            helpId="settings.reportEmails"
+            showHelpIcons={showHelpIcons}
+            hint="Comma-separated email addresses. Delivered on the 1st of every month at 9:00 AM IST."
+          >
+            <input
+              type="text"
+              placeholder="owner@brand.com, marketing@brand.com"
+              value={recipientsInput}
+              onChange={(e) => setRecipientsInput(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+            />
+          </Field>
+
+          <Field label="Email delivery channel" helpId="settings.reportEmails" showHelpIcons={showHelpIcons}>
+            <select
+              value={emailMode}
+              onChange={(e) => setEmailMode(e.target.value as 'none' | 'resend' | 'webhook')}
+              className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
+            >
+              <option value="none">Keep existing server config / Recipients only</option>
+              <option value="resend">Resend API</option>
+              <option value="webhook">Custom HTTPS Webhook (Make / Zapier / Apps Script)</option>
+            </select>
+          </Field>
+
+          {emailMode === 'webhook' && (
+            <Field label="Webhook HTTPS URL" helpId="settings.reportEmails" showHelpIcons={showHelpIcons}>
+              <input
+                type="url"
+                placeholder="https://hook.eu2.make.com/..."
+                value={endpointUrl}
+                onChange={(e) => setEndpointUrl(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+              />
+            </Field>
+          )}
+
+          {emailMode === 'resend' && (
+            <Field label="From email" helpId="settings.reportEmails" showHelpIcons={showHelpIcons}>
+              <input
+                type="text"
+                placeholder="Brand Studio <reports@yourdomain.com>"
+                value={fromEmail}
+                onChange={(e) => setFromEmail(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+              />
+            </Field>
+          )}
+
+          {emailMode !== 'none' && (
+            <Field
+              label={emailMode === 'resend' ? 'Resend API Key' : 'Optional Bearer Secret'}
+              helpId="settings.reportEmails"
+              showHelpIcons={showHelpIcons}
+            >
+              <input
+                type="password"
+                placeholder={emailMode === 'resend' ? 're_...' : 'Optional secret token'}
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+              />
+            </Field>
+          )}
+
+          <button
+            type="submit"
+            disabled={emailSaving}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            {emailSaving ? 'Saving…' : 'Save report email settings'}
+          </button>
+        </form>
+      )}
+
+      {/* System (Admins only: CLI Bridge, Firebase/Local mode, Reset) */}
+      {currentSection === 'system' && (
+        <div className="max-w-2xl rounded-3xl border border-stone-200 bg-white p-6 lg:p-8 space-y-6">
+          <div className="flex items-center gap-1">
+            <h2 className="text-lg font-extrabold text-slate-900">System &amp; Local AI Bridge</h2>
+            <InfoTip helpId="settings.systemBridge" label="System & AI bridge" visible={showHelpIcons} />
+          </div>
+
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-sm ${
+              firebaseReady
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                : 'border-amber-200 bg-amber-50 text-amber-950'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2 font-bold">
+              <Database className="h-4 w-4" />
+              {firebaseReady ? 'Firebase Cloud Connected' : 'Local Browser Demo Mode (No Firebase)'}
+            </span>
+            {!firebaseReady && (
+              <button
+                type="button"
+                onClick={() => {
+                  resetLocalDemo();
+                  showToast({ message: 'Local demo data reset back to starter workspace.' });
+                }}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-100"
+              >
+                <RotateCcw className="h-3.5 w-3.5" /> Reset demo data
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-4 rounded-2xl border border-stone-200 bg-stone-50/70 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-extrabold text-slate-900">Local LLM CLI Bridge</p>
+                <p className="text-xs text-slate-500">Run <code>npm run cli-bridge</code> locally to enable Write with AI.</p>
+              </div>
+              <span
+                className={`rounded-full px-3 py-1 text-xs font-bold ${
+                  cliBridgeOnline ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-200 text-slate-700'
+                }`}
+              >
+                {cliBridgeOnline
+                  ? `Connected (${cliBridgePreferredProvider === 'auto' ? cliBridgeProvider || 'CLI' : cliBridgePreferredProvider})`
+                  : 'Offline'}
+              </span>
+            </div>
+
+            <Field label="Local AI CLI Provider" helpId="settings.systemBridge" showHelpIcons={showHelpIcons}>
+              <select
+                aria-label="Local AI CLI Provider"
+                value={cliBridgePreferredProvider}
+                onChange={(e) => setCliBridgePreferredProvider(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
+              >
+                <option value="auto">
+                  Auto {cliBridgeProvider ? `(default: ${cliBridgeProvider})` : '(codex -> claude -> gemini)'}
+                </option>
+                {(['codex', 'claude', 'gemini'] as const).map((p) => {
+                  const detected = cliBridgeAvailableProviders.includes(p);
+                  return (
+                    <option key={p} value={p}>
+                      {p} {cliBridgeOnline ? (detected ? '(detected)' : '(not on PATH)') : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </Field>
+
+            <Field label="Local Bridge URL" helpId="settings.systemBridge" showHelpIcons={showHelpIcons}>
+              <input
+                value={bridgeDraftUrl}
+                onChange={(e) => setBridgeDraftUrl(e.target.value)}
+                placeholder="http://127.0.0.1:4319"
+                className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
+              />
+            </Field>
+
+            <button
+              type="button"
+              disabled={checkingBridge}
+              onClick={async () => {
+                setCheckingBridge(true);
+                setCliBridgeUrl(bridgeDraftUrl);
+                const ok = await checkCliBridge(bridgeDraftUrl);
+                setCheckingBridge(false);
+                showToast({
+                  message: ok ? 'CLI Bridge is online and ready.' : 'CLI Bridge is offline — start npm run cli-bridge first.',
+                });
+              }}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-4 w-4 ${checkingBridge ? 'animate-spin' : ''}`} />
+              {checkingBridge ? 'Checking…' : 'Save & test bridge'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,17 +1,17 @@
 import { useState } from 'react';
-import { CalendarHeart, Check, Copy, KeyRound, Plus, ShoppingBag } from 'lucide-react';
-import {
-  InteractiveGuideTip,
-  InteractiveToggleCard,
-  StudioPageHeader,
-} from '../components/interactive/StudioOptionCards';
+import { CalendarHeart, Plus, ShoppingBag } from 'lucide-react';
+import { BrandAvatar } from '../components/ui/BrandAvatar';
+import { InfoTip } from '../components/ui/InfoTip';
+import { EmptyStateCard, Field, SlideOverDrawer } from '../components/ui/StudioControls';
+import { InteractiveToggleCard } from '../components/interactive/StudioOptionCards';
 import { useStudio } from '../context/StudioContext';
 
 export default function FestivalsCatalogPage() {
-  const { visibleBrands, activeBrand, festivals, can, addFestivalEvent, importShopifyArrival, saveShopifyWebhook, setActiveTab } =
+  const { visibleBrands, activeBrand, festivals, addFestivalEvent, importShopifyArrival, setActiveTab, showHelpIcons, showToast } =
     useStudio();
   const brand = activeBrand ?? visibleBrands[0];
 
+  const [eventDrawerOpen, setEventDrawerOpen] = useState(false);
   const [festName, setFestName] = useState('');
   const [festDate, setFestDate] = useState('2026-12-25');
   const [festCategory, setFestCategory] = useState<'festival' | 'admission' | 'batch' | 'sale'>('festival');
@@ -22,15 +22,11 @@ export default function FestivalsCatalogPage() {
   const [prodPrice, setProdPrice] = useState('7,800');
   const [prodTag, setProdTag] = useState('Pure Katan Silk');
   const [inStock, setInStock] = useState(true);
-  const [shopDomain, setShopDomain] = useState('');
-  const [webhookSecret, setWebhookSecret] = useState('');
-  const [webhookBusy, setWebhookBusy] = useState(false);
-  const [webhookMsg, setWebhookMsg] = useState('');
-  const [copiedWebhook, setCopiedWebhook] = useState(false);
 
   if (!brand) return null;
 
   const brandFestivals = activeBrand ? festivals.filter((f) => f.brandId === activeBrand.id) : festivals;
+  const hasShopify = brand.websiteCms.type === 'shopify_blog' || Boolean(brand.shopifyIntegration?.connected);
 
   function saveFestival(e: React.FormEvent) {
     e.preventDefault();
@@ -42,7 +38,9 @@ export default function FestivalsCatalogPage() {
       category: festCategory,
       extraSlots: Number(extraSlots) || 1,
     });
+    showToast({ message: `Added season event "${festName.trim()}".` });
     setFestName('');
+    setEventDrawerOpen(false);
   }
 
   function simulateShopifyArrival(e: React.FormEvent) {
@@ -56,113 +54,61 @@ export default function FestivalsCatalogPage() {
       fabricOrTag: prodTag.trim(),
       inStock,
     });
+    showToast({ message: `Created draft from "${prodTitle.trim()}".`, actionLabel: 'Open Calendar', onAction: () => setActiveTab('calendar') });
     setActiveTab('calendar');
-  }
-
-  const originBase = typeof window !== 'undefined' ? window.location.origin : 'https://fv-brand-studio.web.app';
-  const liveWebhookUrl = `${originBase.includes('localhost') ? 'https://fv-brand-studio.web.app' : originBase}/api/shopifyWebhook?brandId=${brand.id}`;
-
-  async function handleSaveWebhook(e: React.FormEvent) {
-    e.preventDefault();
-    if (webhookSecret.trim().length < 8) return;
-    setWebhookBusy(true);
-    setWebhookMsg('');
-    try {
-      await saveShopifyWebhook(brand.id, shopDomain, webhookSecret.trim());
-      setWebhookSecret('');
-      setWebhookMsg('Shopify webhook signing secret saved securely (server-only).');
-    } catch (err) {
-      setWebhookMsg(err instanceof Error ? err.message : 'Failed to save webhook secret.');
-    } finally {
-      setWebhookBusy(false);
-    }
   }
 
   return (
     <div className="space-y-8">
-      <StudioPageHeader
-        title={`Festivals, Seasons & Shopify Arrivals — ${brand.name}`}
-        subtitle="Plan high-volume seasonal campaigns (+extra daily slots) and turn Shopify product launches directly into social drafts and Pinterest pins."
-        brandColor={brand.creative.primaryColor}
-      />
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-stone-200 pb-6">
+        <div className="flex items-center gap-3.5">
+          <BrandAvatar brand={brand} size="lg" />
+          <div>
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Festivals &amp; products — {brand.name}</h1>
+            <p className="mt-0.5 text-sm text-slate-600">
+              Plan busy festival or admission days (+extra daily slots){hasShopify ? ' and turn Shopify products into drafts.' : '.'}
+            </p>
+          </div>
+        </div>
 
-      <div className="grid gap-8 lg:grid-cols-2">
-        {/* LEFT: SEASONAL EVENTS */}
-        <div className="space-y-5">
-          <form onSubmit={saveFestival} className="rounded-3xl border border-stone-200 bg-white p-6 lg:p-7 space-y-4 text-xs">
-            <div>
-              <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
-                <CalendarHeart className="h-5 w-5 text-rose-700" /> Add Festival / Admission / Batch Event
-              </h2>
-              <p className="mt-1 text-xs text-slate-500">
-                Temporarily unlocks extra posting slots on key dates without changing your year-round Rulebook limit.
-              </p>
-            </div>
+        <span className="inline-flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => setEventDrawerOpen(true)}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" /> Add event
+          </button>
+          <InfoTip helpId="festivals.event" label="Add event" visible={showHelpIcons} />
+        </span>
+      </div>
 
-            <label className="block font-bold text-slate-700">
-              Event Name *
-              <input
-                required
-                placeholder="Event name (e.g. Navratri Drop or January Batch)"
-                value={festName}
-                onChange={(e) => setFestName(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
-              />
-            </label>
-
-            <div className="grid gap-3 sm:grid-cols-3">
-              <label className="block font-bold text-slate-700">
-                Date
-                <input
-                  type="date"
-                  value={festDate}
-                  onChange={(e) => setFestDate(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2"
-                />
-              </label>
-              <label className="block font-bold text-slate-700">
-                Category
-                <select
-                  value={festCategory}
-                  onChange={(e) => setFestCategory(e.target.value as 'festival' | 'admission' | 'batch' | 'sale')}
-                  className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2"
-                >
-                  <option value="festival">Festival</option>
-                  <option value="admission">Admission</option>
-                  <option value="batch">Batch Launch</option>
-                  <option value="sale">Sale</option>
-                </select>
-              </label>
-              <label className="block font-bold text-slate-700">
-                Extra Slots (+/day)
-                <input
-                  type="number"
-                  min={1}
-                  max={5}
-                  value={extraSlots}
-                  onChange={(e) => setExtraSlots(Number(e.target.value))}
-                  placeholder="Extra slots"
-                  className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2"
-                />
-              </label>
-            </div>
-
-            <button type="submit" className="inline-flex items-center gap-2 rounded-2xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800">
-              <Plus className="h-4 w-4" /> Add Season Event
-            </button>
-          </form>
-
-          <div className="space-y-3">
+      {/* Season Events List */}
+      <section className="space-y-4">
+        <h2 className="text-base font-extrabold text-slate-900">Upcoming seasons &amp; batch launches</h2>
+        {brandFestivals.length === 0 ? (
+          <EmptyStateCard
+            icon={<CalendarHeart className="h-6 w-6 text-rose-600" />}
+            title="No season events yet"
+            description="Add a festival, sale, or new batch date to allow extra daily posts on peak days."
+            actionLabel="Add event"
+            onAction={() => setEventDrawerOpen(true)}
+          />
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2">
             {brandFestivals.map((f) => {
               const fb = visibleBrands.find((b) => b.id === f.brandId);
               return (
-                <div key={f.id} className="flex items-center justify-between rounded-3xl border border-stone-200 bg-white p-5 text-xs">
-                  <div>
-                    <span className="rounded-full bg-rose-50 px-3 py-1 text-[11px] font-extrabold uppercase text-rose-800">
-                      {fb?.name} · {f.category}
-                    </span>
-                    <p className="mt-2 text-base font-extrabold text-slate-900">{f.name}</p>
-                    <p className="text-slate-500">
+                <div key={f.id} className="flex items-center justify-between rounded-3xl border border-stone-200 bg-white p-5">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      {fb && <BrandAvatar brand={fb} size="sm" />}
+                      <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-bold capitalize text-rose-800">
+                        {f.category}
+                      </span>
+                    </div>
+                    <p className="text-base font-extrabold text-slate-900">{f.name}</p>
+                    <p className="text-xs text-slate-500">
                       {f.date}
                       {f.notes ? ` · ${f.notes}` : ''}
                     </p>
@@ -174,127 +120,135 @@ export default function FestivalsCatalogPage() {
               );
             })}
           </div>
-        </div>
+        )}
+      </section>
 
-        {/* RIGHT: SHOPIFY ARRIVALS & LIVE WEBHOOK */}
-        <div className="space-y-5">
-          <form onSubmit={simulateShopifyArrival} className="rounded-3xl border border-stone-200 bg-white p-6 lg:p-7 space-y-4 text-xs">
-            <div>
-              <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
-                <ShoppingBag className="h-5 w-5 text-emerald-700" /> Shopify New Arrival → Draft Post & Pin
-              </h2>
-              <p className="mt-1 text-slate-500">
-                Connected Shopify stores ({brand.websiteCms.type === 'shopify_blog' ? brand.website : 'configure in Rulebook'}) send new products here to auto-create pending posts/pins and skip sold-out items.
-              </p>
-            </div>
+      {/* Shopify Product Draft Generator (ONLY shown for brands with Shopify per Section 5.5) */}
+      {hasShopify && (
+        <form onSubmit={simulateShopifyArrival} className="max-w-2xl rounded-3xl border border-stone-200 bg-white p-6 lg:p-7 space-y-5">
+          <div className="flex items-center gap-1">
+            <h2 className="flex items-center gap-2 text-lg font-extrabold text-slate-900">
+              <ShoppingBag className="h-5 w-5 text-emerald-700" /> Turn a Shopify product into a post
+            </h2>
+            <InfoTip helpId="festivals.shopifyDraft" label="Shopify product draft" visible={showHelpIcons} />
+          </div>
 
+          <Field label="Product title" helpId="festivals.shopifyDraft" showHelpIcons={showHelpIcons}>
             <input
               required
               placeholder="Product Title"
               value={prodTitle}
               onChange={(e) => setProdTitle(e.target.value)}
-              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
+              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
             />
-            <div className="grid grid-cols-2 gap-3">
-              <input placeholder="Product handle" value={prodHandle} onChange={(e) => setProdHandle(e.target.value)} className="rounded-xl border border-stone-300 px-3.5 py-2.5" />
-              <input placeholder="Price (INR)" value={prodPrice} onChange={(e) => setProdPrice(e.target.value)} className="rounded-xl border border-stone-300 px-3.5 py-2.5" />
-            </div>
-            <input placeholder="Fabric / Tag" value={prodTag} onChange={(e) => setProdTag(e.target.value)} className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5" />
+          </Field>
 
-            <InteractiveToggleCard
-              title="Product Inventory Status (In Stock)"
-              description="Prevents promoting items that just sold out."
-              checked={inStock}
-              onChange={setInStock}
-              onSummary="Creates a Pending draft post ready for Manager approval."
-              offSummary="Automatically flags the product as Sold-Out / Skipped."
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Product URL slug (handle)" helpId="festivals.shopifyDraft" showHelpIcons={showHelpIcons}>
+              <input
+                placeholder="royal-maroon-katan-silk"
+                value={prodHandle}
+                onChange={(e) => setProdHandle(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+              />
+            </Field>
+            <Field label="Price (INR)" helpId="festivals.shopifyDraft" showHelpIcons={showHelpIcons}>
+              <input
+                placeholder="7,800"
+                value={prodPrice}
+                onChange={(e) => setProdPrice(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+              />
+            </Field>
+          </div>
+
+          <Field label="Fabric or highlight tag" helpId="festivals.shopifyDraft" showHelpIcons={showHelpIcons}>
+            <input
+              placeholder="Pure Katan Silk"
+              value={prodTag}
+              onChange={(e) => setProdTag(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
             />
+          </Field>
 
-            <button type="submit" className="inline-flex items-center gap-2 rounded-2xl bg-teal-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-teal-800">
-              <Plus className="h-4 w-4" /> Generate Draft from Product
-            </button>
-          </form>
+          <InteractiveToggleCard
+            title="Product is in stock"
+            description="Automatically skips sold-out products so you never promote unavailable stock."
+            checked={inStock}
+            onChange={setInStock}
+            onSummary="Creates a Waiting for approval post and Pinterest pin."
+            offSummary="Marks the draft as Skipped because the product is sold out."
+          />
 
-          {can('manage_connections', brand.id) && (
-            <form onSubmit={handleSaveWebhook} className="rounded-3xl border border-stone-200 bg-white p-6 lg:p-7 space-y-4 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
-                  <KeyRound className="h-5 w-5 text-slate-700" /> Live Shopify Webhook Setup ({brand.name})
-                </h2>
-                <span
-                  className={`rounded-full px-3 py-1 text-xs font-bold ${
-                    brand.shopifyIntegration?.connected
-                      ? 'bg-emerald-50 text-emerald-700'
-                      : 'bg-stone-100 text-slate-600'
-                  }`}
-                >
-                  {brand.shopifyIntegration?.connected
-                    ? `Secret Active (••••${brand.shopifyIntegration.lastFour || '****'})`
-                    : 'Not Configured'}
-                </span>
-              </div>
+          <button
+            type="submit"
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-teal-800"
+          >
+            <Plus className="h-4 w-4" /> Create draft from product
+          </button>
+        </form>
+      )}
 
-              <InteractiveGuideTip prompt="How do I connect Shopify in 2 minutes?">
-                In Shopify Admin → Settings → Notifications → Webhooks, add two JSON webhooks (<strong>Product creation</strong> and <strong>Product update</strong>) pointing to the URL below, then paste Shopify&apos;s signing secret here.
-              </InteractiveGuideTip>
+      {/* Add Event Drawer */}
+      <SlideOverDrawer
+        open={eventDrawerOpen}
+        title={`Add season event — ${brand.name}`}
+        subtitle="Adds extra daily post slots on busy dates without changing your year-round limit."
+        onClose={() => setEventDrawerOpen(false)}
+      >
+        <form onSubmit={saveFestival} className="space-y-5">
+          <Field label="Event name" helpId="festivals.event" showHelpIcons={showHelpIcons}>
+            <input
+              required
+              placeholder="e.g. Navratri Drop or January Batch"
+              value={festName}
+              onChange={(e) => setFestName(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+            />
+          </Field>
 
-              <div className="rounded-2xl border border-stone-200 bg-stone-50 p-4 space-y-2">
-                <p className="font-bold text-slate-700">1. Paste this URL in Shopify Admin → Settings → Notifications → Webhooks:</p>
-                <div className="flex items-center gap-2">
-                  <code className="flex-1 overflow-x-auto rounded-xl bg-white px-3 py-2 font-mono text-xs text-slate-800 border border-stone-200">
-                    {liveWebhookUrl}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(liveWebhookUrl).catch(() => {});
-                      setCopiedWebhook(true);
-                      window.setTimeout(() => setCopiedWebhook(false), 1800);
-                    }}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-stone-300 bg-white px-3 py-2 font-bold text-slate-700 hover:bg-stone-100"
-                  >
-                    {copiedWebhook ? <Check className="h-3.5 w-3.5 text-emerald-700" /> : <Copy className="h-3.5 w-3.5" />}
-                    {copiedWebhook ? 'Copied' : 'Copy'}
-                  </button>
-                </div>
-                <p className="text-[11px] text-slate-500">
-                  Events: <strong>Product creation</strong> &amp; <strong>Product update</strong> (Format: JSON). Signed via{' '}
-                  <code>X-Shopify-Hmac-Sha256</code>.
-                </p>
-              </div>
+          <Field label="Event date" helpId="festivals.event" showHelpIcons={showHelpIcons}>
+            <input
+              type="date"
+              value={festDate}
+              onChange={(e) => setFestDate(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+            />
+          </Field>
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                <input
-                  placeholder={brand.shopifyIntegration?.shopDomain || 'my-store.myshopify.com (optional)'}
-                  value={shopDomain}
-                  onChange={(e) => setShopDomain(e.target.value)}
-                  className="rounded-xl border border-stone-300 px-3.5 py-2.5"
-                />
-                <input
-                  required
-                  type="password"
-                  minLength={8}
-                  placeholder="Shopify Webhook Signing Secret (min 8 chars)"
-                  value={webhookSecret}
-                  onChange={(e) => setWebhookSecret(e.target.value)}
-                  className="rounded-xl border border-stone-300 px-3.5 py-2.5"
-                />
-              </div>
-
-              {webhookMsg && <p className="rounded-xl bg-teal-50 px-3.5 py-2.5 font-semibold text-teal-900">{webhookMsg}</p>}
-
-              <button
-                type="submit"
-                disabled={webhookBusy || webhookSecret.trim().length < 8}
-                className="inline-flex items-center gap-2 rounded-2xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Category" helpId="festivals.event" showHelpIcons={showHelpIcons}>
+              <select
+                value={festCategory}
+                onChange={(e) => setFestCategory(e.target.value as 'festival' | 'admission' | 'batch' | 'sale')}
+                className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
               >
-                <KeyRound className="h-4 w-4" />
-                {webhookBusy ? 'Saving Secret…' : 'Save Webhook Signing Secret'}
-              </button>
-            </form>
-          )}
-        </div>
-      </div>
+                <option value="festival">Festival</option>
+                <option value="admission">Admission</option>
+                <option value="batch">Batch Launch</option>
+                <option value="sale">Sale</option>
+              </select>
+            </Field>
+            <Field label="Extra posts allowed that day" helpId="festivals.event" showHelpIcons={showHelpIcons}>
+              <input
+                type="number"
+                min={1}
+                max={5}
+                value={extraSlots}
+                onChange={(e) => setExtraSlots(Number(e.target.value))}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+              />
+            </Field>
+          </div>
+
+          <button
+            type="submit"
+            className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" /> Save season event
+          </button>
+        </form>
+      </SlideOverDrawer>
     </div>
   );
 }

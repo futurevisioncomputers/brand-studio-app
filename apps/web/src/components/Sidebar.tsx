@@ -1,35 +1,39 @@
 import {
   BarChart3,
-  BookOpenCheck,
   CalendarDays,
   CalendarHeart,
-  ClipboardCheck,
   FileText,
+  Hand,
+  Home,
   Inbox,
-  LayoutDashboard,
-  Link2,
   MousePointerClick,
   PenSquare,
-  Users,
+  Settings,
 } from 'lucide-react';
 import { useStudio, type NavTab } from '../context/StudioContext';
+import type { HelpId } from '../help/helpText';
+import { InfoTip } from './ui/InfoTip';
 
 interface NavItem {
   id: NavTab;
   label: string;
-  hint: string;
-  icon: typeof LayoutDashboard;
+  helpId: HelpId;
+  icon: typeof Home;
   visible: boolean;
   badge?: number;
 }
 
 interface NavGroup {
-  heading: string;
+  heading?: string;
   items: NavItem[];
 }
 
-export default function Sidebar() {
-  const { activeTab, setActiveTab, activeBrand, posts, enquiries, can } = useStudio();
+export function useRoleNavItems() {
+  const { activeBrand, activeBrandRole, currentUser, posts, enquiries, can } = useStudio();
+  const role = activeBrandRole ?? currentUser.globalRole ?? null;
+  const isPosterOnly = role === 'poster';
+  const isBrandManager = role === 'brand_manager';
+
   const manualCount = posts.filter(
     (p) => p.status === 'manual_queue' && (!activeBrand || p.brandId === activeBrand.id),
   ).length;
@@ -40,152 +44,147 @@ export default function Sidebar() {
     (e) => e.status === 'new' && (!activeBrand || e.brandId === activeBrand.id),
   ).length;
 
+  const canManageSettings =
+    can('edit_brand_settings', activeBrand?.id) ||
+    can('manage_connections', activeBrand?.id) ||
+    can('manage_users');
+
   const groups: NavGroup[] = [
     {
-      heading: 'Workspace',
       items: [
-        { id: 'dashboard', label: 'Overview', hint: 'Health & quotas', icon: LayoutDashboard, visible: true },
-        {
-          id: 'calendar',
-          label: 'Calendar & Queue',
-          hint: 'Schedule & status',
-          icon: CalendarDays,
-          visible: true,
-          badge: pendingCount,
-        },
+        { id: 'dashboard', label: 'Home', helpId: 'nav.home', icon: Home, visible: true },
       ],
     },
     {
-      heading: 'Create & Publish',
+      heading: 'CREATE',
       items: [
         {
           id: 'composer',
-          label: 'Propose Post',
-          hint: 'Draft social content',
+          label: 'New post',
+          helpId: 'nav.newPost',
           icon: PenSquare,
           visible: can('propose_draft', activeBrand?.id),
         },
         {
+          id: 'articles',
+          label: 'Articles',
+          helpId: 'nav.articles',
+          icon: FileText,
+          visible: !isPosterOnly && (can('propose_draft', activeBrand?.id) || can('publish_article', activeBrand?.id)),
+        },
+      ],
+    },
+    {
+      heading: 'PLAN',
+      items: [
+        {
+          id: 'calendar',
+          label: 'Calendar',
+          helpId: 'nav.calendar',
+          icon: CalendarDays,
+          visible: true,
+          badge: pendingCount,
+        },
+        {
           id: 'poster',
-          label: 'Poster Manual Queue',
-          hint: 'IG music & GBP',
-          icon: ClipboardCheck,
+          label: 'Post by hand',
+          helpId: 'nav.postByHand',
+          icon: Hand,
           visible: can('manual_post', activeBrand?.id),
           badge: manualCount,
         },
         {
-          id: 'articles',
-          label: 'Articles Studio',
-          hint: 'Long-form & SEO',
-          icon: FileText,
-          visible: true,
+          id: 'festivals',
+          label: 'Festivals & products',
+          helpId: 'nav.festivals',
+          icon: CalendarHeart,
+          visible: !isPosterOnly && !isBrandManager,
         },
       ],
     },
     {
-      heading: 'Growth & Leads',
+      heading: 'GROW',
       items: [
         {
           id: 'enquiries',
-          label: 'Enquiry Inbox',
-          hint: 'WhatsApp & web leads',
+          label: 'Enquiries',
+          helpId: 'nav.enquiries',
           icon: Inbox,
-          visible: can('propose_draft', activeBrand?.id) || can('approve_schedule', activeBrand?.id),
+          visible: !isPosterOnly && (can('propose_draft', activeBrand?.id) || can('approve_schedule', activeBrand?.id)),
           badge: newEnqCount,
         },
         {
           id: 'linkinbio',
-          label: 'Link-in-Bio & Links',
-          hint: 'Mini-site & CTAs',
+          label: 'Bio page & links',
+          helpId: 'nav.bioLinks',
           icon: MousePointerClick,
-          visible: true,
-        },
-        {
-          id: 'festivals',
-          label: 'Festivals & Catalog',
-          hint: 'Seasons & Shopify',
-          icon: CalendarHeart,
-          visible: true,
+          visible: !isPosterOnly && !isBrandManager,
         },
         {
           id: 'reports',
-          label: 'ROI Reports',
-          hint: 'Insights & PDFs',
+          label: 'Results',
+          helpId: 'nav.results',
           icon: BarChart3,
-          visible: can('view_reports', activeBrand?.id),
+          visible: !isPosterOnly && !isBrandManager && can('view_reports', activeBrand?.id),
         },
       ],
     },
     {
-      heading: 'Studio Setup',
       items: [
         {
-          id: 'accounts',
-          label: 'Social Accounts',
-          hint: 'Tokens & safe mode',
-          icon: Link2,
-          visible: can('manage_connections', activeBrand?.id),
-        },
-        {
           id: 'settings',
-          label: 'Creative & Rulebook',
-          hint: 'Style & guardrails',
-          icon: BookOpenCheck,
-          visible: can('edit_brand_settings', activeBrand?.id),
-        },
-        {
-          id: 'team',
-          label: 'Team & Roles',
-          hint: 'Permissions',
-          icon: Users,
-          visible: can('manage_users'),
+          label: 'Settings',
+          helpId: 'nav.settings',
+          icon: Settings,
+          visible: canManageSettings,
         },
       ],
     },
   ];
 
+  return groups
+    .map((g) => ({ ...g, items: g.items.filter((i) => i.visible) }))
+    .filter((g) => g.items.length > 0);
+}
+
+export default function Sidebar() {
+  const { activeTab, setActiveTab, showHelpIcons } = useStudio();
+  const groups = useRoleNavItems();
+
   return (
-    <aside className="w-full shrink-0 border-b border-stone-200 bg-white p-4 lg:w-72 lg:border-b-0 lg:border-r lg:p-5">
-      <nav aria-label="Brand Studio navigation" className="flex gap-3 overflow-x-auto lg:flex-col lg:gap-6">
-        {groups.map((group) => {
-          const visibleItems = group.items.filter((i) => i.visible);
-          if (visibleItems.length === 0) return null;
-          return (
-            <div key={group.heading} className="flex shrink-0 items-center gap-1.5 lg:block lg:space-y-1.5">
-              <p className="hidden px-3 text-[11px] font-extrabold uppercase tracking-wider text-slate-400 lg:block">
+    <aside className="hidden w-68 shrink-0 border-r border-stone-200 bg-white p-5 lg:block">
+      <nav aria-label="Brand Studio navigation" className="space-y-6">
+        {groups.map((group, idx) => (
+          <div key={group.heading ?? `group-${idx}`} className="space-y-1.5">
+            {group.heading && (
+              <p className="px-3 text-xs font-extrabold uppercase tracking-wider text-slate-400">
                 {group.heading}
               </p>
-              <div className="flex gap-1.5 lg:flex-col">
-                {visibleItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTab === item.id;
-                  return (
+            )}
+            <div className="space-y-1">
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active =
+                  activeTab === item.id ||
+                  (item.id === 'settings' && (activeTab === 'accounts' || activeTab === 'team'));
+                return (
+                  <div key={item.id} className="flex items-center gap-0.5">
                     <button
-                      key={item.id}
                       type="button"
                       onClick={() => setActiveTab(item.id)}
-                      className={`group flex shrink-0 items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 text-left transition-all ${
+                      className={`flex min-h-11 flex-1 items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-sm font-bold transition ${
                         active
-                          ? 'bg-slate-900 text-white shadow-sm'
-                          : 'text-slate-600 hover:bg-stone-100/90 hover:text-slate-950'
+                          ? 'bg-slate-900 text-white shadow-xs'
+                          : 'text-slate-700 hover:bg-stone-100 hover:text-slate-950'
                       }`}
                     >
                       <span className="flex items-center gap-3">
-                        <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-teal-300' : 'text-slate-500 group-hover:text-slate-800'}`} />
-                        <span>
-                          <span className="block text-[13px] font-bold leading-tight">{item.label}</span>
-                          <span
-                            className={`hidden text-[11px] leading-tight lg:block ${
-                              active ? 'text-slate-300' : 'text-slate-400'
-                            }`}
-                          >
-                            {item.hint}
-                          </span>
-                        </span>
+                        <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-teal-300' : 'text-slate-500'}`} />
+                        <span>{item.label}</span>
                       </span>
                       {typeof item.badge === 'number' && item.badge > 0 && (
                         <span
-                          className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
+                          className={`rounded-full px-2 py-0.5 text-xs font-black ${
                             active ? 'bg-amber-400 text-slate-950' : 'bg-amber-100 text-amber-900'
                           }`}
                         >
@@ -193,12 +192,13 @@ export default function Sidebar() {
                         </span>
                       )}
                     </button>
-                  );
-                })}
-              </div>
+                    <InfoTip helpId={item.helpId} label={item.label} visible={showHelpIcons} />
+                  </div>
+                );
+              })}
             </div>
-          );
-        })}
+          </div>
+        ))}
       </nav>
     </aside>
   );

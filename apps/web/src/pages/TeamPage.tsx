@@ -13,29 +13,24 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { StudioPageHeader } from '../components/interactive/StudioOptionCards';
+import { InfoTip } from '../components/ui/InfoTip';
+import { Field, SlideOverDrawer } from '../components/ui/StudioControls';
 import { useStudio } from '../context/StudioContext';
 
 type RoleExplorerKey = 'admin' | 'manager' | 'brand_manager' | 'poster';
 
 const ROLE_CAPABILITIES: Record<
   RoleExplorerKey,
-  {
-    title: string;
-    scope: string;
-    summary: string;
-    canDo: string[];
-    cannotDo: string[];
-  }
+  { title: string; scope: string; summary: string; canDo: string[]; cannotDo: string[] }
 > = {
   admin: {
     title: 'Admin (Full Owner)',
     scope: 'All Brands',
     summary: 'Complete workspace authority across brands, users, tokens, approvals, and publishing.',
     canDo: [
-      'Create new brands & edit rulebooks',
+      'Create new brands & edit brand rules',
       'Invite team members & change any role',
-      'Connect social accounts & Website CMS keys',
+      'Connect social accounts & website CMS keys',
       'Approve, schedule, and publish immediately',
     ],
     cannotDo: ['No restrictions — full control'],
@@ -43,49 +38,49 @@ const ROLE_CAPABILITIES: Record<
   manager: {
     title: 'Manager (Approver)',
     scope: 'All Brands or Assigned Brand',
-    summary: 'Reviews proposals from Brand Managers, approves schedules, and triggers publishing.',
+    summary: 'Reviews drafts from writers, approves schedules, and triggers publishing.',
     canDo: [
       'Approve or skip proposed posts & articles',
-      'Edit brand rulebook & schedule rules',
+      'Edit brand rules & schedule times',
       'Publish scheduled items immediately',
-      'View ROI reports & manage enquiries',
+      'View results & manage enquiries',
     ],
-    cannotDo: ['Cannot invite/disable team members (when scoped)', 'Cannot connect OAuth secrets (unless Admin)'],
+    cannotDo: ['Cannot invite/disable team members (when scoped)', 'Cannot change system tools (unless Admin)'],
   },
   brand_manager: {
-    title: 'Brand Manager (Creator)',
+    title: 'Brand Manager (Writer)',
     scope: 'Per-Brand Assigned',
-    summary: 'Drafts posts, uploads media, imports plugin packs, and manages leads for assigned brand(s).',
+    summary: 'Drafts posts, uploads media, imports packs, and handles enquiries for assigned brand(s).',
     canDo: [
-      'Propose posts & articles for assigned brands',
-      'Import plugin packs & run AI CLI drafts',
-      'Respond to Enquiry Inbox leads',
+      'Create new posts & articles for assigned brands',
+      'Import posts from file & use Write with AI',
+      'Respond to Enquiries inbox leads',
     ],
     cannotDo: [
-      'Cannot self-approve posts when brand requires human review',
-      'Cannot view or access unassigned brands',
-      'Cannot access Social OAuth tokens',
+      'Cannot self-approve posts when brand requires manager approval',
+      'Cannot view unassigned brands or social tokens',
     ],
   },
   poster: {
-    title: 'Poster (Manual Execution)',
+    title: 'Poster (Post by hand)',
     scope: 'Per-Brand Assigned',
-    summary: 'Handles manual Instagram Music Reels, Story stickers, and Google Business Profile branch checklists.',
+    summary: 'Uploads manual Instagram Music Reels, Story stickers, and weekly Google Business tasks.',
     canDo: [
-      'View Poster Manual Queue for assigned brands',
+      'View Post by hand queue for assigned brands',
       'Download approved media & copy captions',
       'Mark manual posts live & paste post URL',
     ],
     cannotDo: [
-      'Cannot propose new drafts or edit brand rulebooks',
+      'Cannot create new drafts or edit brand rules',
       'Cannot change schedules or view unassigned brands',
     ],
   },
 };
 
 export default function TeamPage() {
-  const { currentUser, users, allBrands, upsertUser, generateMemberInviteLink } = useStudio();
+  const { currentUser, users, allBrands, upsertUser, generateMemberInviteLink, showHelpIcons, showToast } = useStudio();
   const [exploredRole, setExploredRole] = useState<RoleExplorerKey>('brand_manager');
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingUid, setEditingUid] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
@@ -107,12 +102,14 @@ export default function TeamPage() {
     setBrandRoles((prev) => ({ ...prev, [brandId]: role }));
   }
 
-  function resetForm() {
+  function openInviteNew() {
     setEditingUid(null);
     setDisplayName('');
     setEmail('');
     setGlobalRole('');
     setBrandRoles({});
+    setErrorMsg('');
+    setDrawerOpen(true);
   }
 
   function startEdit(u: UserProfile) {
@@ -126,6 +123,7 @@ export default function TeamPage() {
     }
     setBrandRoles(map);
     setErrorMsg('');
+    setDrawerOpen(true);
   }
 
   function copyValue(key: string, value: string) {
@@ -163,9 +161,10 @@ export default function TeamPage() {
         passwordSetupLink: res.passwordSetupLink,
         note: editingUid
           ? `Updated roles for ${cleanName}.`
-          : `${cleanName} (${cleanEmail}) is provisioned. They can sign in with Google immediately, or set a password using the setup link.`,
+          : `${cleanName} (${cleanEmail}) is ready. Share the sign-in link below.`,
       });
-      resetForm();
+      showToast({ message: editingUid ? `Updated roles for ${cleanName}.` : `Added ${cleanName} to the team.` });
+      setDrawerOpen(false);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save team member.');
     } finally {
@@ -177,14 +176,16 @@ export default function TeamPage() {
     setBusy(true);
     setErrorMsg('');
     try {
+      const nextStatus = u.status === 'active' ? 'disabled' : 'active';
       await upsertUser({
         uid: u.uid,
         displayName: u.displayName,
         email: u.email,
         globalRole: u.globalRole ?? null,
         brandRoles: u.brandRoles,
-        status: u.status === 'active' ? 'disabled' : 'active',
+        status: nextStatus,
       });
+      showToast({ message: `${u.displayName} is now ${nextStatus}.` });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to update member status.');
     } finally {
@@ -213,17 +214,30 @@ export default function TeamPage() {
   const activeRoleSpec = ROLE_CAPABILITIES[exploredRole];
 
   return (
-    <div className="space-y-8">
-      <StudioPageHeader
-        title="Team & Per-Brand Roles"
-        subtitle="Click any role below to preview exactly what that person can and cannot do before assigning access."
-      />
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-lg font-extrabold text-slate-900">Team &amp; roles</h2>
+          <p className="text-sm text-slate-500">Click any role card to see what that person can do before inviting.</p>
+        </div>
 
-      {/* Interactive Role Capability Explorer */}
-      <section className="rounded-3xl border border-stone-200 bg-white p-6 lg:p-7 space-y-5">
+        <span className="inline-flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={openInviteNew}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
+          >
+            <UserPlus className="h-4 w-4" /> Invite member
+          </button>
+          <InfoTip helpId="settings.teamInvite" label="Invite team member" visible={showHelpIcons} />
+        </span>
+      </div>
+
+      {/* Interactive Role Guide */}
+      <section className="rounded-3xl border border-stone-200 bg-white p-6 space-y-5">
         <div className="flex items-center gap-2">
           <Shield className="h-5 w-5 text-teal-700" />
-          <h2 className="text-base font-extrabold text-slate-900">Interactive Role Guide — Understand Each Role Before Assigning</h2>
+          <h3 className="text-base font-extrabold text-slate-900">Interactive Role Guide</h3>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -248,7 +262,7 @@ export default function TeamPage() {
           })}
         </div>
 
-        <div className="studio-animate-in grid gap-5 rounded-2xl border border-stone-200 bg-stone-50/70 p-5 md:grid-cols-2">
+        <div className="grid gap-5 rounded-2xl border border-stone-200 bg-stone-50/70 p-5 md:grid-cols-2">
           <div className="space-y-2">
             <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-800">Allowed Actions</p>
             <p className="text-xs text-slate-600">{activeRoleSpec.summary}</p>
@@ -276,7 +290,7 @@ export default function TeamPage() {
       </section>
 
       {errorMsg && (
-        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3.5 text-xs font-semibold text-rose-800">
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3.5 text-sm font-semibold text-rose-800">
           {errorMsg}
         </div>
       )}
@@ -312,115 +326,13 @@ export default function TeamPage() {
         </div>
       )}
 
-      <form onSubmit={inviteOrUpdate} className="rounded-3xl border border-stone-200 bg-white p-6 lg:p-7 space-y-5 text-xs">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-base font-extrabold text-slate-900">
-            {editingUid ? 'Edit Team Member Roles' : 'Invite / Add Team Member'}
-          </h2>
-          {editingUid && (
-            <button
-              type="button"
-              onClick={resetForm}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 px-3 py-1.5 font-bold text-slate-600 hover:bg-stone-50"
-            >
-              <X className="h-3.5 w-3.5" /> Cancel Edit
-            </button>
-          )}
-        </div>
-
-        <div className="grid gap-4 sm:grid-cols-3">
-          <label className="block font-bold text-slate-700">
-            Full Name *
-            <input
-              required
-              placeholder="Full Name"
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
-            />
-          </label>
-          <label className="block font-bold text-slate-700">
-            Email Address *
-            <input
-              required
-              type="email"
-              disabled={Boolean(editingUid)}
-              placeholder="Email Address"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal disabled:bg-stone-100"
-            />
-          </label>
-          <label className="block font-bold text-slate-700">
-            Access Scope (Global vs Per-Brand)
-            <select
-              aria-label="Global role"
-              value={globalRole}
-              onChange={(e) => setGlobalRole(e.target.value as GlobalRole | '')}
-              className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-semibold"
-            >
-              <option value="">No Global Role (Use Per-Brand Roles)</option>
-              <option value="manager">Manager (All Brands)</option>
-              <option value="admin">Admin (Full System)</option>
-            </select>
-          </label>
-        </div>
-
-        {!globalRole ? (
-          <div className="space-y-3 rounded-2xl border border-stone-200 bg-stone-50/70 p-4">
-            <div>
-              <p className="text-sm font-bold text-slate-900">Per-Brand Role Matrix</p>
-              <p className="text-xs text-slate-500">
-                Assign a specific role per brand. Brands left on &ldquo;No Access&rdquo; remain completely hidden from this user.
-              </p>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {allBrands.map((b) => (
-                <label
-                  key={b.id}
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white px-4 py-3"
-                >
-                  <span className="flex items-center gap-2 font-bold text-slate-900 text-sm">
-                    <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: b.creative.primaryColor }} />
-                    {b.name}
-                  </span>
-                  <select
-                    aria-label={`Role for ${b.name}`}
-                    value={brandRoles[b.id] ?? ''}
-                    onChange={(e) => setBrandRole(b.id, e.target.value as BrandScopedRole | '')}
-                    className="rounded-xl border border-stone-300 bg-stone-50 px-3 py-1.5 text-xs font-semibold"
-                  >
-                    <option value="">No Access</option>
-                    <option value="brand_manager">Brand Manager (Propose)</option>
-                    <option value="poster">Poster (Manual Queue)</option>
-                    <option value="manager">Manager (Approve)</option>
-                  </select>
-                </label>
-              ))}
-            </div>
-          </div>
-        ) : (
-          <p className="rounded-2xl border border-teal-200 bg-teal-50/70 px-4 py-3 text-sm font-semibold text-teal-950">
-            Global <strong>{globalRole}</strong> automatically applies across all brands (no per-brand restriction).
-          </p>
-        )}
-
-        <button
-          type="submit"
-          disabled={busy}
-          className="inline-flex items-center gap-2 rounded-2xl bg-teal-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-teal-800 disabled:opacity-50"
-        >
-          <UserPlus className="h-4 w-4" />
-          {busy ? 'Saving…' : editingUid ? 'Save Member Roles' : 'Add Member & Prepare Invite'}
-        </button>
-      </form>
-
-      <div className="overflow-hidden rounded-3xl border border-stone-200 bg-white">
+      {/* Member List */}
+      <div className="overflow-x-auto rounded-3xl border border-stone-200 bg-white">
         <table className="w-full text-left text-sm">
           <thead className="bg-stone-50 text-xs font-extrabold uppercase tracking-wider text-slate-500">
             <tr>
               <th className="px-6 py-4">Member</th>
-              <th className="px-6 py-4">Global & Per-Brand Roles</th>
+              <th className="px-6 py-4">Access &amp; Roles</th>
               <th className="px-6 py-4">Status</th>
               <th className="px-6 py-4 text-right">Actions</th>
             </tr>
@@ -440,9 +352,7 @@ export default function TeamPage() {
                   <td className="px-6 py-4">
                     <span
                       className={`rounded-full px-3 py-1 text-xs font-bold ${
-                        u.status === 'active'
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-rose-50 text-rose-700'
+                        u.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
                       }`}
                     >
                       {u.status}
@@ -453,7 +363,7 @@ export default function TeamPage() {
                       <button
                         type="button"
                         onClick={() => startEdit(u)}
-                        className="inline-flex items-center gap-1 rounded-xl border border-stone-200 px-3 py-1.5 font-bold text-slate-700 hover:bg-stone-100"
+                        className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-stone-200 px-3 py-1.5 font-bold text-slate-700 hover:bg-stone-100"
                       >
                         <Pencil className="h-3.5 w-3.5" /> Edit
                       </button>
@@ -461,16 +371,16 @@ export default function TeamPage() {
                         type="button"
                         disabled={busy}
                         onClick={() => void fetchInviteLink(u)}
-                        className="inline-flex items-center gap-1 rounded-xl border border-stone-200 px-3 py-1.5 font-bold text-slate-700 hover:bg-stone-100 disabled:opacity-50"
+                        className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-stone-200 px-3 py-1.5 font-bold text-slate-700 hover:bg-stone-100 disabled:opacity-50"
                       >
-                        <Link2 className="h-3.5 w-3.5" /> Invite Link
+                        <Link2 className="h-3.5 w-3.5" /> Invite link
                       </button>
                       {!isSelf && (
                         <button
                           type="button"
                           disabled={busy}
                           onClick={() => void toggleStatus(u)}
-                          className="inline-flex items-center gap-1 rounded-xl border border-stone-200 px-3 py-1.5 font-bold text-slate-700 hover:bg-stone-100 disabled:opacity-50"
+                          className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-stone-200 px-3 py-1.5 font-bold text-slate-700 hover:bg-stone-100 disabled:opacity-50"
                         >
                           {u.status === 'active' ? (
                             <>
@@ -491,6 +401,85 @@ export default function TeamPage() {
           </tbody>
         </table>
       </div>
+
+      {/* Invite / Edit Member Drawer */}
+      <SlideOverDrawer
+        open={drawerOpen}
+        title={editingUid ? 'Edit team member roles' : 'Invite team member'}
+        subtitle="Give global access across all brands, or pick a specific role per brand."
+        onClose={() => setDrawerOpen(false)}
+      >
+        <form onSubmit={inviteOrUpdate} className="space-y-5">
+          <Field label="Full name" helpId="settings.teamInvite" showHelpIcons={showHelpIcons}>
+            <input
+              required
+              placeholder="Full Name"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+            />
+          </Field>
+
+          <Field label="Email address" helpId="settings.teamInvite" showHelpIcons={showHelpIcons}>
+            <input
+              required
+              type="email"
+              disabled={Boolean(editingUid)}
+              placeholder="Email Address"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 disabled:bg-stone-100"
+            />
+          </Field>
+
+          <Field label="Global access scope" helpId="settings.teamInvite" showHelpIcons={showHelpIcons}>
+            <select
+              aria-label="Global role"
+              value={globalRole}
+              onChange={(e) => setGlobalRole(e.target.value as GlobalRole | '')}
+              className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
+            >
+              <option value="">No Global Role (Use Per-Brand Roles)</option>
+              <option value="manager">Manager (All Brands)</option>
+              <option value="admin">Admin (Full System)</option>
+            </select>
+          </Field>
+
+          {!globalRole && (
+            <div className="space-y-3 rounded-2xl border border-stone-200 bg-stone-50 p-4">
+              <p className="text-sm font-bold text-slate-900">Per-brand roles</p>
+              {allBrands.map((b) => (
+                <label
+                  key={b.id}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-stone-200 bg-white px-3.5 py-2.5 text-sm"
+                >
+                  <span className="font-bold text-slate-900">{b.name}</span>
+                  <select
+                    aria-label={`Role for ${b.name}`}
+                    value={brandRoles[b.id] ?? ''}
+                    onChange={(e) => setBrandRole(b.id, e.target.value as BrandScopedRole | '')}
+                    className="rounded-lg border border-stone-300 bg-stone-50 px-3 py-1.5 text-xs font-semibold"
+                  >
+                    <option value="">No Access</option>
+                    <option value="brand_manager">Brand Manager (Writer)</option>
+                    <option value="poster">Poster (Post by hand)</option>
+                    <option value="manager">Manager (Approver)</option>
+                  </select>
+                </label>
+              ))}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-teal-800 disabled:opacity-50"
+          >
+            <UserPlus className="h-4 w-4" />
+            {busy ? 'Saving…' : editingUid ? 'Save member roles' : 'Add member & prepare invite'}
+          </button>
+        </form>
+      </SlideOverDrawer>
     </div>
   );
 }

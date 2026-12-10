@@ -1,328 +1,363 @@
 import { useState } from 'react';
 import { SOCIAL_PLATFORMS, type SocialPlatform } from '@brand-studio/shared';
-import { ChevronDown, ChevronUp, Link2, PauseCircle, PlayCircle, ShieldCheck, Unlink } from 'lucide-react';
-import { SocialPlatformIcon } from '../components/SocialPlatformBadge';
-import { InteractiveGuideTip, StudioPageHeader } from '../components/interactive/StudioOptionCards';
+import { CheckCircle2, ExternalLink, Link2, PauseCircle, PlayCircle, Unlink } from 'lucide-react';
+import { PLATFORM_DISPLAY_META, SocialPlatformIcon } from '../components/SocialPlatformBadge';
+import { InfoTip } from '../components/ui/InfoTip';
+import { ConfirmDialog, Field, SlideOverDrawer } from '../components/ui/StudioControls';
 import { useStudio } from '../context/StudioContext';
 
-const PLATFORM_GUIDES: Record<SocialPlatform, { hint: string; steps: string }> = {
+const PLATFORM_GUIDE_STEPS: Record<
+  SocialPlatform,
+  { idHelp: string; linkLabel: string; linkUrl: string; idPlaceholder: string }
+> = {
   instagram: {
-    hint: 'Requires an Instagram Business or Creator account linked to a Facebook Page.',
-    steps: 'Find your Instagram Business Account ID in Meta Business Suite → Settings → Accounts → Instagram Accounts.',
+    idHelp: 'Open Meta Business Suite → Settings → Instagram Accounts and copy the numeric Business Account ID.',
+    linkLabel: 'Open Meta Business Suite',
+    linkUrl: 'https://business.facebook.com/settings/',
+    idPlaceholder: 'Instagram Business Account ID',
   },
   facebook: {
-    hint: 'Publishes feed posts, carousels, and Reels to your brand Facebook Page.',
-    steps: 'Open your Facebook Page → About → Page Transparency to copy the numeric Page ID.',
+    idHelp: 'Open your Facebook Page → About → Page Transparency to copy your numeric Page ID.',
+    linkLabel: 'Open Facebook Pages',
+    linkUrl: 'https://www.facebook.com/pages/',
+    idPlaceholder: 'Facebook Page ID',
   },
   linkedin: {
-    hint: 'Supports Feed & Carousel posts. LinkedIn Company Pages require Community Management API approval; personal profiles use urn:li:person:...',
-    steps: 'Copy your Member/Org URN from LinkedIn OAuth / API inspector (e.g. urn:li:person:abc123).',
+    idHelp: 'Use your personal URN (urn:li:person:...) until Company Page Community Management approval is active.',
+    linkLabel: 'Open LinkedIn Developers',
+    linkUrl: 'https://www.linkedin.com/developers/',
+    idPlaceholder: 'urn:li:person:... or Org URN',
   },
   youtube: {
-    hint: 'Uploads 9:16 Reels as YouTube Shorts automatically when connected.',
-    steps: 'Add a Refresh Token so Brand Studio can renew access automatically without asking you to reconnect every hour.',
+    idHelp: 'Copy your YouTube Channel ID from YouTube Studio → Customization → Basic info. Add a Refresh Token so access renews automatically.',
+    linkLabel: 'Open YouTube Studio',
+    linkUrl: 'https://studio.youtube.com/',
+    idPlaceholder: 'YouTube Channel ID (UC...)',
   },
   pinterest: {
-    hint: 'Creates visual Pins linked directly to your Shopify product or website URL.',
-    steps: 'Copy the Board ID from your Pinterest board URL or API. Choose Trial Sandbox until Pinterest approves Standard access.',
+    idHelp: 'Open the target Pinterest board and copy its Board ID. Use Trial Sandbox until Pinterest approves Standard mode.',
+    linkLabel: 'Open Pinterest',
+    linkUrl: 'https://www.pinterest.com/',
+    idPlaceholder: 'Pinterest Username / Account ID',
   },
   google_business: {
-    hint: 'Publishes offer updates and photos to your local Google Maps branch listings.',
-    steps: 'Enter your GBP Account or Location ID(s). Multiple branch location IDs can be comma-separated.',
+    idHelp: 'Enter your Google Business Account ID or comma-separated Location IDs for your branches.',
+    linkLabel: 'Open Google Business Profile',
+    linkUrl: 'https://business.google.com/',
+    idPlaceholder: 'accounts/... or location IDs',
   },
 };
 
 export default function SocialAccountsPage() {
-  const { visibleBrands, activeBrand, connections, can, updateBrand, connectSocial, disconnectSocial } = useStudio();
+  const { visibleBrands, activeBrand, connections, can, showHelpIcons, showToast, updateBrand, connectSocial, disconnectSocial } =
+    useStudio();
   const brand = activeBrand ?? visibleBrands[0];
-  const [openPlatform, setOpenPlatform] = useState<SocialPlatform | null>(null);
-  const [inputs, setInputs] = useState<
-    Record<
-      string,
-      {
-        label: string;
-        accountId: string;
-        token: string;
-        boardId: string;
-        mode: 'standard' | 'trial';
-        refreshToken: string;
-        clientId: string;
-        clientSecret: string;
-      }
-    >
-  >({});
+
+  const [drawerPlatform, setDrawerPlatform] = useState<SocialPlatform | null>(null);
+  const [confirmPauseOpen, setConfirmPauseOpen] = useState(false);
+
+  const [label, setLabel] = useState('');
+  const [accountId, setAccountId] = useState('');
+  const [token, setToken] = useState('');
+  const [boardId, setBoardId] = useState('');
+  const [mode, setMode] = useState<'standard' | 'trial'>('standard');
+  const [refreshToken, setRefreshToken] = useState('');
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
 
   if (!brand) return null;
   const brandConns = connections[brand.id] ?? [];
   const paused = Boolean(brand.publishingPaused);
 
-  function save(platform: SocialPlatform) {
-    const entry = inputs[platform] ?? {
-      label: '',
-      accountId: '',
-      token: '',
-      boardId: '',
-      mode: 'standard' as const,
-      refreshToken: '',
-      clientId: '',
-      clientSecret: '',
-    };
-    if (!entry.accountId.trim() || entry.token.trim().length < 16) return;
-    if (platform === 'pinterest' && !entry.boardId.trim()) return;
-    const isGoogle = platform === 'youtube' || platform === 'google_business';
-    connectSocial(brand.id, platform, entry.label.trim(), entry.accountId.trim(), entry.token.trim(), {
-      ...(platform === 'pinterest' ? { boardId: entry.boardId.trim(), mode: entry.mode } : {}),
-      ...(isGoogle && entry.refreshToken.trim() ? { refreshToken: entry.refreshToken.trim() } : {}),
-      ...(isGoogle && entry.clientId.trim() ? { clientId: entry.clientId.trim() } : {}),
-      ...(isGoogle && entry.clientSecret.trim() ? { clientSecret: entry.clientSecret.trim() } : {}),
-    });
-    setInputs((prev) => ({
-      ...prev,
-      [platform]: {
-        label: '',
-        accountId: '',
-        token: '',
-        boardId: '',
-        mode: entry.mode,
-        refreshToken: '',
-        clientId: '',
-        clientSecret: '',
-      },
-    }));
-    setOpenPlatform(null);
+  function openDrawer(platform: SocialPlatform) {
+    const existing = brandConns.find((c) => c.platform === platform);
+    setLabel(existing?.accountLabel ?? '');
+    setAccountId(existing?.accountId ?? '');
+    setBoardId(existing?.boardId ?? '');
+    setMode(existing?.mode === 'trial' ? 'trial' : 'standard');
+    setToken('');
+    setRefreshToken('');
+    setClientId('');
+    setClientSecret('');
+    setDrawerPlatform(platform);
   }
 
+  function saveConnection(e: React.FormEvent) {
+    e.preventDefault();
+    if (!drawerPlatform) return;
+    if (!accountId.trim() || token.trim().length < 16) return;
+    if (drawerPlatform === 'pinterest' && !boardId.trim()) return;
+    const isGoogle = drawerPlatform === 'youtube' || drawerPlatform === 'google_business';
+    connectSocial(brand.id, drawerPlatform, label.trim(), accountId.trim(), token.trim(), {
+      ...(drawerPlatform === 'pinterest' ? { boardId: boardId.trim(), mode } : {}),
+      ...(isGoogle && refreshToken.trim() ? { refreshToken: refreshToken.trim() } : {}),
+      ...(isGoogle && clientId.trim() ? { clientId: clientId.trim() } : {}),
+      ...(isGoogle && clientSecret.trim() ? { clientSecret: clientSecret.trim() } : {}),
+    });
+    showToast({ message: `Connected ${PLATFORM_DISPLAY_META[drawerPlatform].label} for ${brand.name}.` });
+    setDrawerPlatform(null);
+  }
+
+  const drawerMeta = drawerPlatform ? PLATFORM_DISPLAY_META[drawerPlatform] : null;
+  const drawerGuide = drawerPlatform ? PLATFORM_GUIDE_STEPS[drawerPlatform] : null;
+  const drawerConn = drawerPlatform ? brandConns.find((c) => c.platform === drawerPlatform) : undefined;
+  const isGoogleDrawer = drawerPlatform === 'youtube' || drawerPlatform === 'google_business';
+
   return (
-    <div className="space-y-8">
-      <StudioPageHeader
-        title={`Social Accounts — ${brand.name}`}
-        subtitle={`Each brand keeps its own isolated OAuth tokens inside server-only storage (brands/${brand.id}/socialSecrets). Open any channel below to configure or rotate tokens.`}
-        brandColor={brand.creative.primaryColor}
-        actions={
-          can('manage_connections', brand.id) ? (
-            <button
-              type="button"
-              onClick={() => updateBrand(brand.id, { publishingPaused: !paused })}
-              className={`inline-flex items-center gap-2 rounded-2xl border px-4 py-2.5 text-xs font-extrabold transition ${
-                paused
-                  ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
-                  : 'border-emerald-300 bg-emerald-50 text-emerald-950 hover:bg-emerald-100'
-              }`}
-            >
-              {paused ? <PauseCircle className="h-4 w-4 text-amber-700" /> : <PlayCircle className="h-4 w-4 text-emerald-700" />}
-              {paused ? 'Auto-Publishing: PAUSED (Safe Mode)' : 'Auto-Publishing: ACTIVE'}
-            </button>
-          ) : undefined
-        }
-      />
-
-      {paused ? (
-        <div className="rounded-3xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-950 flex items-start gap-3">
-          <ShieldCheck className="h-5 w-5 shrink-0 text-amber-700 mt-0.5" />
-          <div>
-            <strong>Safe Lock Active for {brand.name}:</strong> You can safely connect or test OAuth tokens below without any risk of double-posting — both the scheduler and <strong>Publish Now</strong> stay paused until you click Auto-Publishing: ACTIVE.
+    <div className="space-y-6">
+      {/* Auto-posting pause bar */}
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-stone-200 bg-white p-6">
+        <div>
+          <div className="flex items-center gap-1">
+            <h2 className="text-lg font-extrabold text-slate-900">
+              Posting for {brand.name}: {paused ? 'Paused' : 'On'}
+            </h2>
+            <InfoTip helpId="settings.pausePosting" label="Pause posting" visible={showHelpIcons} />
           </div>
+          <p className="mt-1 text-sm text-slate-600">
+            {paused
+              ? 'Safe mode is on — nothing publishes automatically while you test accounts.'
+              : 'Approved scheduled posts publish automatically at their set times.'}
+          </p>
         </div>
-      ) : (
-        <div className="rounded-3xl border border-emerald-200 bg-emerald-50/60 p-4 text-xs text-emerald-950">
-          <strong>Auto-Publishing is ACTIVE:</strong> Approved non-manual posts for {brand.name} will publish automatically at their scheduled IST slots. Click the toggle button top-right to pause safely anytime.
-        </div>
-      )}
 
-      <div className="grid gap-5 md:grid-cols-2">
+        {can('manage_connections', brand.id) && (
+          <button
+            type="button"
+            onClick={() => {
+              if (!paused) {
+                setConfirmPauseOpen(true);
+              } else {
+                updateBrand(brand.id, { publishingPaused: false });
+                showToast({ message: `Auto-posting turned back on for ${brand.name}.` });
+              }
+            }}
+            className={`inline-flex min-h-11 items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-bold transition ${
+              paused
+                ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
+                : 'border-emerald-300 bg-emerald-50 text-emerald-950 hover:bg-emerald-100'
+            }`}
+          >
+            {paused ? <PauseCircle className="h-4 w-4 text-amber-700" /> : <PlayCircle className="h-4 w-4 text-emerald-700" />}
+            {paused ? 'Auto-Publishing: PAUSED (Resume)' : 'Auto-Publishing: ACTIVE (Pause)'}
+          </button>
+        )}
+      </div>
+
+      {/* 1-Row-Per-Platform Clean List */}
+      <div className="divide-y divide-stone-100 overflow-hidden rounded-3xl border border-stone-200 bg-white">
         {SOCIAL_PLATFORMS.map((platform) => {
+          const meta = PLATFORM_DISPLAY_META[platform];
           const conn = brandConns.find((c) => c.platform === platform);
-          const draft = inputs[platform] ?? {
-            label: '',
-            accountId: '',
-            token: '',
-            boardId: '',
-            mode: 'standard' as const,
-            refreshToken: '',
-            clientId: '',
-            clientSecret: '',
-          };
-          const platformTitle = platform === 'google_business' ? 'Google Business Profile' : platform;
-          const isGoogle = platform === 'youtube' || platform === 'google_business';
-          const isExpanded = openPlatform === platform || !conn?.connected;
-          const guide = PLATFORM_GUIDES[platform];
+          const needsReconnect = Boolean(conn?.connected && typeof conn.daysLeft === 'number' && conn.daysLeft <= 7);
 
           return (
-            <div key={platform} className="rounded-3xl border border-stone-200 bg-white p-6 space-y-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-stone-100 text-slate-800">
-                    <SocialPlatformIcon platform={platform} className="h-5 w-5" />
-                  </span>
-                  <div>
-                    <h2 className="text-base font-extrabold capitalize text-slate-900">{platformTitle}</h2>
-                    <p className="text-xs text-slate-500">{guide.hint}</p>
-                  </div>
-                </div>
-                <span
-                  className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-bold uppercase ${
-                    conn?.connected
-                      ? typeof conn.daysLeft === 'number' && conn.daysLeft <= 7
-                        ? 'bg-amber-100 text-amber-900'
-                        : 'bg-emerald-100 text-emerald-800'
-                      : 'bg-stone-100 text-slate-600'
-                  }`}
-                >
-                  {conn?.connected
-                    ? typeof conn.daysLeft === 'number' && conn.daysLeft <= 7
-                      ? `Expires in ${conn.daysLeft}d`
-                      : 'Connected'
-                    : 'Not connected'}
+            <div key={platform} className="flex flex-wrap items-center justify-between gap-4 px-6 py-5">
+              <div className="flex items-center gap-4">
+                <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-stone-50 border border-stone-200">
+                  <SocialPlatformIcon platform={platform} className={`h-5 w-5 ${meta.iconBgClass}`} />
                 </span>
+                <div>
+                  <p className="text-base font-extrabold text-slate-900">{meta.label}</p>
+                  <p className="text-sm text-slate-500">
+                    {conn?.connected
+                      ? `${conn.accountLabel || conn.accountId} · token ••••${conn.lastFour}`
+                      : 'Not connected yet'}
+                  </p>
+                </div>
               </div>
 
-              {conn?.connected && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200/80 bg-emerald-50/60 px-4 py-3 text-xs text-emerald-950">
-                  <div>
-                    <p className="font-bold">
-                      {conn.accountLabel || 'Connected Account'} ({conn.accountId})
-                    </p>
-                    <p className="text-emerald-800">
-                      Token ending ••••{conn.lastFour}
-                      {conn.boardId ? ` · Board ${conn.boardId}` : ''}
-                    </p>
-                  </div>
+              <div className="flex items-center gap-3">
+                <span
+                  className={`rounded-full border px-3 py-1 text-xs font-bold ${
+                    needsReconnect
+                      ? 'border-amber-200 bg-amber-50 text-amber-900'
+                      : conn?.connected
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : 'border-stone-200 bg-stone-100 text-slate-600'
+                  }`}
+                >
+                  {needsReconnect
+                    ? `Needs reconnect (${conn?.daysLeft}d)`
+                    : conn?.connected
+                      ? 'Connected'
+                      : 'Not connected'}
+                </span>
+
+                <span className="inline-flex items-center gap-0.5">
                   <button
                     type="button"
-                    onClick={() => setOpenPlatform(openPlatform === platform ? null : platform)}
-                    className="inline-flex items-center gap-1 rounded-xl border border-emerald-300 bg-white px-3 py-1.5 font-bold text-emerald-900 hover:bg-emerald-100"
+                    onClick={() => openDrawer(platform)}
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-4 py-2 text-sm font-bold text-slate-800 hover:bg-stone-50"
                   >
-                    {openPlatform === platform ? (
-                      <>
-                        Hide Form <ChevronUp className="h-3.5 w-3.5" />
-                      </>
-                    ) : (
-                      <>
-                        Update / Disconnect <ChevronDown className="h-3.5 w-3.5" />
-                      </>
-                    )}
+                    <Link2 className="h-4 w-4 text-teal-700" />
+                    {conn?.connected ? 'Manage' : 'Connect'}
                   </button>
-                </div>
-              )}
-
-              {isExpanded && (
-                <div className="studio-animate-in space-y-3 pt-1 text-xs">
-                  <InteractiveGuideTip prompt={`Where do I get ${platformTitle} credentials?`}>
-                    {guide.steps}
-                  </InteractiveGuideTip>
-
-                  <input
-                    placeholder="Account / Page label (e.g. @akrutisarees)"
-                    value={draft.label}
-                    onChange={(e) => setInputs((p) => ({ ...p, [platform]: { ...draft, label: e.target.value } }))}
-                    className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
-                  />
-                  <input
-                    placeholder={
-                      platform === 'linkedin'
-                        ? 'Personal Profile URN (urn:li:person:...) or Org URN'
-                        : platform === 'instagram'
-                          ? 'Instagram Business Account ID'
-                          : platform === 'facebook'
-                            ? 'Facebook Page ID'
-                            : platform === 'youtube'
-                              ? 'YouTube Channel ID'
-                              : platform === 'google_business'
-                                ? 'GBP Account or Location ID(s) (accounts/... or comma-separated locations)'
-                                : 'Pinterest Username / Account ID'
-                    }
-                    value={draft.accountId}
-                    onChange={(e) => setInputs((p) => ({ ...p, [platform]: { ...draft, accountId: e.target.value } }))}
-                    className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
-                  />
-
-                  {isGoogle && (
-                    <div className="space-y-2.5 rounded-2xl border border-stone-200 bg-stone-50/70 p-3.5">
-                      <p className="font-bold text-slate-700">Google Long-Lived Refresh Credentials (Optional)</p>
-                      <input
-                        type="password"
-                        placeholder="Refresh Token (recommended for auto-refresh)"
-                        value={draft.refreshToken}
-                        onChange={(e) =>
-                          setInputs((p) => ({ ...p, [platform]: { ...draft, refreshToken: e.target.value } }))
-                        }
-                        className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2"
-                      />
-                      <div className="grid grid-cols-2 gap-2.5">
-                        <input
-                          placeholder="OAuth Client ID (optional)"
-                          value={draft.clientId}
-                          onChange={(e) => setInputs((p) => ({ ...p, [platform]: { ...draft, clientId: e.target.value } }))}
-                          className="rounded-xl border border-stone-300 bg-white px-3 py-2"
-                        />
-                        <input
-                          type="password"
-                          placeholder="OAuth Client Secret (optional)"
-                          value={draft.clientSecret}
-                          onChange={(e) =>
-                            setInputs((p) => ({ ...p, [platform]: { ...draft, clientSecret: e.target.value } }))
-                          }
-                          className="rounded-xl border border-stone-300 bg-white px-3 py-2"
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {platform === 'pinterest' && (
-                    <div className="grid grid-cols-3 gap-2.5">
-                      <input
-                        required
-                        placeholder="Pinterest Board ID (required)"
-                        value={draft.boardId}
-                        onChange={(e) => setInputs((p) => ({ ...p, [platform]: { ...draft, boardId: e.target.value } }))}
-                        className="col-span-2 rounded-xl border border-stone-300 px-3.5 py-2.5"
-                      />
-                      <select
-                        aria-label="Pinterest API mode"
-                        value={draft.mode}
-                        onChange={(e) =>
-                          setInputs((p) => ({ ...p, [platform]: { ...draft, mode: e.target.value as 'standard' | 'trial' } }))
-                        }
-                        className="rounded-xl border border-stone-300 bg-white px-2.5 py-2.5"
-                      >
-                        <option value="standard">Standard</option>
-                        <option value="trial">Trial Sandbox</option>
-                      </select>
-                    </div>
-                  )}
-
-                  <input
-                    type="password"
-                    placeholder="Access token / OAuth credential"
-                    value={draft.token}
-                    onChange={(e) => setInputs((p) => ({ ...p, [platform]: { ...draft, token: e.target.value } }))}
-                    className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
-                  />
-
-                  <div className="flex flex-wrap gap-2.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => save(platform)}
-                      className="inline-flex items-center gap-1.5 rounded-2xl bg-teal-700 px-4 py-2.5 font-bold text-white hover:bg-teal-800"
-                    >
-                      <Link2 className="h-4 w-4" /> {conn?.connected ? 'Replace Token' : 'Connect'}
-                    </button>
-                    {conn?.connected && (
-                      <button
-                        type="button"
-                        onClick={() => disconnectSocial(brand.id, platform)}
-                        className="inline-flex items-center gap-1.5 rounded-2xl border border-stone-300 px-4 py-2.5 font-bold text-slate-700 hover:bg-stone-50"
-                      >
-                        <Unlink className="h-4 w-4" /> Disconnect
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
+                  <InfoTip helpId="settings.connectAccount" label={`Connect ${meta.label}`} visible={showHelpIcons} />
+                </span>
+              </div>
             </div>
           );
         })}
       </div>
+
+      {/* 3-Step Guided Connection Drawer */}
+      <SlideOverDrawer
+        open={Boolean(drawerPlatform)}
+        title={drawerMeta ? `${drawerConn?.connected ? 'Manage' : 'Connect'} ${drawerMeta.label}` : 'Connect account'}
+        subtitle={`Tokens are stored securely for ${brand.name} only and never displayed after saving.`}
+        onClose={() => setDrawerPlatform(null)}
+      >
+        {drawerPlatform && drawerGuide && (
+          <form onSubmit={saveConnection} className="space-y-6">
+            <div className="rounded-2xl border border-stone-200 bg-stone-50 p-4 space-y-2">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-teal-800">Step 1 · Find your account ID</p>
+              <p className="text-sm text-slate-700">{drawerGuide.idHelp}</p>
+              <a
+                href={drawerGuide.linkUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 text-sm font-bold text-teal-800 hover:underline"
+              >
+                {drawerGuide.linkLabel} <ExternalLink className="h-4 w-4" />
+              </a>
+            </div>
+
+            <div className="space-y-4">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-teal-800">Step 2 · Paste credentials</p>
+
+              <Field label="Account / Page name" helpId="settings.connectAccount" showHelpIcons={showHelpIcons}>
+                <input
+                  value={label}
+                  onChange={(e) => setLabel(e.target.value)}
+                  placeholder={`e.g. ${brand.handle || brand.name}`}
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                />
+              </Field>
+
+              <Field label="Account / Channel ID" helpId="settings.connectAccount" showHelpIcons={showHelpIcons}>
+                <input
+                  required
+                  value={accountId}
+                  onChange={(e) => setAccountId(e.target.value)}
+                  placeholder={drawerGuide.idPlaceholder}
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                />
+              </Field>
+
+              {drawerPlatform === 'pinterest' && (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Pinterest Board ID" helpId="settings.connectAccount" showHelpIcons={showHelpIcons}>
+                    <input
+                      required
+                      value={boardId}
+                      onChange={(e) => setBoardId(e.target.value)}
+                      placeholder="Board ID"
+                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                    />
+                  </Field>
+                  <Field label="Pinterest API Mode" helpId="settings.connectAccount" showHelpIcons={showHelpIcons}>
+                    <select
+                      aria-label="Pinterest API mode"
+                      value={mode}
+                      onChange={(e) => setMode(e.target.value as 'standard' | 'trial')}
+                      className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
+                    >
+                      <option value="standard">Standard</option>
+                      <option value="trial">Trial Sandbox</option>
+                    </select>
+                  </Field>
+                </div>
+              )}
+
+              {isGoogleDrawer && (
+                <div className="space-y-4 rounded-2xl border border-stone-200 bg-stone-50 p-4">
+                  <Field label="Refresh Token (recommended)" helpId="settings.connectAccount" showHelpIcons={showHelpIcons}>
+                    <input
+                      type="password"
+                      value={refreshToken}
+                      onChange={(e) => setRefreshToken(e.target.value)}
+                      placeholder="Auto-renews access token"
+                      className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
+                    />
+                  </Field>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <input
+                      placeholder="OAuth Client ID (optional)"
+                      value={clientId}
+                      onChange={(e) => setClientId(e.target.value)}
+                      className="rounded-xl border border-stone-300 bg-white px-3 py-2"
+                    />
+                    <input
+                      type="password"
+                      placeholder="OAuth Client Secret (optional)"
+                      value={clientSecret}
+                      onChange={(e) => setClientSecret(e.target.value)}
+                      className="rounded-xl border border-stone-300 bg-white px-3 py-2"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <Field
+                label="Access token (at least 16 characters)"
+                helpId="settings.connectAccount"
+                showHelpIcons={showHelpIcons}
+              >
+                <input
+                  required
+                  type="password"
+                  minLength={16}
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
+                  placeholder="Paste access token..."
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                />
+              </Field>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-200 pt-4">
+              {drawerConn?.connected ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    disconnectSocial(brand.id, drawerPlatform);
+                    showToast({ message: `Disconnected ${drawerMeta?.label} for ${brand.name}.` });
+                    setDrawerPlatform(null);
+                  }}
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-bold text-rose-800 hover:bg-rose-100"
+                >
+                  <Unlink className="h-4 w-4" /> Disconnect
+                </button>
+              ) : (
+                <span />
+              )}
+
+              <button
+                type="submit"
+                className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-teal-800"
+              >
+                <CheckCircle2 className="h-4 w-4" /> Save &amp; Connect
+              </button>
+            </div>
+          </form>
+        )}
+      </SlideOverDrawer>
+
+      {/* Confirmation before pausing auto-posting */}
+      <ConfirmDialog
+        open={confirmPauseOpen}
+        tone="amber"
+        title={`Pause auto-posting for ${brand.name}?`}
+        message="Scheduled posts will not go out automatically while paused. Nothing is deleted, and you can switch posting back on anytime."
+        confirmLabel="Yes, pause posting"
+        onCancel={() => setConfirmPauseOpen(false)}
+        onConfirm={() => {
+          updateBrand(brand.id, { publishingPaused: true });
+          setConfirmPauseOpen(false);
+          showToast({ message: `Auto-posting paused for ${brand.name}.` });
+        }}
+      />
     </div>
   );
 }

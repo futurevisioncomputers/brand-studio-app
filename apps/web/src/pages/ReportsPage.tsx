@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   SOCIAL_PLATFORMS,
   aggregatePostInsights,
@@ -9,13 +9,20 @@ import {
 import {
   BarChart3,
   CheckCircle2,
-  Mail,
+  ExternalLink,
+  Eye,
+  Inbox,
+  MoreHorizontal,
+  MousePointerClick,
   Printer,
   RefreshCw,
   Repeat2,
   Sparkles,
+  Table2,
 } from 'lucide-react';
-import { InteractiveGuideTip } from '../components/interactive/StudioOptionCards';
+import { PLATFORM_DISPLAY_META } from '../components/SocialPlatformBadge';
+import { BrandAvatar } from '../components/ui/BrandAvatar';
+import { InfoTip } from '../components/ui/InfoTip';
 import { useStudio } from '../context/StudioContext';
 
 const FORMATS: SocialFormat[] = ['feed', 'carousel', 'story', 'reel'];
@@ -29,34 +36,23 @@ export default function ReportsPage() {
     trackedLinks,
     enquiries,
     festivals,
-    connections,
     reportSnapshots,
     can,
+    showHelpIcons,
+    showToast,
     updateBrand,
     syncBrandInsights,
     generateMonthlyReport,
-    saveReportEmailConfig,
+    syncBrandToGoogleSheets,
     recycleWinnerPost,
   } = useStudio();
 
   const brand = activeBrand ?? visibleBrands[0];
   const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7));
-  const [busyAction, setBusyAction] = useState<'sync' | 'snapshot' | 'email' | 'save-email' | null>(null);
+  const [busyAction, setBusyAction] = useState<'sync' | 'snapshot' | 'sheets' | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const [recipientsInput, setRecipientsInput] = useState('');
-  const [emailMode, setEmailMode] = useState<'none' | 'resend' | 'webhook'>('none');
-  const [endpointUrl, setEndpointUrl] = useState('');
-  const [apiKey, setApiKey] = useState('');
-  const [fromEmail, setFromEmail] = useState('');
-
-  const recipientsSyncKey = brand?.reportRecipients?.join(', ') ?? '';
-  useEffect(() => {
-    setRecipientsInput(recipientsSyncKey);
-    setFeedback(null);
-    setErrorMsg(null);
-  }, [brand?.id, recipientsSyncKey]);
 
   if (!brand) return null;
 
@@ -69,29 +65,39 @@ export default function ReportsPage() {
     .filter((s) => s.brandId === brand.id)
     .sort((a, b) => b.month.localeCompare(a.month));
 
-  const backlinksCount = brandArticles.reduce((sum, a) => sum + Object.keys(a.syndicationLinks).length, 0);
   const totalClicks = brandLinks.reduce((sum, l) => sum + l.clicks, 0);
   const convertedEnquiries = brandEnquiries.filter((e) => e.status === 'converted').length;
-  const connectedCount = (connections[brand.id] ?? []).filter((c) => c.connected).length;
   const quota = computePackageQuota(brand, posts, articles, selectedMonth);
   const insights = aggregatePostInsights(brandPosts, brand.creative.rulebook.schedule.timezone || 'Asia/Kolkata');
 
   const canManageSettings = can('edit_brand_settings', brand.id);
-  const canManageConnections = can('manage_connections', brand.id);
   const currentTimes = brand.creative.rulebook.schedule.exactTimes ?? [];
   const bestSlotAlreadyApplied = Boolean(insights.bestTimeSlot && currentTimes.includes(insights.bestTimeSlot));
 
   const byFormat = FORMATS.map((f) => ({
-    format: f,
+    format: f === 'feed' ? 'Picture' : f,
     count: brandPosts.filter((p) => p.format === f).length,
   }));
   const maxFormat = Math.max(...byFormat.map((x) => x.count), 1);
 
   const byPlatform = SOCIAL_PLATFORMS.map((p) => ({
-    platform: p,
+    platform: PLATFORM_DISPLAY_META[p].label,
     count: brandPosts.filter((post) => post.platforms.includes(p)).length,
   }));
   const maxPlatform = Math.max(...byPlatform.map((x) => x.count), 1);
+
+  // Previous month snapshot comparison (if one exists)
+  const prevMonthDate = new Date(`${selectedMonth}-01T00:00:00Z`);
+  prevMonthDate.setUTCMonth(prevMonthDate.getUTCMonth() - 1);
+  const prevMonthKey = prevMonthDate.toISOString().slice(0, 7);
+  const prevSnapshot = brandSnapshots.find((s) => s.month === prevMonthKey);
+
+  function deltaLabel(current: number, previous?: number): string | null {
+    if (typeof previous !== 'number') return null;
+    const diff = current - previous;
+    if (diff === 0) return 'Same as last month';
+    return `${diff > 0 ? '↑ +' : '↓ '}${diff} vs last month`;
+  }
 
   async function handleSyncInsights() {
     setBusyAction('sync');
@@ -99,36 +105,27 @@ export default function ReportsPage() {
     setErrorMsg(null);
     try {
       const res = await syncBrandInsights(brand.id);
-      const errNote = res.errors.length ? ` (${res.errors.length} error: ${res.errors[0].error})` : '';
-      setFeedback(
-        `Scanned ${res.scannedPosts} published post(s): synced ${res.metricsSynced} metric set(s) across ${res.updatedPosts} post(s).${errNote}`,
-      );
+      const msg = `Refreshed ${res.metricsSynced} metric(s) across ${res.updatedPosts} post(s).`;
+      setFeedback(msg);
+      showToast({ message: msg });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to sync insights.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to refresh numbers.');
     } finally {
       setBusyAction(null);
     }
   }
 
-  async function handleGenerateSnapshot(sendEmail: boolean) {
-    setBusyAction(sendEmail ? 'email' : 'snapshot');
+  async function handleGenerateSnapshot() {
+    setBusyAction('snapshot');
     setFeedback(null);
     setErrorMsg(null);
     try {
-      const { snapshot, emailError } = await generateMonthlyReport(brand.id, selectedMonth, sendEmail);
-      if (sendEmail && emailError) {
-        setErrorMsg(`Snapshot ${snapshot.month} saved, but email failed: ${emailError}`);
-      } else if (sendEmail) {
-        const emailNote =
-          snapshot.emailStatus === 'sent'
-            ? `Emailed to ${(snapshot.emailedTo ?? []).join(', ')}.`
-            : 'Email skipped because Resend/Webhook delivery is not configured yet.';
-        setFeedback(`Saved report snapshot ${snapshot.month}. ${emailNote}`);
-      } else {
-        setFeedback(`Saved monthly report snapshot for ${snapshot.month}.`);
-      }
+      const { snapshot } = await generateMonthlyReport(brand.id, selectedMonth, false);
+      const msg = `Saved monthly report snapshot for ${snapshot.month}.`;
+      setFeedback(msg);
+      showToast({ message: msg });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to generate monthly snapshot.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save monthly report.');
     } finally {
       setBusyAction(null);
     }
@@ -145,54 +142,27 @@ export default function ReportsPage() {
           ...rb,
           version: rb.version + 1,
           updatedAt: new Date().toISOString(),
-          schedule: {
-            ...rb.schedule,
-            exactTimes: nextTimes,
-          },
+          schedule: { ...rb.schedule, exactTimes: nextTimes },
         },
       },
     });
-    setFeedback(`Added ${insights.bestTimeSlot} to ${brand.name} Rulebook v${rb.version + 1}.`);
-    setErrorMsg(null);
+    const msg = `Added ${insights.bestTimeSlot} to ${brand.name} rules (v${rb.version + 1}).`;
+    setFeedback(msg);
+    showToast({ message: msg });
   }
 
-  async function handleSaveEmailConfig(e: React.FormEvent) {
-    e.preventDefault();
-    setBusyAction('save-email');
-    setFeedback(null);
-    setErrorMsg(null);
-    try {
-      const recipients = recipientsInput
-        .split(/[\s,;]+/)
-        .map((r) => r.trim())
-        .filter(Boolean);
-      await saveReportEmailConfig(brand.id, {
-        recipients,
-        ...(emailMode !== 'none' ? { mode: emailMode, endpointUrl, apiKey, fromEmail } : {}),
-      });
-      setApiKey('');
-      setFeedback(`Saved ${recipients.length} client report recipient(s) for automated 1st-of-month delivery.`);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save email automation settings.');
-    } finally {
-      setBusyAction(null);
-    }
-  }
+  const postsThisMonth = quota.posts.used + quota.reels.used;
 
   return (
     <div className="space-y-8">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-stone-200 bg-white p-6 lg:p-7">
-        <div className="flex items-center gap-4">
-          <span
-            className="flex h-12 w-12 items-center justify-center rounded-2xl text-base font-black text-white shadow-xs"
-            style={{ backgroundColor: brand.creative.primaryColor }}
-          >
-            {brand.name.slice(0, 2).toUpperCase()}
-          </span>
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-stone-200 pb-6">
+        <div className="flex items-center gap-3.5">
+          <BrandAvatar brand={brand} size="lg" />
           <div>
-            <h1 className="text-2xl font-extrabold text-slate-900">Monthly ROI Report — {brand.name}</h1>
-            <p className="text-sm text-slate-500">
-              Connected platforms: {connectedCount} · Rulebook v{brand.creative.rulebook.version}
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Results — {brand.name}</h1>
+            <p className="mt-0.5 text-sm text-slate-500">
+              Reach, clicks, enquiries, and monthly deliverables in one calm view.
             </p>
           </div>
         </div>
@@ -203,50 +173,103 @@ export default function ReportsPage() {
             aria-label="Report month"
             value={selectedMonth}
             onChange={(e) => setSelectedMonth(e.target.value)}
-            className="rounded-2xl border border-stone-300 px-3.5 py-2 text-xs font-bold text-slate-800"
+            className="min-h-11 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-800"
           />
-          {canManageSettings && (
-            <>
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={handleSyncInsights}
-                title="Pull latest Reach, Engagement, and Views from connected Meta & YouTube accounts"
-                className="inline-flex items-center gap-1.5 rounded-2xl border border-stone-300 bg-white px-4 py-2 text-xs font-bold text-slate-800 hover:bg-stone-50 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-4 w-4 ${busyAction === 'sync' ? 'animate-spin' : ''}`} />
-                Sync Meta / YouTube Insights
-              </button>
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={() => handleGenerateSnapshot(false)}
-                title="Save a frozen monthly snapshot to compare growth month-over-month"
-                className="inline-flex items-center gap-1.5 rounded-2xl bg-teal-700 px-4 py-2 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-50"
-              >
-                <BarChart3 className="h-4 w-4" />
-                Generate Monthly Snapshot
-              </button>
-            </>
-          )}
-          {canManageSettings && (brand.reportRecipients?.length ?? 0) > 0 && (
+
+          <span className="inline-flex items-center gap-0.5">
             <button
               type="button"
-              disabled={busyAction !== null}
-              onClick={() => handleGenerateSnapshot(true)}
-              className="inline-flex items-center gap-1.5 rounded-2xl bg-indigo-700 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-800 disabled:opacity-50"
+              onClick={() => window.print()}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
             >
-              <Mail className="h-4 w-4" />
-              Generate & Email Client
+              <Printer className="h-4 w-4" /> Download PDF
             </button>
+            <InfoTip helpId="results.downloadPdf" label="Download PDF" visible={showHelpIcons} />
+          </span>
+
+          {canManageSettings && (
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="More report actions"
+                onClick={() => setMenuOpen((v) => !v)}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-700 hover:bg-stone-50"
+              >
+                <MoreHorizontal className="h-4 w-4" /> More
+              </button>
+
+              {menuOpen && (
+                <div className="studio-animate-in absolute right-0 z-20 mt-2 w-64 rounded-2xl border border-stone-200 bg-white p-2 shadow-xl space-y-1 text-sm">
+                  <div className="flex items-center justify-between">
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        void handleSyncInsights();
+                      }}
+                      className="flex flex-1 items-center gap-2 rounded-xl px-3 py-2 text-left font-bold text-slate-800 hover:bg-stone-100 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-4 w-4 ${busyAction === 'sync' ? 'animate-spin' : ''}`} />
+                      Refresh numbers
+                    </button>
+                    <InfoTip helpId="results.refreshNumbers" label="Refresh numbers" visible={showHelpIcons} />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        void handleGenerateSnapshot();
+                      }}
+                      className="flex flex-1 items-center gap-2 rounded-xl px-3 py-2 text-left font-bold text-slate-800 hover:bg-stone-100 disabled:opacity-50"
+                    >
+                      <BarChart3 className="h-4 w-4 text-teal-700" />
+                      Save this month’s report
+                    </button>
+                    <InfoTip helpId="results.saveSnapshot" label="Save this month’s report" visible={showHelpIcons} />
+                  </div>
+                  {brand.googleWorkspace?.spreadsheetId && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={async () => {
+                        setMenuOpen(false);
+                        setBusyAction('sheets');
+                        setErrorMsg(null);
+                        try {
+                          const summary = await syncBrandToGoogleSheets(brand.id);
+                          const msg = `Synced ${summary.reportsRows} report(s), ${summary.postsRows} post(s), and ${summary.articlesRows} article(s) to Google Sheets.`;
+                          setFeedback(msg);
+                          showToast({ message: msg });
+                        } catch (err) {
+                          setErrorMsg(err instanceof Error ? err.message : 'Google Sheets sync failed.');
+                        } finally {
+                          setBusyAction(null);
+                        }
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-bold text-slate-800 hover:bg-stone-100 disabled:opacity-50"
+                    >
+                      <Table2 className="h-4 w-4 text-emerald-700" />
+                      {busyAction === 'sheets' ? 'Syncing Google Sheets…' : 'Sync all data to Google Sheets'}
+                    </button>
+                  )}
+                  {brand.googleWorkspace?.spreadsheetUrl && (
+                    <a
+                      href={brand.googleWorkspace.spreadsheetUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex w-full items-center justify-between rounded-xl px-3 py-2 font-bold text-emerald-800 hover:bg-emerald-50"
+                    >
+                      <span>Open Google Sheet</span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
           )}
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 rounded-2xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
-          >
-            <Printer className="h-4 w-4" /> Print / Save Client ROI PDF
-          </button>
         </div>
       </div>
 
@@ -262,84 +285,84 @@ export default function ReportsPage() {
         </div>
       )}
 
-      <div className="rounded-3xl border border-stone-200 bg-white p-6 lg:p-7 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
-              <Sparkles className="h-5 w-5 text-amber-600" /> Meta & YouTube Performance + Rulebook Tuning
-            </h2>
-            <p className="mt-1 text-sm text-slate-600">{insights.recommendationNote}</p>
-          </div>
-          {canManageSettings && insights.bestTimeSlot && (
-            <button
-              type="button"
-              disabled={bestSlotAlreadyApplied}
-              onClick={handleApplyBestTime}
-              className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50 print:hidden"
-            >
-              {bestSlotAlreadyApplied
-                ? `Best Slot ${insights.bestTimeSlot} in Rulebook`
-                : `Apply Best Time (${insights.bestTimeSlot}) to Rulebook`}
-            </button>
-          )}
-        </div>
+      {/* 4 Neutral Headline Cards */}
+      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+        {[
+          {
+            label: 'Reach',
+            value: insights.totalReach.toLocaleString(),
+            delta: deltaLabel(insights.totalReach, prevSnapshot?.totalReach),
+            icon: Eye,
+          },
+          {
+            label: 'Clicks',
+            value: totalClicks.toLocaleString(),
+            delta: deltaLabel(totalClicks, prevSnapshot?.totalTrackedClicks),
+            icon: MousePointerClick,
+          },
+          {
+            label: 'Enquiries',
+            value: `${brandEnquiries.length} (${convertedEnquiries} won)`,
+            delta: deltaLabel(brandEnquiries.length, prevSnapshot?.totalEnquiries),
+            icon: Inbox,
+          },
+          {
+            label: 'Posts this month',
+            value: postsThisMonth.toString(),
+            delta: `${brandArticles.length} article(s)`,
+            icon: BarChart3,
+          },
+        ].map((card) => {
+          const Icon = card.icon;
+          return (
+            <div key={card.label} className="rounded-3xl border border-stone-200 bg-white p-6">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500">{card.label}</p>
+                <Icon className="h-5 w-5 text-slate-500" />
+              </div>
+              <p className="mt-3 text-2xl font-black text-slate-900">{card.value}</p>
+              {card.delta && <p className="mt-1 text-xs font-semibold text-slate-500">{card.delta}</p>}
+            </div>
+          );
+        })}
+      </div>
 
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-2xl bg-stone-50 p-4">
-            <p className="text-xs font-bold uppercase text-slate-500">Synced Meta Reach</p>
-            <p className="mt-1.5 text-2xl font-black text-slate-900">{insights.totalReach.toLocaleString()}</p>
-          </div>
-          <div className="rounded-2xl bg-stone-50 p-4">
-            <p className="text-xs font-bold uppercase text-slate-500">Likes, Saves & Shares</p>
-            <p className="mt-1.5 text-2xl font-black text-indigo-700">{insights.totalEngagement.toLocaleString()}</p>
-          </div>
-          <div className="rounded-2xl bg-stone-50 p-4">
-            <p className="text-xs font-bold uppercase text-slate-500">YouTube Views</p>
-            <p className="mt-1.5 text-2xl font-black text-rose-700">{insights.totalViews.toLocaleString()}</p>
-          </div>
-          <div className="rounded-2xl bg-stone-50 p-4">
-            <p className="text-xs font-bold uppercase text-slate-500">Top Format & Slot</p>
-            <p className="mt-1.5 text-xl font-black uppercase text-teal-700">
-              {insights.bestFormat ?? '—'} · {insights.bestTimeSlot ?? '—'}
-            </p>
-          </div>
+      {/* Monthly Deliverables Quota (moved from Home per Section 5.5) */}
+      <div className="rounded-3xl border border-stone-200 bg-white p-6 space-y-4">
+        <h2 className="text-base font-extrabold text-slate-900">
+          Monthly deliverables ({selectedMonth})
+        </h2>
+        <div className="grid gap-5 sm:grid-cols-3 text-sm">
+          {[
+            { label: 'Picture & Carousel Posts', item: quota.posts },
+            { label: 'Reels / Shorts', item: quota.reels },
+            { label: 'Articles', item: quota.articles },
+          ].map((row) => {
+            const pct = row.item.target > 0 ? Math.min(100, Math.round((row.item.used / row.item.target) * 100)) : 0;
+            return (
+              <div key={row.label} className="rounded-2xl border border-stone-100 bg-stone-50/70 p-4 space-y-2">
+                <div className="flex justify-between text-xs font-bold text-slate-700">
+                  <span>{row.label}</span>
+                  <span>
+                    {row.item.used} / {row.item.target}
+                  </span>
+                </div>
+                <div className="h-3 overflow-hidden rounded-full bg-stone-200">
+                  <div
+                    className="h-full rounded-full"
+                    style={{ width: `${pct}%`, backgroundColor: brand.creative.primaryColor }}
+                  />
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 
-      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-5">
-        <div className="rounded-3xl border border-stone-200 bg-white p-5">
-          <p className="text-xs font-bold text-slate-500">Posts Quota ({selectedMonth})</p>
-          <p className="mt-2 text-2xl font-black text-slate-900">
-            {quota.posts.used}/{quota.posts.target}
-          </p>
-        </div>
-        <div className="rounded-3xl border border-stone-200 bg-white p-5">
-          <p className="text-xs font-bold text-slate-500">Reels Quota ({selectedMonth})</p>
-          <p className="mt-2 text-2xl font-black text-indigo-700">
-            {quota.reels.used}/{quota.reels.target}
-          </p>
-        </div>
-        <div className="rounded-3xl border border-stone-200 bg-white p-5">
-          <p className="text-xs font-bold text-slate-500">Tracked Link Clicks</p>
-          <p className="mt-2 text-2xl font-black text-teal-700">{totalClicks}</p>
-        </div>
-        <div className="rounded-3xl border border-stone-200 bg-white p-5">
-          <p className="text-xs font-bold text-slate-500">Enquiries (Converted)</p>
-          <p className="mt-2 text-2xl font-black text-rose-700">
-            {brandEnquiries.length} <span className="text-sm font-bold text-emerald-700">({convertedEnquiries})</span>
-          </p>
-        </div>
-        <div className="rounded-3xl border border-stone-200 bg-white p-5">
-          <p className="text-xs font-bold text-slate-500">Articles & Backlinks</p>
-          <p className="mt-2 text-2xl font-black text-slate-900">
-            {brandArticles.length} <span className="text-sm font-bold text-slate-500">/ {backlinksCount} links</span>
-          </p>
-        </div>
-      </div>
-
+      {/* Charts in Brand / Neutral Colors */}
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="rounded-3xl border border-stone-200 bg-white p-6">
-          <h2 className="text-base font-extrabold text-slate-900">Content Mix by Format</h2>
+          <h2 className="text-base font-extrabold text-slate-900">Content mix by format</h2>
           <div className="mt-6 flex h-44 items-end gap-4">
             {byFormat.map((item) => {
               const pct = Math.round((item.count / maxFormat) * 100);
@@ -352,7 +375,7 @@ export default function ReportsPage() {
                       style={{ height: `${item.count ? Math.max(pct, 12) : 0}%`, backgroundColor: brand.creative.primaryColor }}
                     />
                   </div>
-                  <span className="text-xs font-bold uppercase text-slate-700">{item.format}</span>
+                  <span className="text-xs font-bold text-slate-700">{item.format}</span>
                 </div>
               );
             })}
@@ -360,12 +383,12 @@ export default function ReportsPage() {
         </div>
 
         <div className="rounded-3xl border border-stone-200 bg-white p-6">
-          <h2 className="text-base font-extrabold text-slate-900">Posts Planned per Platform</h2>
+          <h2 className="text-base font-extrabold text-slate-900">Posts by platform</h2>
           <div className="mt-5 space-y-3.5">
             {byPlatform.map((item) => (
               <div key={item.platform} className="space-y-1.5">
                 <div className="flex justify-between text-xs font-bold text-slate-700">
-                  <span className="capitalize">{item.platform}</span>
+                  <span>{item.platform}</span>
                   <span>{item.count} post(s)</span>
                 </div>
                 <div className="h-3 w-full overflow-hidden rounded-full bg-stone-100">
@@ -373,7 +396,7 @@ export default function ReportsPage() {
                     className="h-full rounded-full"
                     style={{
                       width: `${item.count ? Math.round((item.count / maxPlatform) * 100) : 0}%`,
-                      backgroundColor: brand.creative.accentColor,
+                      backgroundColor: '#0f766e',
                     }}
                   />
                 </div>
@@ -383,9 +406,33 @@ export default function ReportsPage() {
         </div>
       </div>
 
+      {/* Best Time Insight */}
+      <div className="rounded-3xl border border-stone-200 bg-white p-6 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
+              <Sparkles className="h-5 w-5 text-teal-700" /> Performance &amp; best time insight
+            </h2>
+            <p className="mt-1 text-sm text-slate-600">{insights.recommendationNote}</p>
+          </div>
+          {canManageSettings && insights.bestTimeSlot && (
+            <button
+              type="button"
+              disabled={bestSlotAlreadyApplied}
+              onClick={handleApplyBestTime}
+              className="min-h-11 rounded-xl border border-stone-300 bg-white px-4 py-2 text-xs font-bold text-slate-800 hover:bg-stone-50 disabled:opacity-50 print:hidden"
+            >
+              {bestSlotAlreadyApplied
+                ? `Best slot ${insights.bestTimeSlot} active`
+                : `Add ${insights.bestTimeSlot} to schedule`}
+            </button>
+          )}
+        </div>
+      </div>
+
       {insights.topPosts.length > 0 && (
         <div className="rounded-3xl border border-stone-200 bg-white p-6">
-          <h2 className="text-base font-extrabold text-slate-900">Top Performing Synced Posts</h2>
+          <h2 className="text-base font-extrabold text-slate-900">Top performing posts</h2>
           <div className="mt-4 overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
@@ -405,7 +452,7 @@ export default function ReportsPage() {
                   return (
                     <tr key={tp.postId} className="border-b border-stone-100">
                       <td className="py-3 pr-3 font-semibold text-slate-900">{tp.title}</td>
-                      <td className="py-3 pr-3 uppercase text-slate-600">{tp.format}</td>
+                      <td className="py-3 pr-3 capitalize text-slate-600">{tp.format}</td>
                       <td className="py-3 pr-3 text-slate-800">{tp.reach.toLocaleString()}</td>
                       <td className="py-3 pr-3 text-slate-800">{tp.engagement.toLocaleString()}</td>
                       <td className="py-3 pr-3 font-extrabold text-teal-700">{tp.score.toLocaleString()}</td>
@@ -413,11 +460,14 @@ export default function ReportsPage() {
                         <td className="py-3 print:hidden">
                           <button
                             type="button"
-                            onClick={() => recycleWinnerPost(tp.postId)}
+                            onClick={() => {
+                              recycleWinnerPost(tp.postId);
+                              showToast({ message: `Cloned "${tp.title}" as a fresh draft.` });
+                            }}
                             title={recycleEval ? `Age: ${recycleEval.ageDays}d (60d+ ideal)` : 'Clone as fresh draft'}
                             className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-3 py-1.5 font-bold text-slate-800 hover:bg-stone-50"
                           >
-                            <Repeat2 className="h-3.5 w-3.5" /> Recycle Draft
+                            <Repeat2 className="h-3.5 w-3.5" /> Re-use post
                           </button>
                         </td>
                       )}
@@ -430,11 +480,12 @@ export default function ReportsPage() {
         </div>
       )}
 
+      {/* Saved Monthly Reports */}
       <div className="rounded-3xl border border-stone-200 bg-white p-6">
-        <h2 className="text-base font-extrabold text-slate-900">Saved Monthly Report Snapshots</h2>
+        <h2 className="text-base font-extrabold text-slate-900">Saved monthly reports</h2>
         {brandSnapshots.length === 0 ? (
           <p className="mt-2 text-sm text-slate-500">
-            No monthly snapshots saved yet. Click &ldquo;Generate Monthly Snapshot&rdquo; above or wait for the automatic 1st-of-month schedule.
+            No monthly snapshots saved yet. Open the More menu above and click &ldquo;Save this month’s report&rdquo;.
           </p>
         ) : (
           <div className="mt-4 overflow-x-auto">
@@ -444,8 +495,7 @@ export default function ReportsPage() {
                   <th className="py-2.5 pr-3 font-bold">Month</th>
                   <th className="py-2.5 pr-3 font-bold">Delivery</th>
                   <th className="py-2.5 pr-3 font-bold">Reach / Views</th>
-                  <th className="py-2.5 pr-3 font-bold">Clicks & Leads</th>
-                  <th className="py-2.5 pr-3 font-bold">Best Slot</th>
+                  <th className="py-2.5 pr-3 font-bold">Clicks &amp; Leads</th>
                   <th className="py-2.5 font-bold">Email Status</th>
                 </tr>
               </thead>
@@ -462,9 +512,6 @@ export default function ReportsPage() {
                     <td className="py-3 pr-3 text-slate-700">
                       {snap.totalTrackedClicks} clicks · {snap.totalEnquiries} leads ({snap.convertedEnquiries} won)
                     </td>
-                    <td className="py-3 pr-3 font-semibold uppercase text-teal-700">
-                      {snap.bestFormat ?? '—'} {snap.bestTimeSlot ? `@ ${snap.bestTimeSlot}` : ''}
-                    </td>
                     <td className="py-3 font-semibold text-slate-600">{snap.emailStatus ?? 'snapshot_only'}</td>
                   </tr>
                 ))}
@@ -474,102 +521,18 @@ export default function ReportsPage() {
         )}
       </div>
 
-      {canManageConnections && (
-        <form onSubmit={handleSaveEmailConfig} className="rounded-3xl border border-stone-200 bg-white p-6 lg:p-7 space-y-4 print:hidden">
-          <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
-            <Mail className="h-5 w-5 text-indigo-700" /> Automated Monthly Client Email (1st of Month, 09:00 IST)
-          </h2>
-          <InteractiveGuideTip prompt="How does automated client emailing work?">
-            Snapshots always save automatically on the 1st of every month. To send formatted emails to clients automatically, add recipient emails below and choose either <strong>Resend API</strong> or a <strong>Custom HTTPS Webhook</strong> (Make, Zapier, or Google Apps Script).
-          </InteractiveGuideTip>
-
-          <div className="grid gap-4 md:grid-cols-2">
-            <label className="block text-xs font-bold text-slate-700 md:col-span-2">
-              Client Report Recipients (comma-separated emails)
-              <input
-                type="text"
-                placeholder="owner@brand.com, marketing@brand.com"
-                value={recipientsInput}
-                onChange={(e) => setRecipientsInput(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal text-slate-900"
-              />
-            </label>
-            <label className="block text-xs font-bold text-slate-700">
-              Email Delivery Channel (Optional)
-              <select
-                value={emailMode}
-                onChange={(e) => setEmailMode(e.target.value as 'none' | 'resend' | 'webhook')}
-                className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm font-normal text-slate-900"
-              >
-                <option value="none">Keep existing server config / Recipients only</option>
-                <option value="resend">Resend API (https://api.resend.com/emails)</option>
-                <option value="webhook">Custom HTTPS Webhook (Make / Zapier / Apps Script)</option>
-              </select>
-            </label>
-            {emailMode === 'webhook' && (
-              <label className="block text-xs font-bold text-slate-700">
-                Webhook HTTPS URL
-                <input
-                  type="url"
-                  placeholder="https://hook.eu2.make.com/..."
-                  value={endpointUrl}
-                  onChange={(e) => setEndpointUrl(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal text-slate-900"
-                />
-              </label>
-            )}
-            {emailMode === 'resend' && (
-              <label className="block text-xs font-bold text-slate-700">
-                From Email
-                <input
-                  type="text"
-                  placeholder="Brand Studio <reports@yourdomain.com>"
-                  value={fromEmail}
-                  onChange={(e) => setFromEmail(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal text-slate-900"
-                />
-              </label>
-            )}
-            {emailMode !== 'none' && (
-              <label className="block text-xs font-bold text-slate-700 md:col-span-2">
-                {emailMode === 'resend' ? 'Resend API Key' : 'Optional Bearer Secret Header'}
-                <input
-                  type="password"
-                  placeholder={emailMode === 'resend' ? 're_...' : 'Optional secret token'}
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal text-slate-900"
-                />
-              </label>
-            )}
-          </div>
-          <div className="flex justify-end pt-1">
-            <button
-              type="submit"
-              disabled={busyAction !== null}
-              className="rounded-2xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
-            >
-              Save Email Automation Settings
-            </button>
-          </div>
-        </form>
-      )}
-
-      <div className="rounded-3xl border border-stone-200 bg-white p-6">
-        <h2 className="text-base font-extrabold text-slate-900">Upcoming Season & Next Month Plan</h2>
-        {brandFestivals.length === 0 ? (
-          <p className="mt-2 text-sm text-slate-500">No upcoming season events configured yet.</p>
-        ) : (
+      {brandFestivals.length > 0 && (
+        <div className="rounded-3xl border border-stone-200 bg-white p-6">
+          <h2 className="text-base font-extrabold text-slate-900">Upcoming seasons</h2>
           <ul className="mt-3 space-y-2 text-sm text-slate-700">
             {brandFestivals.map((f) => (
               <li key={f.id}>
-                <strong>{f.date}</strong> — <strong>{f.name}</strong> (+{f.extraSlots} extra festival slots)
-                {f.notes ? `: ${f.notes}` : ''}
+                <strong>{f.date}</strong> — <strong>{f.name}</strong> (+{f.extraSlots} extra slots)
               </li>
             ))}
           </ul>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

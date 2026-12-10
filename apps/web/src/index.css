@@ -1,17 +1,40 @@
 @import "tailwindcss";
 
+@theme {
+  --color-canvas: #faf8f5;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f5f3ef;
+  --color-ink: #0f172a;
+  --color-ink-muted: #475569;
+  --color-brand-teal: #0f766e;
+  --radius-card: 1.25rem;
+  --radius-control: 0.75rem;
+}
+
 @layer base {
+  html,
   body {
+    overflow-x: hidden;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
     font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
-    background-color: #faf8f5;
-    color: #0f172a;
+    font-size: 14px;
     -webkit-font-smoothing: antialiased;
   }
 
   input,
   select,
   textarea {
+    font-size: 16px;
     transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+  }
+
+  @media (min-width: 640px) {
+    input,
+    select,
+    textarea {
+      font-size: 14px;
+    }
   }
 
   input:focus,

@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ROLE_LABELS, describeUserRoles } from '@brand-studio/shared';
-import { Building2, Database, LogOut, Plus, RefreshCw, RotateCcw, Terminal, UserCheck, X } from 'lucide-react';
+import { ChevronDown, HelpCircle, LogOut, Plus, Settings, UserCheck } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
+import { BrandAvatar } from './ui/BrandAvatar';
+import { InfoTip } from './ui/InfoTip';
 
 export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void }) {
   const {
@@ -14,259 +16,197 @@ export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void 
     users,
     switchDemoUser,
     can,
-    cliBridgeOnline,
-    cliBridgeUrl,
-    cliBridgeProvider,
-    cliBridgeAvailableProviders,
-    cliBridgePreferredProvider,
-    setCliBridgeUrl,
-    setCliBridgePreferredProvider,
-    checkCliBridge,
     firebaseReady,
     signOutCloud,
-    resetLocalDemo,
+    showHelpIcons,
+    setShowHelpIcons,
+    setActiveTab,
+    setSettingsSection,
   } = useStudio();
-  const [bridgePanelOpen, setBridgePanelOpen] = useState(false);
-  const [bridgeDraftUrl, setBridgeDraftUrl] = useState(cliBridgeUrl);
-  const [checkingBridge, setCheckingBridge] = useState(false);
+
+  const [profileOpen, setProfileOpen] = useState(false);
+  const profileRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!profileOpen) return;
+    function onDown(e: MouseEvent | TouchEvent) {
+      if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
+        setProfileOpen(false);
+      }
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') setProfileOpen(false);
+    }
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('touchstart', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('touchstart', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [profileOpen]);
 
   return (
-    <header className="sticky top-0 z-20 border-b border-stone-200 bg-white/95 backdrop-blur">
-      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-4 px-5 py-3.5 lg:px-8">
-        <div className="flex flex-wrap items-center gap-3.5">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-slate-900 text-sm font-black text-white shadow-xs">
+    <header className="sticky top-0 z-30 border-b border-stone-200 bg-white/95 backdrop-blur">
+      <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-2 px-4 lg:h-16 lg:px-8">
+        {/* Left: Logo + Brand Switcher */}
+        <div className="flex min-w-0 items-center gap-2.5 sm:gap-3.5">
+          <button
+            type="button"
+            onClick={() => setActiveTab('dashboard')}
+            className="flex shrink-0 items-center gap-2.5 text-left"
+          >
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-xs font-black text-white shadow-2xs">
               BS
-            </div>
-            <div>
-              <p className="text-base font-extrabold tracking-tight text-slate-900">Brand Studio</p>
-              <p className="text-xs font-medium text-slate-500">Multi-Brand Content Workspace</p>
-            </div>
-          </div>
-
-          <div className="hidden h-7 w-px bg-stone-200 sm:block" />
-
-          <label className="flex items-center gap-2.5 rounded-2xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-sm font-semibold text-slate-700 hover:border-stone-300">
-            <span
-              className="h-2.5 w-2.5 rounded-full shrink-0"
-              style={{ backgroundColor: activeBrand?.creative.primaryColor ?? '#0f172a' }}
-            />
-            <Building2 className="h-4 w-4 text-slate-500" />
-            <span className="sr-only">Active brand</span>
-            <select
-              aria-label="Active brand"
-              value={activeBrandId}
-              onChange={(e) => setActiveBrandId(e.target.value)}
-              className="bg-transparent font-bold text-slate-900 focus:outline-none focus:shadow-none"
-            >
-              {visibleBrands.length === 0 && <option value="">No Brands Assigned</option>}
-              {visibleBrands.length > 1 && <option value="all">All Allowed Brands ({visibleBrands.length})</option>}
-              {visibleBrands.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          {activeBrandRole && (
-            <span className="rounded-full border border-stone-200 bg-stone-100 px-3 py-1 text-xs font-bold text-slate-700">
-              {ROLE_LABELS[activeBrandRole]}
             </span>
-          )}
+            <span className="hidden font-extrabold tracking-tight text-slate-900 sm:inline text-base">
+              Brand Studio
+            </span>
+          </button>
+
+          <div className="hidden h-6 w-px bg-stone-200 sm:block" />
+
+          <div className="flex min-w-0 items-center gap-1">
+            <div className="flex min-w-0 items-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-2.5 py-1.5 hover:border-stone-300">
+              {activeBrand && <BrandAvatar brand={activeBrand} size="sm" />}
+              <select
+                aria-label="Active brand"
+                value={activeBrandId}
+                onChange={(e) => {
+                  if (e.target.value === '__add_brand__') {
+                    onOpenAddBrand();
+                    return;
+                  }
+                  setActiveBrandId(e.target.value);
+                }}
+                className="max-w-[150px] truncate bg-transparent text-sm font-bold text-slate-900 focus:outline-none focus:shadow-none sm:max-w-[230px]"
+              >
+                {visibleBrands.length === 0 && <option value="">No Brands Assigned</option>}
+                {visibleBrands.length > 1 && <option value="all">All Brands ({visibleBrands.length})</option>}
+                {visibleBrands.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+                {can('create_brand') && <option value="__add_brand__">+ Add new brand…</option>}
+              </select>
+            </div>
+            <InfoTip helpId="topbar.brandSwitcher" visible={showHelpIcons} className="hidden sm:inline-flex" />
+          </div>
 
           {can('create_brand') && (
             <button
               type="button"
               onClick={onOpenAddBrand}
-              className="inline-flex items-center gap-1.5 rounded-2xl bg-slate-900 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-slate-800"
+              className="hidden md:inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-stone-50"
             >
-              <Plus className="h-4 w-4" />
-              Add Brand
+              <Plus className="h-3.5 w-3.5" />
+              <span>Add brand</span>
             </button>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative">
+        {/* Right: Help (?) + Profile Menu */}
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            aria-label="Help & guides"
+            onClick={() => setActiveTab('help')}
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 text-sm font-bold text-slate-700 hover:bg-stone-50"
+          >
+            <HelpCircle className="h-4 w-4 text-teal-700" />
+            <span className="hidden sm:inline">Help</span>
+          </button>
+
+          <div ref={profileRef} className="relative">
             <button
               type="button"
-              onClick={() => {
-                setBridgeDraftUrl(cliBridgeUrl);
-                setBridgePanelOpen((v) => !v);
-              }}
-              title="Open Workspace Tools & Local AI CLI Bridge settings"
-              className={`inline-flex items-center gap-2 rounded-2xl border px-3.5 py-2 text-xs font-bold transition ${
-                cliBridgeOnline
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                  : 'border-stone-200 bg-stone-50 text-slate-700 hover:bg-stone-100'
-              }`}
+              aria-label="Account & help preferences"
+              aria-expanded={profileOpen}
+              onClick={() => setProfileOpen((v) => !v)}
+              className="inline-flex h-10 items-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3 text-sm font-bold text-slate-800 hover:bg-stone-100"
             >
-              <Terminal className="h-4 w-4" />
-              <span>
-                {cliBridgeOnline
-                  ? `CLI Bridge: Connected (${cliBridgePreferredProvider === 'auto' ? cliBridgeProvider || 'CLI' : cliBridgePreferredProvider})`
-                  : 'CLI Bridge: Offline'}
-              </span>
-              <span
-                className={`ml-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-                  firebaseReady ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'
-                }`}
-              >
-                {firebaseReady ? 'Cloud' : 'Local'}
-              </span>
+              <UserCheck className="h-4 w-4 text-teal-700" />
+              <span className="hidden max-w-[140px] truncate sm:inline">{currentUser.displayName}</span>
+              {activeBrandRole && (
+                <span className="hidden rounded-full bg-white px-2 py-0.5 text-xs font-bold text-slate-600 md:inline">
+                  {ROLE_LABELS[activeBrandRole].split(' ')[0]}
+                </span>
+              )}
+              <ChevronDown className="h-4 w-4 text-slate-500" />
             </button>
 
-            {bridgePanelOpen && (
-              <div className="studio-animate-in absolute right-0 z-30 mt-2 w-96 max-w-[92vw] rounded-3xl border border-stone-200 bg-white p-5 shadow-xl space-y-4 text-xs">
-                <div className="flex items-start justify-between gap-2">
+            {profileOpen && (
+              <div className="studio-animate-in absolute right-0 z-50 mt-2 w-80 max-w-[92vw] rounded-2xl border border-stone-200 bg-white p-4 shadow-xl space-y-3 text-sm">
+                <div className="border-b border-stone-100 pb-3">
+                  <p className="font-extrabold text-slate-900">{currentUser.displayName}</p>
+                  <p className="text-xs text-slate-500">{describeUserRoles(currentUser)}</p>
+                </div>
+
+                <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2.5">
                   <div>
-                    <p className="text-sm font-extrabold text-slate-900">Local LLM CLI Bridge & Workspace</p>
-                    <p className="mt-0.5 text-slate-500">
-                      Draft posts and articles with your local AI CLI — zero API billing.
-                    </p>
+                    <span className="block text-sm font-bold text-slate-900">Show (i) help icons</span>
+                    <span className="block text-xs text-slate-500">Plain-English explanations on controls</span>
                   </div>
-                  <button
-                    type="button"
-                    aria-label="Close bridge panel"
-                    onClick={() => setBridgePanelOpen(false)}
-                    className="rounded-lg p-1 text-slate-400 hover:bg-stone-100 hover:text-slate-700"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-
-                <div
-                  className={`flex items-center justify-between rounded-2xl border px-3.5 py-2.5 ${
-                    firebaseReady
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                      : 'border-amber-200 bg-amber-50 text-amber-950'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-2 font-bold">
-                    <Database className="h-4 w-4" />
-                    {firebaseReady ? 'Firebase Connected' : 'Local Storage Mode (Demo)'}
-                  </span>
-                  {!firebaseReady && (
-                    <button
-                      type="button"
-                      onClick={resetLocalDemo}
-                      className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-white px-2.5 py-1 font-bold text-amber-950 hover:bg-amber-100"
-                    >
-                      <RotateCcw className="h-3 w-3" /> Reset Data
-                    </button>
-                  )}
-                </div>
-
-                <div className="space-y-2.5 rounded-2xl border border-stone-200 bg-stone-50 p-3.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-slate-800">Bridge Status</span>
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                        cliBridgeOnline ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'
-                      }`}
-                    >
-                      {cliBridgeOnline
-                        ? `Online (${cliBridgePreferredProvider === 'auto' ? cliBridgeProvider || 'CLI' : cliBridgePreferredProvider})`
-                        : 'Offline'}
-                    </span>
-                  </div>
-                  <p className="text-slate-600">Start the bridge in your terminal whenever you want AI drafting:</p>
-                  <code className="block rounded-xl bg-white px-3 py-2 font-mono text-xs text-slate-800 border border-stone-200">
-                    npm run cli-bridge
-                  </code>
-                </div>
-
-                <label className="block font-bold text-slate-700">
-                  Local AI CLI Provider
-                  <select
-                    aria-label="Local AI CLI Provider"
-                    value={cliBridgePreferredProvider}
-                    onChange={(e) => setCliBridgePreferredProvider(e.target.value)}
-                    className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
-                  >
-                    <option value="auto">
-                      Auto {cliBridgeProvider ? `(default: ${cliBridgeProvider})` : '(codex -> claude -> gemini)'}
-                    </option>
-                    {(['codex', 'claude', 'gemini'] as const).map((p) => {
-                      const detected = cliBridgeAvailableProviders.includes(p);
-                      return (
-                        <option key={p} value={p}>
-                          {p} {cliBridgeOnline ? (detected ? '(detected)' : '(not on PATH)') : ''}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </label>
-
-                <label className="block font-bold text-slate-700">
-                  Local Bridge URL
                   <input
-                    value={bridgeDraftUrl}
-                    onChange={(e) => setBridgeDraftUrl(e.target.value)}
-                    placeholder="http://127.0.0.1:4319"
-                    className="mt-1.5 w-full rounded-xl border border-stone-300 px-3 py-2 text-xs font-normal"
+                    type="checkbox"
+                    aria-label="Show (i) help icons"
+                    checked={showHelpIcons}
+                    onChange={(e) => setShowHelpIcons(e.target.checked)}
+                    className="h-5 w-5 accent-teal-700"
                   />
                 </label>
 
-                <div className="flex items-center justify-end gap-2 pt-1">
+                {!firebaseReady && (
+                  <label className="block space-y-1">
+                    <span className="text-xs font-bold text-slate-600">Preview role (demo mode)</span>
+                    <select
+                      aria-label="Switch active user role"
+                      value={currentUser.uid}
+                      onChange={(e) => {
+                        switchDemoUser(e.target.value);
+                        setProfileOpen(false);
+                      }}
+                      className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
+                    >
+                      {users.map((u) => (
+                        <option key={u.uid} value={u.uid}>
+                          {u.displayName} ({describeUserRoles(u)})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                {can('manage_users') && (
                   <button
                     type="button"
-                    onClick={() => setBridgePanelOpen(false)}
-                    className="rounded-xl px-3 py-2 text-xs font-bold text-slate-600 hover:bg-stone-100"
-                  >
-                    Close
-                  </button>
-                  <button
-                    type="button"
-                    disabled={checkingBridge}
-                    onClick={async () => {
-                      setCheckingBridge(true);
-                      setCliBridgeUrl(bridgeDraftUrl);
-                      await checkCliBridge(bridgeDraftUrl);
-                      setCheckingBridge(false);
+                    onClick={() => {
+                      setSettingsSection('system');
+                      setActiveTab('settings');
+                      setProfileOpen(false);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                    className="flex w-full items-center gap-2 rounded-xl border border-stone-200 px-3 py-2 text-left text-xs font-bold text-slate-700 hover:bg-stone-50"
                   >
-                    <RefreshCw className={`h-3.5 w-3.5 ${checkingBridge ? 'animate-spin' : ''}`} />
-                    {checkingBridge ? 'Checking…' : 'Save & Test'}
+                    <Settings className="h-4 w-4 text-slate-500" />
+                    System &amp; AI bridge settings
                   </button>
-                </div>
+                )}
+
+                {firebaseReady && (
+                  <button
+                    type="button"
+                    onClick={() => void signOutCloud()}
+                    className="flex w-full items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-left text-xs font-bold text-rose-800 hover:bg-rose-100"
+                  >
+                    <LogOut className="h-4 w-4" />
+                    Sign out
+                  </button>
+                )}
               </div>
             )}
           </div>
-
-          {firebaseReady ? (
-            <div className="flex items-center gap-2.5 rounded-2xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-xs">
-              <UserCheck className="h-4 w-4 text-teal-700" />
-              <span className="font-semibold text-slate-800">
-                {currentUser.displayName} ({describeUserRoles(currentUser)})
-              </span>
-              <button
-                type="button"
-                onClick={() => void signOutCloud()}
-                className="ml-1 inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-stone-100"
-              >
-                <LogOut className="h-3.5 w-3.5" /> Sign Out
-              </button>
-            </div>
-          ) : (
-            <label className="flex items-center gap-2 rounded-2xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-xs">
-              <UserCheck className="h-4 w-4 text-teal-700" />
-              <select
-                aria-label="Switch active user role"
-                value={currentUser.uid}
-                onChange={(e) => switchDemoUser(e.target.value)}
-                className="max-w-64 bg-transparent font-semibold text-slate-800 focus:outline-none focus:shadow-none"
-              >
-                {users.map((u) => (
-                  <option key={u.uid} value={u.uid}>
-                    {u.displayName} ({describeUserRoles(u)})
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
         </div>
       </div>
     </header>

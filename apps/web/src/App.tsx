@@ -1,22 +1,23 @@
 import { useState } from 'react';
 import AddBrandModal from './components/AddBrandModal';
 import LoginScreen from './components/LoginScreen';
+import MobileNavBar from './components/MobileNavBar';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
+import { ToastBanner } from './components/ui/StudioControls';
 import { StudioProvider, useStudio } from './context/StudioContext';
 import ArticlesPage from './pages/ArticlesPage';
-import BrandSettingsPage from './pages/BrandSettingsPage';
 import CalendarQueuePage from './pages/CalendarQueuePage';
 import ComposerPage from './pages/ComposerPage';
 import DashboardPage from './pages/DashboardPage';
 import EnquiriesPage from './pages/EnquiriesPage';
 import FestivalsCatalogPage from './pages/FestivalsCatalogPage';
+import HelpPage from './pages/HelpPage';
 import LinkInBioPage from './pages/LinkInBioPage';
 import PosterQueuePage from './pages/PosterQueuePage';
 import PublicBioPage, { extractPublicBioSlug } from './pages/PublicBioPage';
 import ReportsPage from './pages/ReportsPage';
-import SocialAccountsPage from './pages/SocialAccountsPage';
-import TeamPage from './pages/TeamPage';
+import SettingsPage from './pages/SettingsPage';
 
 function StudioShell() {
   const {
@@ -31,12 +32,14 @@ function StudioShell() {
     allBrands,
     can,
     seedStarterWorkspace,
+    toast,
+    dismissToast,
   } = useStudio();
   const [addOpen, setAddOpen] = useState(false);
 
   if (authStatus === 'loading') {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-stone-50 text-xs font-bold text-slate-600">
+      <div className="flex min-h-screen items-center justify-center bg-[#faf8f5] text-sm font-bold text-slate-600">
         Connecting to Brand Studio Cloud…
       </div>
     );
@@ -65,9 +68,9 @@ function StudioShell() {
       <TopBar onOpenAddBrand={() => setAddOpen(true)} />
       <div className="mx-auto flex max-w-[1440px] flex-col lg:flex-row">
         <Sidebar />
-        <main className="flex-1 p-6 lg:p-10 space-y-8">
+        <main className="min-w-0 flex-1 p-4 pb-24 sm:p-6 sm:pb-24 lg:p-10 lg:pb-12 space-y-8">
           {cloudError && (
-            <div className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800">
+            <div className="flex items-center justify-between rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3 text-sm font-semibold text-rose-800">
               <span>{cloudError}</span>
               <button type="button" onClick={clearCloudError} className="font-extrabold underline">
                 Dismiss
@@ -75,17 +78,17 @@ function StudioShell() {
             </div>
           )}
           {firebaseReady && allBrands.length === 0 && can('manage_users') && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-teal-200 bg-teal-50 p-4 text-xs text-teal-950">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-teal-200 bg-teal-50 p-5 text-sm text-teal-950">
               <div>
                 <p className="font-extrabold">Cloud workspace is ready — no brands yet</p>
                 <p className="text-teal-800">
-                  Load Future Vision, NerdIT, Akruti Sarees & Shaurya Creation starter profiles or click Add Brand.
+                  Load Future Vision, NerdIT, Akruti Sarees &amp; Shaurya Creation starter profiles or click Add brand.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => void seedStarterWorkspace()}
-                className="rounded-xl bg-teal-700 px-3.5 py-2 font-bold text-white hover:bg-teal-800"
+                className="min-h-11 rounded-xl bg-teal-700 px-4 py-2 font-bold text-white hover:bg-teal-800"
               >
                 Seed Starter Brands
               </button>
@@ -100,11 +103,12 @@ function StudioShell() {
           {activeTab === 'festivals' && <FestivalsCatalogPage />}
           {activeTab === 'articles' && <ArticlesPage />}
           {activeTab === 'reports' && <ReportsPage />}
-          {activeTab === 'accounts' && <SocialAccountsPage />}
-          {activeTab === 'settings' && <BrandSettingsPage />}
-          {activeTab === 'team' && <TeamPage />}
+          {(activeTab === 'settings' || activeTab === 'accounts' || activeTab === 'team') && <SettingsPage />}
+          {activeTab === 'help' && <HelpPage />}
         </main>
       </div>
+      <MobileNavBar />
+      <ToastBanner toast={toast} onDismiss={dismissToast} />
       <AddBrandModal open={addOpen} onClose={() => setAddOpen(false)} />
     </div>
   );

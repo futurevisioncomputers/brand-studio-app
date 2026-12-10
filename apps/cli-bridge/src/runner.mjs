@@ -44,7 +44,7 @@ export function buildPostDraftPrompt(input) {
   const maxTags = Number(input.maxHashtags) || 12;
 
   return [
-    'You are drafting authentic multi-platform social copy for an agency client.',
+    'You are drafting high-converting multi-platform social copy using NerdIT Social Craft standards.',
     `Brand: ${input.brandName || 'Brand'} (${input.industry || 'General'})`,
     `Format: ${input.format || 'carousel'}`,
     `Campaign / Post Title: ${input.title || 'New Campaign'}`,
@@ -53,10 +53,11 @@ export function buildPostDraftPrompt(input) {
     `Forbidden / Banned Phrases: ${banned}`,
     `Max Hashtags on Instagram: ${maxTags}`,
     '',
-    'Rules:',
-    '- Instagram caption: hook in <=125 chars on line 1, clear value, CTA, <= ' + maxTags + ' relevant hashtags.',
-    '- Facebook text: warm conversational community post (different phrasing from Instagram).',
-    '- LinkedIn text: insight-led authority post (no spammy emoji walls).',
+    'Craft & Rules:',
+    '- Instagram caption: crisp Pattern-Interrupt or Curiosity hook on line 1 (<=125 chars before fold), scannable takeaways, clear CTA, <= ' + maxTags + ' relevant hashtags.',
+    '- Avoid generic AI cliché words ("delve", "unlock", "elevate", "unleash", "game-changer", "testament").',
+    '- Facebook text: warm conversational community post (distinct wording from Instagram).',
+    '- LinkedIn text: insight-led authority post (no emoji walls).',
     '- Never include banned phrases or unverified claims.',
     '',
     'Return ONLY a single valid JSON object (no prose or markdown fences) with exact string keys:',
@@ -68,7 +69,7 @@ export function buildArticleDraftPrompt(input) {
   const minWords = Number(input.minWords) || 500;
   const maxWords = Number(input.maxWords) || 1500;
   return [
-    'You are writing a well-structured SEO article draft in Markdown.',
+    'You are writing an authoritative, SEO-structured article draft in Markdown.',
     `Brand: ${input.brandName || 'Brand'} (${input.industry || 'General'})`,
     `Website: ${input.website || 'N/A'}`,
     `Article Title: ${input.title || 'Guide'}`,
@@ -76,8 +77,44 @@ export function buildArticleDraftPrompt(input) {
     `Target SEO Keyword: ${input.targetKeyword || input.title || 'guide'}`,
     `Target Word Count: ${minWords} to ${maxWords} words`,
     '',
+    'Quality Rules:',
+    '- Clear H2/H3 structure, actionable checklists/comparisons, FAQ section, zero fluff or generic AI filler.',
+    '',
     'Return ONLY a single valid JSON object (no prose outside JSON) with exact keys:',
     '{"markdown":"# Title\\n\\n...","secondaryKeywords":["kw1","kw2"]}',
+  ].join('\n');
+}
+
+export function buildAutoCampaignPrompt(input) {
+  const count = Math.min(Math.max(Number(input.postCount) || 3, 1), 10);
+  const banned = Array.isArray(input.bannedPhrases) && input.bannedPhrases.length > 0
+    ? input.bannedPhrases.join(', ')
+    : 'none';
+  const maxTags = Number(input.maxHashtags) || 12;
+  const includeArticle = input.includeArticle !== false;
+  const minWords = Number(input.minWords) || 600;
+
+  return [
+    'You are Brand Studio Campaign Engine running locally. Generate a complete, approval-ready multi-format campaign.',
+    `Brand: ${input.brandName || 'Brand'} (${input.industry || 'General'})`,
+    `Website: ${input.website || 'N/A'} | Primary CTA: ${input.cta || 'Learn more'}`,
+    `Brief / Topic: ${input.topicPrompt || 'Weekly brand highlights'}`,
+    `Count: ${count} distinct social posts (mix carousel, reel, feed), ${includeArticle ? `plus 1 SEO article (${minWords}+ words)` : 'no article'}.`,
+    `Reels Audio Mode: ${input.reelAudioMode || 'manual_instagram_music'}`,
+    `Forbidden / Banned Phrases: ${banned}`,
+    `Max Instagram hashtags: ${maxTags}`,
+    '',
+    'Rules:',
+    '- Each post must have distinct angles across Instagram (<=125-char line-1 hook), Facebook, and LinkedIn.',
+    '- For Reel posts when audio mode is manual_instagram_music, include a concrete "manualMusicCue" describing the trending audio style.',
+    '- Avoid AI cliché words ("delve", "unlock", "elevate", "unleash", "game-changer").',
+    '',
+    'Return ONLY a single valid JSON object (no markdown fences) with exact keys:',
+    '{"posts":[{"title":"...","format":"carousel|reel|feed","instagramCaption":"...","facebookText":"...","linkedinText":"...","manualMusicCue":"..."}],' +
+      (includeArticle
+        ? '"article":{"title":"...","kind":"buying guide","targetKeyword":"...","secondaryKeywords":["..."],"markdown":"# ..."}'
+        : '"article":null') +
+      '}',
   ].join('\n');
 }
 

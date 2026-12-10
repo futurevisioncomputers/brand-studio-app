@@ -10,11 +10,14 @@ import {
   type SocialPlatform,
   type WebsiteCmsType,
 } from '@brand-studio/shared';
+import { CheckCircle2, Save } from 'lucide-react';
+import { InfoTip } from '../components/ui/InfoTip';
+import { useStudio } from '../context/StudioContext';
+
 import {
   BookOpenCheck,
   CalendarClock,
   Camera,
-  CheckCircle2,
   Code2,
   Film,
   Globe,
@@ -22,7 +25,6 @@ import {
   Layers,
   Music,
   Palette,
-  Save,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
@@ -33,11 +35,9 @@ import { InteractiveRuleBuilder } from '../components/interactive/InteractiveRul
 import {
   InteractiveOptionCards,
   InteractiveToggleCard,
-  StudioPageHeader,
   WorkflowRoutePreview,
   type OptionCardSpec,
 } from '../components/interactive/StudioOptionCards';
-import { useStudio } from '../context/StudioContext';
 
 type SettingsTab = 'identity' | 'formats' | 'schedule' | 'platforms' | 'safety';
 
@@ -221,7 +221,7 @@ const DAY_SHORT: Record<DayOfWeek, string> = {
 };
 
 export default function BrandSettingsPage() {
-  const { visibleBrands, activeBrand, currentUser, updateBrand } = useStudio();
+  const { visibleBrands, activeBrand, currentUser, updateBrand, showHelpIcons, showToast } = useStudio();
   const brand = activeBrand ?? visibleBrands[0];
 
   const [activeSection, setActiveSection] = useState<SettingsTab>('identity');
@@ -384,6 +384,7 @@ export default function BrandSettingsPage() {
       },
     });
     setSavedVersion(nextVersion);
+    showToast({ message: `Saved ${brand.name} brand rules (v${nextVersion}).` });
   }
 
   const exactTimesList = csv(exactTimesText);
@@ -397,25 +398,22 @@ export default function BrandSettingsPage() {
   ];
 
   return (
-    <form onSubmit={save} className="space-y-8">
-      <StudioPageHeader
-        title={`Creative Profile & Rulebook — ${brand.name}`}
-        subtitle="Configure how content looks, when it goes live, and what checks protect brand quality. Every option below explains what happens before you save."
-        brandColor={primaryColor}
-        actions={
-          <div className="flex items-center gap-3">
-            <span className="rounded-full border border-stone-200 bg-white px-3.5 py-1.5 text-xs font-extrabold text-slate-700">
-              Rulebook v{brand.creative.rulebook.version}
-            </span>
-            <button
-              type="submit"
-              className="inline-flex items-center gap-2 rounded-2xl bg-slate-900 px-5 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-slate-800"
-            >
-              <Save className="h-4 w-4" /> Save Rulebook (v{(brand.creative.rulebook.version ?? 1) + 1})
-            </button>
-          </div>
-        }
-      />
+    <form onSubmit={save} className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-stone-200 bg-white p-5">
+        <div>
+          <h2 className="text-lg font-extrabold text-slate-900">Brand style &amp; rules — {brand.name}</h2>
+          <p className="text-sm text-slate-500">Version v{brand.creative.rulebook.version} · Every setting shows what it affects.</p>
+        </div>
+        <span className="inline-flex items-center gap-0.5">
+          <button
+            type="submit"
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
+          >
+            <Save className="h-4 w-4" /> Save brand rules
+          </button>
+          <InfoTip helpId="settings.rulebookSave" label="Save brand rules" visible={showHelpIcons} />
+        </span>
+      </div>
 
       {savedVersion !== null && (
         <div className="studio-animate-in flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-5 py-3.5 text-sm font-bold text-emerald-900">

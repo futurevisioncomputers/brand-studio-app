@@ -1,7 +1,10 @@
 import { useState } from 'react';
-import { Check, CheckCircle2, Copy, Download, MapPin, Music, Pencil, ShieldCheck } from 'lucide-react';
+import { Check, CheckCircle2, Copy, Download, ExternalLink, Hand, MapPin, Music, Pencil, ShieldCheck } from 'lucide-react';
 import { MANUAL_REEL_AUDIO_PRESETS, SocialMediaFrame } from '../components/SocialPostPreview';
-import { StudioPageHeader } from '../components/interactive/StudioOptionCards';
+import { BrandAvatar } from '../components/ui/BrandAvatar';
+import { InfoTip } from '../components/ui/InfoTip';
+import { EmptyStateCard, Field } from '../components/ui/StudioControls';
+import { formatHumanSchedule } from '../components/ui/StudioStatus';
 import { useStudio } from '../context/StudioContext';
 
 const GBP_WEEKLY_TASKS = [
@@ -11,7 +14,18 @@ const GBP_WEEKLY_TASKS = [
 ] as const;
 
 export default function PosterQueuePage() {
-  const { allBrands, activeBrand, posts, markManualPosted, can, updateBrand, updatePost, startEditingPost } = useStudio();
+  const {
+    allBrands,
+    activeBrand,
+    posts,
+    markManualPosted,
+    can,
+    updateBrand,
+    updatePost,
+    startEditingPost,
+    showHelpIcons,
+    showToast,
+  } = useStudio();
   const [liveUrls, setLiveUrls] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [cueDrafts, setCueDrafts] = useState<Record<string, string>>({});
@@ -24,21 +38,25 @@ export default function PosterQueuePage() {
   function copyCaption(id: string, text: string) {
     navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedId(id);
+    showToast({ message: 'Caption copied to clipboard.' });
     window.setTimeout(() => setCopiedId(null), 1500);
   }
 
   return (
     <div className="space-y-8">
-      <StudioPageHeader
-        title="Poster Manual Queue"
-        subtitle="Approved posts waiting for human upload in Instagram/Facebook (for trending in-app Reels music or interactive Story stickers), plus weekly Google Business tasks."
-        brandColor={activeBrand?.creative.primaryColor}
-      />
+      <div className="border-b border-stone-200 pb-6">
+        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Post by hand</h1>
+        <p className="mt-1 text-sm text-slate-600">
+          Download the approved video/image, copy the caption, upload inside Instagram with trending music, and mark it live.
+        </p>
+      </div>
 
       {queue.length === 0 ? (
-        <div className="rounded-3xl border border-dashed border-stone-300 bg-white p-12 text-center text-sm font-semibold text-slate-500">
-          No items waiting in the Poster manual queue right now.
-        </div>
+        <EmptyStateCard
+          icon={<Hand className="h-6 w-6 text-purple-700" />}
+          title="Nothing to post by hand"
+          description="Reels that need Instagram music or Stories with stickers will appear here once approved."
+        />
       ) : (
         <div className="space-y-6">
           {queue.map((post) => {
@@ -54,37 +72,30 @@ export default function PosterQueuePage() {
             return (
               <div key={post.id} className="rounded-3xl border border-stone-200 bg-white p-6 lg:p-7 space-y-6">
                 <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      {brand && (
-                        <span
-                          className="rounded-full px-3 py-1 text-xs font-bold text-white"
-                          style={{ backgroundColor: brand.creative.primaryColor }}
-                        >
-                          {brand.name}
+                  <div className="flex items-start gap-3">
+                    {brand && <BrandAvatar brand={brand} size="md" />}
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {brand && <span className="text-xs font-extrabold text-slate-700">{brand.name}</span>}
+                        <span className="rounded-full bg-purple-100 px-3 py-0.5 text-xs font-bold uppercase text-purple-900">
+                          {post.format === 'feed' ? 'Picture' : post.format}
                         </span>
+                      </div>
+                      <h2 className="text-lg font-extrabold text-slate-900">{post.title}</h2>
+                      {post.scheduledAt && (
+                        <p className="text-xs text-slate-500">
+                          Target time: <strong>{formatHumanSchedule(post.scheduledAt)}</strong>
+                        </p>
                       )}
-                      <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-bold uppercase text-amber-900">
-                        Manual {post.format}
-                      </span>
-                      <span className="text-xs font-semibold text-slate-500">
-                        Target: {post.platforms.join(', ')}
-                      </span>
                     </div>
-                    <h2 className="text-lg font-extrabold text-slate-900">{post.title}</h2>
-                    {post.scheduledAt && (
-                      <p className="text-xs text-slate-500">
-                        Target upload time: <strong>{new Date(post.scheduledAt).toLocaleString('en-IN')}</strong>
-                      </p>
-                    )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     {can('approve_schedule', post.brandId) && (
                       <button
                         type="button"
                         onClick={() => startEditingPost(post.id)}
-                        className="inline-flex items-center gap-1.5 rounded-2xl border border-stone-300 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-stone-50"
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-stone-300 px-4 py-2 text-sm font-bold text-slate-700 hover:bg-stone-50"
                       >
                         <Pencil className="h-4 w-4" /> Edit
                       </button>
@@ -92,33 +103,45 @@ export default function PosterQueuePage() {
                     <button
                       type="button"
                       onClick={() => copyCaption(post.id, caption)}
-                      className="inline-flex items-center gap-1.5 rounded-2xl border border-stone-300 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-stone-50"
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-stone-300 px-4 py-2 text-sm font-bold text-slate-700 hover:bg-stone-50"
                     >
-                      <Copy className="h-4 w-4" /> {copiedId === post.id ? 'Copied!' : 'Copy Caption'}
+                      <Copy className="h-4 w-4" /> {copiedId === post.id ? 'Copied!' : 'Copy caption'}
                     </button>
+                    <a
+                      href="https://www.instagram.com/"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-pink-200 bg-pink-50 px-4 py-2 text-sm font-bold text-pink-900 hover:bg-pink-100"
+                    >
+                      Open Instagram <ExternalLink className="h-4 w-4" />
+                    </a>
                   </div>
                 </div>
 
-                {/* Step 1: Audio Cue */}
-                <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 text-xs text-indigo-950 space-y-3">
-                  <div className="flex items-start gap-2.5">
-                    <Music className="mt-0.5 h-4 w-4 shrink-0 text-indigo-700" />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-extrabold">Step 1 · Audio / Instagram Music Cue</p>
-                      <p className="mt-0.5 text-indigo-900">
-                        {post.manualMusicCue || 'No specific song set yet — add your track title or link below.'}
-                      </p>
+                {/* Audio cue */}
+                <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 space-y-3 text-sm text-indigo-950">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5">
+                      <Music className="mt-0.5 h-5 w-5 shrink-0 text-indigo-700" />
+                      <div>
+                        <p className="font-extrabold">Music / audio cue</p>
+                        <p className="text-xs text-indigo-900">
+                          {post.manualMusicCue || 'No specific song set yet — add one below.'}
+                        </p>
+                      </div>
                     </div>
+                    <InfoTip helpId="poster.audioCue" label="Music / audio cue" visible={showHelpIcons} />
                   </div>
+
                   {can('approve_schedule', post.brandId) && (
-                    <div className="space-y-2 pt-1">
+                    <div className="space-y-2 pt-1 text-xs">
                       <div className="flex flex-wrap items-center gap-2">
                         <input
                           aria-label={`Music / Audio cue for ${post.title}`}
                           placeholder="Type Instagram song name, artist, or audio link"
                           value={cueDrafts[post.id] ?? post.manualMusicCue ?? ''}
                           onChange={(e) => setCueDrafts((prev) => ({ ...prev, [post.id]: e.target.value }))}
-                          className="min-w-56 flex-1 rounded-xl border border-indigo-200 bg-white px-3.5 py-2 text-xs text-slate-900"
+                          className="min-w-56 flex-1 rounded-xl border border-indigo-200 bg-white px-3.5 py-2 text-slate-900"
                         />
                         <button
                           type="button"
@@ -127,11 +150,12 @@ export default function PosterQueuePage() {
                             if (!nextCue) return;
                             updatePost(post.id, { manualMusicCue: nextCue });
                             setSavedCueId(post.id);
+                            showToast({ message: 'Saved audio cue.' });
                             window.setTimeout(() => setSavedCueId(null), 1500);
                           }}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-700 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-800"
+                          className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-indigo-700 px-4 py-2 font-bold text-white hover:bg-indigo-800"
                         >
-                          <Check className="h-3.5 w-3.5" /> {savedCueId === post.id ? 'Saved!' : 'Save Audio Cue'}
+                          <Check className="h-4 w-4" /> {savedCueId === post.id ? 'Saved!' : 'Save Audio Cue'}
                         </button>
                       </div>
                       <div className="flex flex-wrap gap-2">
@@ -140,7 +164,7 @@ export default function PosterQueuePage() {
                             key={preset}
                             type="button"
                             onClick={() => setCueDrafts((prev) => ({ ...prev, [post.id]: preset }))}
-                            className="rounded-xl border border-indigo-200 bg-white px-3 py-1 text-[11px] font-semibold text-indigo-900 hover:bg-indigo-100"
+                            className="rounded-xl border border-indigo-200 bg-white px-3 py-1 font-semibold text-indigo-900 hover:bg-indigo-100"
                           >
                             + {preset.split('(')[0].trim()}
                           </button>
@@ -150,7 +174,7 @@ export default function PosterQueuePage() {
                   )}
                 </div>
 
-                {/* Step 2: Media + Caption */}
+                {/* Big Preview + Caption + Download */}
                 <div className="grid gap-6 md:grid-cols-[300px,1fr]">
                   {post.mediaUrls.length > 0 && (
                     <SocialMediaFrame
@@ -166,7 +190,7 @@ export default function PosterQueuePage() {
                       {caption}
                     </p>
                     {post.mediaUrls.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-stone-200 bg-stone-50 p-3.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-2.5">
                         {post.mediaUrls.map((url, idx) => (
                           <a
                             key={url}
@@ -174,10 +198,10 @@ export default function PosterQueuePage() {
                             target="_blank"
                             rel="noreferrer"
                             download
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-2 font-bold text-slate-800 hover:bg-stone-100"
+                            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2 text-sm font-bold text-slate-800 hover:bg-stone-50"
                           >
                             <Download className="h-4 w-4 text-teal-700" />
-                            Download Media Asset {post.mediaUrls.length > 1 ? idx + 1 : ''}
+                            Download video/image {post.mediaUrls.length > 1 ? idx + 1 : ''}
                           </a>
                         ))}
                       </div>
@@ -186,19 +210,19 @@ export default function PosterQueuePage() {
                 </div>
 
                 {checklist.length > 0 && (
-                  <div className="rounded-2xl border border-stone-200 bg-stone-50/70 p-4 text-xs">
-                    <p className="flex items-center gap-2 font-extrabold text-slate-800">
-                      <ShieldCheck className="h-4 w-4 text-teal-700" /> Manual Checklist ({post.format})
+                  <div className="rounded-2xl border border-stone-200 bg-stone-50/70 p-4 text-xs space-y-2">
+                    <p className="flex items-center gap-2 text-sm font-extrabold text-slate-800">
+                      <ShieldCheck className="h-4 w-4 text-teal-700" /> Quality checks
                     </p>
-                    <ul className="mt-2 space-y-1.5 text-slate-700">
+                    <ul className="space-y-1.5 text-slate-700">
                       {checklist.map((r) => (
                         <li key={r.id} className="flex items-center gap-2">
                           <span
-                            className={`rounded px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                            className={`rounded px-2 py-0.5 text-xs font-extrabold ${
                               r.severity === 'hard' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
                             }`}
                           >
-                            {r.severity}
+                            {r.severity === 'hard' ? 'Must fix' : 'Tip'}
                           </span>
                           <span>{r.text}</span>
                         </li>
@@ -207,27 +231,36 @@ export default function PosterQueuePage() {
                   </div>
                 )}
 
-                {/* Step 3: Mark Live */}
-                <div className="flex flex-wrap items-center gap-3 border-t border-stone-100 pt-4 text-xs">
-                  <input
-                    placeholder="Paste live post URL after uploading (optional)"
-                    value={liveUrls[post.id] ?? ''}
-                    onChange={(e) => setLiveUrls((p) => ({ ...p, [post.id]: e.target.value }))}
-                    className="min-w-60 flex-1 rounded-xl border border-stone-300 px-3.5 py-2.5"
-                  />
-                  <input
-                    placeholder="Poster note (e.g. music track attached)"
-                    value={notes[post.id] ?? ''}
-                    onChange={(e) => setNotes((p) => ({ ...p, [post.id]: e.target.value }))}
-                    className="min-w-48 flex-1 rounded-xl border border-stone-300 px-3.5 py-2.5"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => markManualPosted(post.id, liveUrls[post.id], notes[post.id])}
-                    className="inline-flex items-center gap-2 rounded-2xl bg-emerald-700 px-5 py-2.5 text-xs font-bold text-white hover:bg-emerald-800"
-                  >
-                    <CheckCircle2 className="h-4 w-4" /> Mark Posted
-                  </button>
+                <div className="grid gap-3 border-t border-stone-100 pt-4 sm:grid-cols-3">
+                  <Field label="Live post URL (optional)" helpId="poster.markPosted" showHelpIcons={showHelpIcons}>
+                    <input
+                      placeholder="https://instagram.com/reel/..."
+                      value={liveUrls[post.id] ?? ''}
+                      onChange={(e) => setLiveUrls((p) => ({ ...p, [post.id]: e.target.value }))}
+                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                    />
+                  </Field>
+                  <Field label="Poster note (optional)" helpId="poster.markPosted" showHelpIcons={showHelpIcons}>
+                    <input
+                      placeholder="e.g. Music track attached"
+                      value={notes[post.id] ?? ''}
+                      onChange={(e) => setNotes((p) => ({ ...p, [post.id]: e.target.value }))}
+                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                    />
+                  </Field>
+                  <div className="flex items-end gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        markManualPosted(post.id, liveUrls[post.id], notes[post.id]);
+                        showToast({ message: `Marked "${post.title}" as Posted!` });
+                      }}
+                      className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-800"
+                    >
+                      <CheckCircle2 className="h-4 w-4" /> Mark as posted
+                    </button>
+                    <InfoTip helpId="poster.markPosted" label="Mark as posted" visible={showHelpIcons} />
+                  </div>
                 </div>
               </div>
             );
@@ -235,14 +268,17 @@ export default function PosterQueuePage() {
         </div>
       )}
 
-      {/* Manual Google Business Profile Checklist */}
+      {/* Google Business Profile weekly checklist */}
       <div className="rounded-3xl border border-stone-200 bg-white p-6 lg:p-7 space-y-5">
         <div>
-          <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
-            <MapPin className="h-5 w-5 text-teal-700" /> Google Business Profile — Manual Branch Checklist (API Pending)
-          </h2>
-          <p className="mt-1 text-xs text-slate-500">
-            Keep local Google Maps listings active across physical centres & stores while Google Business API approval is pending.
+          <div className="flex items-center gap-1">
+            <h2 className="flex items-center gap-2 text-lg font-extrabold text-slate-900">
+              <MapPin className="h-5 w-5 text-teal-700" /> Google Business Profile — Branch Checklist
+            </h2>
+            <InfoTip helpId="poster.gbpChecklist" label="Google Business weekly tasks" visible={showHelpIcons} />
+          </div>
+          <p className="mt-1 text-sm text-slate-500">
+            Resets every Monday. Keep local Google Maps branches active while automated API approval is pending.
           </p>
         </div>
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
@@ -252,14 +288,14 @@ export default function PosterQueuePage() {
               const key = `${b.id}:${loc}`;
               const checked = localGbpChecks[key] ?? b.gbpChecklist?.[loc] ?? [];
               return (
-                <div key={key} className="rounded-2xl border border-stone-200 bg-stone-50/70 p-4 space-y-2.5 text-xs">
-                  <p className="text-sm font-extrabold text-slate-900">
+                <div key={key} className="rounded-2xl border border-stone-200 bg-stone-50/70 p-4 space-y-2.5 text-sm">
+                  <p className="font-extrabold text-slate-900">
                     {b.name} — {loc}
                   </p>
                   {GBP_WEEKLY_TASKS.map((task) => {
                     const isDone = checked.includes(task.id);
                     return (
-                      <label key={task.id} className="flex cursor-pointer items-center gap-2.5 text-slate-700">
+                      <label key={task.id} className="flex cursor-pointer items-center gap-2.5 text-xs text-slate-700">
                         <input
                           type="checkbox"
                           checked={isDone}

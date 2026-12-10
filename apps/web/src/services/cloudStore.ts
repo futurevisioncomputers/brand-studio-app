@@ -18,6 +18,7 @@ import type {
   EnquiryStatus,
   FestivalEvent,
   GlobalRole,
+  GoogleWorkspaceConfig,
   ReportSnapshot,
   SocialConnectionSummary,
   SocialPlatform,
@@ -95,7 +96,7 @@ export function buildBrandMediaStoragePath(brandId: string, filename: string, no
 }
 
 export async function callCloudFunction<T = Record<string, unknown>>(
-  endpoint: 'brandApi' | 'socialApi' | 'teamApi' | 'insightsApi' | 'submitEnquiry',
+  endpoint: 'brandApi' | 'socialApi' | 'teamApi' | 'insightsApi' | 'workspaceApi' | 'submitEnquiry',
   body: Record<string, unknown>,
   requireAuth = true,
 ): Promise<T> {
@@ -679,6 +680,70 @@ export async function cloudSaveReportEmailConfig(
 ): Promise<{ recipientsCount?: number; mode?: string }> {
   return callCloudFunction('insightsApi', {
     action: 'set-report-email-config',
+    brandId,
+    ...input,
+  });
+}
+
+export async function cloudSaveGoogleWorkspaceConfig(
+  brandId: string,
+  input: {
+    spreadsheetId?: string;
+    driveFolderId?: string;
+    accessToken?: string;
+    refreshToken?: string;
+    clientId?: string;
+    clientSecret?: string;
+    geminiApiKey?: string;
+    autoBackupMediaToDrive?: boolean;
+    autoSyncToSheets?: boolean;
+    autoGenerateFromBriefs?: boolean;
+  },
+): Promise<{ googleWorkspace: GoogleWorkspaceConfig }> {
+  return callCloudFunction('workspaceApi', {
+    action: 'save-google-workspace',
+    brandId,
+    ...input,
+  });
+}
+
+export async function cloudDisconnectGoogleWorkspace(brandId: string): Promise<void> {
+  await callCloudFunction('workspaceApi', {
+    action: 'disconnect-google-workspace',
+    brandId,
+  });
+}
+
+export async function cloudSyncGoogleSheets(brandId: string): Promise<{
+  summary: { syncedTabs: string[]; reportsRows: number; postsRows: number; articlesRows: number; syncedAt: string };
+}> {
+  return callCloudFunction('workspaceApi', {
+    action: 'sync-sheets',
+    brandId,
+  });
+}
+
+export async function cloudBackupMediaToDrive(brandId: string): Promise<{
+  summary: {
+    uploadedCount: number;
+    skippedCount: number;
+    patches: { postId: string; driveFileId: string; driveWebViewLink: string }[];
+    errors: { postId: string; error: string }[];
+    backedUpAt: string;
+  };
+}> {
+  return callCloudFunction('workspaceApi', {
+    action: 'backup-drive',
+    brandId,
+  });
+}
+
+export async function cloudAutoGenerateContent(
+  brandId: string,
+  input: { topicPrompt?: string; postCount?: number; includeArticle?: boolean },
+): Promise<{ engine: string; posts: SocialPost[]; articles: BrandArticle[] }> {
+  return callCloudFunction('workspaceApi', {
+    action: 'auto-generate',
     brandId,
     ...input,
   });

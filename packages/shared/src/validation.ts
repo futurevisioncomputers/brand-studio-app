@@ -53,6 +53,18 @@ export function findBannedPhrases(text: string, bannedPhrases: readonly string[]
   return bannedPhrases.filter((phrase) => phrase.trim() && lower.includes(phrase.trim().toLowerCase()));
 }
 
+/** Removes any occurrences of brand-banned phrases (case-insensitive) and collapses extra spaces. */
+export function sanitizeBannedText(text: string, bannedPhrases: readonly string[]): string {
+  let out = String(text || '');
+  for (const phrase of bannedPhrases) {
+    const clean = phrase.trim();
+    if (!clean) continue;
+    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(escaped, 'gi'), '');
+  }
+  return out.replace(/[ \t]{2,}/g, ' ').trim();
+}
+
 /** Counts `#hashtags` inside text. */
 export function countHashtags(text: string): number {
   return (text.match(/#[\p{L}\p{N}_]+/gu) ?? []).length;

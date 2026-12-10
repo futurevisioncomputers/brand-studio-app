@@ -29,6 +29,21 @@ import {
   type WebsiteCmsType,
 } from '@brand-studio/shared';
 import {
+  backupPostsMediaToDrive,
+  ensureSpreadsheetTabs,
+  extractDriveFolderId,
+  extractSpreadsheetId,
+  generateAutomatedCampaignContent,
+  listDriveMediaFiles,
+  markBriefRowsGenerated,
+  readReadyBriefsFromSheet,
+  resolveGoogleWorkspaceAccessToken,
+  syncAllBrandDataToSheets,
+  type DriveFileInfo,
+  type GoogleWorkspaceSecret,
+  type SheetBriefRow,
+} from './googleWorkspace';
+import {
   maskCmsSummary,
   publishArticleViaConnector,
   type WebsiteCmsSecret,
@@ -708,6 +723,22 @@ export const runScheduledSocialPosts = onSchedule(
 
       if (doDailyInsights) {
         await runInsightsSync(undefined, loadSecretOnce);
+        const wsBrandsSnap = await db().collection('brands').where('active', '==', true).get();
+        for (const bd of wsBrandsSnap.docs) {
+          if (Date.now() >= startMs + SCHEDULER_BUDGET_MS) break;
+          const b = { id: bd.id, ...(bd.data() as Omit<BrandProfile, 'id'>) };
+          if (!b.googleWorkspace?.connected) continue;
+          try {
+            if (b.googleWorkspace.autoBackupMediaToDrive && b.googleWorkspace.driveFolderId) {
+              await runGoogleDriveBackupForBrand(b);
+            }
+            if (b.googleWorkspace.autoSyncToSheets && b.googleWorkspace.spreadsheetId) {
+              await runGoogleSheetsSyncForBrand(b);
+            }
+          } catch (err) {
+            console.warn(`Daily Google Workspace sync failed for ${b.id}:`, err instanceof Error ? err.message : err);
+          }
+        }
       }
       if (doMonthlyReports && Date.now() < startMs + SCHEDULER_BUDGET_MS) {
         const brandsSnap = await db().collection('brands').where('active', '==', true).get();
@@ -1280,7 +1311,100 @@ async function generateAndPersistMonthlyReport(
   }
 
   await snapshotRef.set(snapshot, { merge: true });
+  if (brand.googleWorkspace?.connected && brand.googleWorkspace.spreadsheetId && brand.googleWorkspace.autoSyncToSheets) {
+    try {
+      await runGoogleSheetsSyncForBrand(brand);
+    } catch (err) {
+      console.warn(`Auto-sync to Google Sheets failed for ${brand.id}:`, err instanceof Error ? err.message : err);
+    }
+  }
   return { snapshot, emailError };
+}
+
+async function loadGoogleWorkspaceSecret(brandId: string): Promise<GoogleWorkspaceSecret | null> {
+  const [wsSnap, ytSnap] = await Promise.all([
+    db().doc(`brands/${brandId}/integrationSecrets/googleWorkspace`).get(),
+    db().doc(`brands/${brandId}/socialSecrets/youtube`).get(),
+  ]);
+  if (!wsSnap.exists && !ytSnap.exists) return null;
+  const ws = wsSnap.exists ? (wsSnap.data() as Partial<GoogleWorkspaceSecret>) : {};
+  const yt = ytSnap.exists ? (ytSnap.data() as Partial<SecretPayload>) : {};
+  if (!ws.accessToken && !ws.refreshToken && !ws.geminiApiKey) return null;
+  return {
+    accessToken: ws.accessToken,
+    refreshToken: ws.refreshToken,
+    clientId: ws.clientId || yt.clientId,
+    clientSecret: ws.clientSecret || yt.clientSecret,
+    expiresAt: ws.expiresAt,
+    geminiApiKey: ws.geminiApiKey,
+    updatedAt: ws.updatedAt || new Date().toISOString(),
+  };
+}
+
+async function saveRefreshedWorkspaceSecretDoc(
+  brandId: string,
+  patch: Partial<GoogleWorkspaceSecret>,
+): Promise<void> {
+  await db().doc(`brands/${brandId}/integrationSecrets/googleWorkspace`).set(patch, { merge: true });
+}
+
+async function runGoogleSheetsSyncForBrand(brand: BrandProfile) {
+  const spreadsheetId = brand.googleWorkspace?.spreadsheetId?.trim();
+  if (!spreadsheetId) throw new Error('Google Spreadsheet ID is not configured for this brand.');
+  const secret = await loadGoogleWorkspaceSecret(brand.id);
+  if (!secret) throw new Error('Google Workspace OAuth tokens are not configured.');
+
+  const [snapDocs, postDocs, artDocs] = await Promise.all([
+    db().collection('reportSnapshots').where('brandId', '==', brand.id).get(),
+    db().collection('socialPosts').where('brandId', '==', brand.id).get(),
+    db().collection('articles').where('brandId', '==', brand.id).get(),
+  ]);
+
+  const snapshots = snapDocs.docs.map((d) => d.data() as ReportSnapshot);
+  const posts = postDocs.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
+  const articles = artDocs.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BrandArticle, 'id'>) }));
+
+  const summary = await syncAllBrandDataToSheets(
+    brand,
+    spreadsheetId,
+    { snapshots, posts, articles },
+    secret,
+    { onSecretRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(brand.id, patch) },
+  );
+
+  const nowIso = new Date().toISOString();
+  await db().doc(`brands/${brand.id}`).update({
+    'googleWorkspace.lastSyncedAt': nowIso,
+    updatedAt: nowIso,
+  });
+  return { ...summary, syncedAt: nowIso };
+}
+
+async function runGoogleDriveBackupForBrand(brand: BrandProfile) {
+  const folderId = brand.googleWorkspace?.driveFolderId?.trim();
+  if (!folderId) throw new Error('Google Drive Folder ID is not configured for this brand.');
+  const secret = await loadGoogleWorkspaceSecret(brand.id);
+  if (!secret) throw new Error('Google Workspace OAuth tokens are not configured.');
+
+  const postDocs = await db().collection('socialPosts').where('brandId', '==', brand.id).get();
+  const posts = postDocs.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
+  const summary = await backupPostsMediaToDrive(brand, posts, folderId, secret, {
+    onSecretRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(brand.id, patch),
+  });
+
+  const nowIso = new Date().toISOString();
+  for (const item of summary.patches) {
+    await db().doc(`socialPosts/${item.postId}`).update({
+      driveFileId: item.driveFileId,
+      driveWebViewLink: item.driveWebViewLink,
+      updatedAt: nowIso,
+    });
+  }
+  await db().doc(`brands/${brand.id}`).update({
+    'googleWorkspace.lastDriveBackupAt': nowIso,
+    updatedAt: nowIso,
+  });
+  return { ...summary, backedUpAt: nowIso };
 }
 
 /**
@@ -1368,6 +1492,192 @@ export const insightsApi = onRequest(
       }
 
       throw new HttpError(400, `Unsupported insightsApi action: ${action}`);
+    } catch (err) {
+      sendError(res, err);
+    }
+  },
+);
+
+/**
+ * Google Workspace (Drive + Sheets) & Automated Post/Article Generator API:
+ * - `save-google-workspace`: stores non-secret IDs/toggles on BrandProfile + OAuth/Gemini keys in `integrationSecrets`.
+ * - `disconnect-google-workspace`: removes Google Workspace tokens and marks disconnected.
+ * - `sync-sheets`: pushes `Reports`, `Posts & Reels`, and `Articles` into the brand's Google Sheet.
+ * - `backup-drive`: uploads brand images, clips, and Reels into `Images` / `Clips & Reels` Google Drive subfolders.
+ * - `auto-generate`: generates `pending` social posts & `proposed` articles from brief/Drive/Sheet and syncs.
+ */
+export const workspaceApi = onRequest(
+  { cors: true, invoker: 'public', timeoutSeconds: 300, memory: '512MiB' },
+  async (req, res) => {
+    try {
+      if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
+      const action = String(req.body?.action || '');
+      const brandId = String(req.body?.brandId || '').trim();
+      if (!brandId) throw new HttpError(400, 'brandId is required.');
+
+      if (action === 'save-google-workspace') {
+        await requireAction(req.headers.authorization, 'manage_connections', brandId);
+        const brandSnap = await db().doc(`brands/${brandId}`).get();
+        if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+        const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+
+        const nowIso = new Date().toISOString();
+        const spreadsheetId = extractSpreadsheetId(String(req.body?.spreadsheetId ?? brand.googleWorkspace?.spreadsheetId ?? ''));
+        const driveFolderId = extractDriveFolderId(String(req.body?.driveFolderId ?? brand.googleWorkspace?.driveFolderId ?? ''));
+        const accessToken = String(req.body?.accessToken || '').trim();
+        const refreshToken = String(req.body?.refreshToken || '').trim();
+        const clientId = String(req.body?.clientId || '').trim();
+        const clientSecret = String(req.body?.clientSecret || '').trim();
+        const geminiApiKey = String(req.body?.geminiApiKey || '').trim();
+
+        const existingSecret = await loadGoogleWorkspaceSecret(brandId);
+        const secretPatch: Partial<GoogleWorkspaceSecret> = {
+          ...(accessToken ? { accessToken } : {}),
+          ...(refreshToken ? { refreshToken } : {}),
+          ...(clientId ? { clientId } : {}),
+          ...(clientSecret ? { clientSecret } : {}),
+          ...(geminiApiKey ? { geminiApiKey } : {}),
+          updatedAt: nowIso,
+        };
+        if (accessToken || refreshToken || clientId || clientSecret || geminiApiKey) {
+          await db().doc(`brands/${brandId}/integrationSecrets/googleWorkspace`).set(secretPatch, { merge: true });
+        }
+
+        const hasToken = Boolean(accessToken || refreshToken || existingSecret?.accessToken || existingSecret?.refreshToken);
+        const nextConfig = {
+          connected: hasToken || Boolean(spreadsheetId || driveFolderId),
+          ...(spreadsheetId
+            ? {
+                spreadsheetId,
+                spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+              }
+            : {}),
+          ...(driveFolderId
+            ? {
+                driveFolderId,
+                driveFolderUrl: `https://drive.google.com/drive/folders/${driveFolderId}`,
+              }
+            : {}),
+          autoBackupMediaToDrive: Boolean(req.body?.autoBackupMediaToDrive),
+          autoSyncToSheets: Boolean(req.body?.autoSyncToSheets),
+          autoGenerateFromBriefs: Boolean(req.body?.autoGenerateFromBriefs),
+          cloudAiConfigured: Boolean(geminiApiKey || existingSecret?.geminiApiKey),
+          ...(refreshToken
+            ? { lastFourRefresh: refreshToken.slice(-4) }
+            : brand.googleWorkspace?.lastFourRefresh
+              ? { lastFourRefresh: brand.googleWorkspace.lastFourRefresh }
+              : {}),
+          updatedAt: nowIso,
+        };
+        await brandSnap.ref.update({ googleWorkspace: nextConfig, updatedAt: nowIso });
+        res.status(200).json({ ok: true, googleWorkspace: nextConfig });
+        return;
+      }
+
+      if (action === 'disconnect-google-workspace') {
+        await requireAction(req.headers.authorization, 'manage_connections', brandId);
+        const nowIso = new Date().toISOString();
+        await Promise.all([
+          db().doc(`brands/${brandId}/integrationSecrets/googleWorkspace`).delete(),
+          db().doc(`brands/${brandId}`).update({
+            googleWorkspace: { connected: false, updatedAt: nowIso },
+            updatedAt: nowIso,
+          }),
+        ]);
+        res.status(200).json({ ok: true });
+        return;
+      }
+
+      if (action === 'sync-sheets') {
+        await requireAction(req.headers.authorization, 'edit_brand_settings', brandId);
+        const brandSnap = await db().doc(`brands/${brandId}`).get();
+        if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+        const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+        const summary = await runGoogleSheetsSyncForBrand(brand);
+        res.status(200).json({ ok: true, summary });
+        return;
+      }
+
+      if (action === 'backup-drive') {
+        await requireAction(req.headers.authorization, 'edit_brand_settings', brandId);
+        const brandSnap = await db().doc(`brands/${brandId}`).get();
+        if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+        const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+        const summary = await runGoogleDriveBackupForBrand(brand);
+        res.status(200).json({ ok: true, summary });
+        return;
+      }
+
+      if (action === 'auto-generate') {
+        const { user } = await requireAction(req.headers.authorization, 'propose_draft', brandId);
+        const brandSnap = await db().doc(`brands/${brandId}`).get();
+        if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+        const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+
+        const existingSnap = await db().collection('socialPosts').where('brandId', '==', brandId).get();
+        const existingPosts = existingSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
+
+        const secret = await loadGoogleWorkspaceSecret(brandId);
+        let accessToken: string | null = null;
+        let driveFiles: DriveFileInfo[] = [];
+        let sheetBriefs: SheetBriefRow[] = [];
+
+        if (secret && (secret.accessToken || secret.refreshToken)) {
+          try {
+            accessToken = await resolveGoogleWorkspaceAccessToken(secret, {
+              onSecretRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(brandId, patch),
+            });
+            if (brand.googleWorkspace?.driveFolderId) {
+              driveFiles = await listDriveMediaFiles(accessToken, brand.googleWorkspace.driveFolderId, fetch, secret);
+            }
+            if (brand.googleWorkspace?.spreadsheetId) {
+              await ensureSpreadsheetTabs(accessToken, brand.googleWorkspace.spreadsheetId, fetch, secret);
+              sheetBriefs = await readReadyBriefsFromSheet(accessToken, brand.googleWorkspace.spreadsheetId, fetch);
+            }
+          } catch (err) {
+            console.warn('Optional Workspace read skipped during auto-generate:', err instanceof Error ? err.message : err);
+          }
+        }
+
+        const generated = await generateAutomatedCampaignContent({
+          brand,
+          existingPosts,
+          topicPrompt: String(req.body?.topicPrompt || ''),
+          postCount: Number(req.body?.postCount || 3),
+          includeArticle: req.body?.includeArticle !== false,
+          createdBy: user.uid,
+          driveFiles,
+          sheetBriefs,
+          geminiApiKey: secret?.geminiApiKey,
+        });
+
+        const batch = db().batch();
+        for (const p of generated.posts) {
+          batch.set(db().doc(`socialPosts/${p.id}`), p);
+        }
+        for (const a of generated.articles) {
+          batch.set(db().doc(`articles/${a.id}`), a);
+        }
+        await batch.commit();
+
+        if (accessToken && brand.googleWorkspace?.spreadsheetId && sheetBriefs.length > 0) {
+          const consumedRows = sheetBriefs.slice(0, generated.posts.length).map((b) => b.rowNumber);
+          await markBriefRowsGenerated(accessToken, brand.googleWorkspace.spreadsheetId, consumedRows, fetch).catch(() => {});
+        }
+        if (brand.googleWorkspace?.connected && brand.googleWorkspace.spreadsheetId) {
+          await runGoogleSheetsSyncForBrand(brand).catch(() => {});
+        }
+
+        res.status(200).json({
+          ok: true,
+          engine: generated.engine,
+          posts: generated.posts,
+          articles: generated.articles,
+        });
+        return;
+      }
+
+      throw new HttpError(400, `Unsupported workspaceApi action: ${action}`);
     } catch (err) {
       sendError(res, err);
     }

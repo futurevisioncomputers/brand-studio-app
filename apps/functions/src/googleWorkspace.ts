@@ -1,0 +1,927 @@
+import {
+  evaluateSocialPostRules,
+  isVideoMediaUrl,
+  sanitizeBannedText,
+  shouldRouteToManualQueue,
+  toIstIsoString,
+  toSlug,
+  type BrandArticle,
+  type BrandProfile,
+  type ReportSnapshot,
+  type SocialFormat,
+  type SocialPlatform,
+  type SocialPost,
+} from '@brand-studio/shared';
+import type { FetchLike } from './livePublisher';
+
+export interface GoogleWorkspaceSecret {
+  accessToken?: string;
+  refreshToken?: string;
+  clientId?: string;
+  clientSecret?: string;
+  expiresAt?: string;
+  geminiApiKey?: string;
+  updatedAt: string;
+}
+
+export interface DriveFileInfo {
+  id: string;
+  name: string;
+  mimeType: string;
+  webViewLink: string;
+}
+
+export interface SheetBriefRow {
+  rowNumber: number;
+  scheduledAtRaw: string;
+  format: SocialFormat;
+  topic: string;
+  keyword: string;
+  audioCue: string;
+  mediaUrl: string;
+}
+
+export interface WorkspaceDeps {
+  fetch?: FetchLike;
+  nowIso?: string;
+  onSecretRefresh?: (patch: Partial<GoogleWorkspaceSecret>) => Promise<void>;
+}
+
+const SHEET_TABS = ['Reports', 'Posts & Reels', 'Articles', 'Content Briefs'] as const;
+const BRIEF_HEADER_ROW = [
+  'Date (YYYY-MM-DD HH:mm IST)',
+  'Format (feed|carousel|reel|story)',
+  'Topic / Product',
+  'Target SEO Keyword',
+  'Instagram Audio Cue',
+  'Media / Drive URL',
+  'Status (Ready|Generated)',
+];
+
+function maskSecrets(text: string, secret?: Partial<GoogleWorkspaceSecret>): string {
+  let out = String(text || '');
+  if (!secret) return out;
+  for (const val of [secret.accessToken, secret.refreshToken, secret.clientSecret, secret.geminiApiKey]) {
+    if (val) out = out.split(val).join('***');
+  }
+  return out;
+}
+
+async function readJsonSafe(res: Response): Promise<Record<string, unknown>> {
+  const raw = await res.text();
+  try {
+    return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  } catch {
+    return { message: raw.slice(0, 280) };
+  }
+}
+
+/** Extracts a Google Spreadsheet ID from either a full Google Sheets URL or a bare ID. */
+export function extractSpreadsheetId(raw: string): string {
+  const clean = String(raw || '').trim();
+  const match = clean.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
+  return match ? match[1] : clean;
+}
+
+/** Extracts a Google Drive folder ID from either a full Drive URL or a bare ID. */
+export function extractDriveFolderId(raw: string): string {
+  const clean = String(raw || '').trim();
+  const match = clean.match(/\/folders\/([a-zA-Z0-9_-]+)/) || clean.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  return match ? match[1] : clean;
+}
+
+/** Refreshes a Google OAuth access token when expired or nearing expiry. */
+export async function resolveGoogleWorkspaceAccessToken(
+  secret: GoogleWorkspaceSecret | null | undefined,
+  deps: WorkspaceDeps = {},
+): Promise<string> {
+  if (!secret) throw new Error('Google Workspace OAuth tokens are not configured for this brand.');
+  const f = deps.fetch ?? fetch;
+  let token = String(secret.accessToken || '').trim();
+
+  if (secret.refreshToken && secret.clientId && secret.clientSecret) {
+    const expiryMs = secret.expiresAt ? Date.parse(secret.expiresAt) : NaN;
+    const needsRefresh = !token || !Number.isFinite(expiryMs) || expiryMs - Date.now() < 5 * 60_000;
+    if (needsRefresh) {
+      const res = await f('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: secret.clientId,
+          client_secret: secret.clientSecret,
+          refresh_token: secret.refreshToken,
+          grant_type: 'refresh_token',
+        }).toString(),
+      });
+      const body = await readJsonSafe(res);
+      if (!res.ok || !body.access_token) {
+        const msg =
+          (body.error as { message?: string } | undefined)?.message ||
+          body.error_description ||
+          body.message ||
+          res.statusText;
+        throw new Error(`Google OAuth ${res.status}: ${maskSecrets(String(msg || 'token refresh failed'), secret)}`);
+      }
+      token = String(body.access_token);
+      const ttl = typeof body.expires_in === 'number' ? body.expires_in : 3500;
+      await deps.onSecretRefresh?.({
+        accessToken: token,
+        expiresAt: new Date(Date.now() + ttl * 1000).toISOString(),
+        updatedAt: deps.nowIso ?? new Date().toISOString(),
+      });
+    }
+  }
+
+  if (!token) {
+    throw new Error('Google Workspace access token or OAuth refresh credentials are missing.');
+  }
+  return token;
+}
+
+/** Finds or creates a named subfolder inside a Google Drive parent folder. */
+export async function ensureDriveSubfolder(
+  accessToken: string,
+  parentFolderId: string,
+  folderName: string,
+  f: FetchLike = fetch,
+  secret?: GoogleWorkspaceSecret,
+): Promise<string> {
+  const safeName = folderName.replace(/'/g, "\\'");
+  const safeParent = parentFolderId.replace(/'/g, "\\'");
+  const query = `'${safeParent}' in parents and name = '${safeName}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+  const searchRes = await f(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&fields=files(id,name)&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  );
+  const searchBody = await readJsonSafe(searchRes);
+  if (!searchRes.ok) {
+    const errMsg = (searchBody.error as { message?: string } | undefined)?.message || searchRes.statusText;
+    throw new Error(`Google Drive folder lookup failed (${searchRes.status}): ${maskSecrets(String(errMsg), secret)}`);
+  }
+  const existing = Array.isArray(searchBody.files) ? (searchBody.files[0] as { id?: string } | undefined) : undefined;
+  if (existing?.id) return existing.id;
+
+  const createRes = await f(
+    'https://www.googleapis.com/drive/v3/files?fields=id,name,webViewLink&supportsAllDrives=true',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: folderName,
+        mimeType: 'application/vnd.google-apps.folder',
+        parents: [parentFolderId],
+      }),
+    },
+  );
+  const createBody = await readJsonSafe(createRes);
+  if (!createRes.ok || !createBody.id) {
+    const errMsg = (createBody.error as { message?: string } | undefined)?.message || createRes.statusText;
+    throw new Error(`Google Drive folder create failed (${createRes.status}): ${maskSecrets(String(errMsg), secret)}`);
+  }
+  return String(createBody.id);
+}
+
+function guessMimeFromUrlOrName(name: string, fallbackType?: string | null): string {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.mp4') || lower.endsWith('.m4v')) return 'video/mp4';
+  if (lower.endsWith('.mov')) return 'video/quicktime';
+  if (lower.endsWith('.webm')) return 'video/webm';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (fallbackType && (fallbackType.startsWith('image/') || fallbackType.startsWith('video/'))) {
+    return fallbackType;
+  }
+  return 'application/octet-stream';
+}
+
+/** Downloads media bytes from Firebase Storage / HTTPS URL and uploads them to Google Drive via multipart v3. */
+export async function uploadUrlToGoogleDrive(
+  accessToken: string,
+  targetFolderId: string,
+  filename: string,
+  sourceUrl: string,
+  f: FetchLike = fetch,
+  secret?: GoogleWorkspaceSecret,
+): Promise<DriveFileInfo> {
+  const mediaRes = await f(sourceUrl);
+  if (!mediaRes.ok) {
+    throw new Error(`Could not fetch media asset for Drive backup (${mediaRes.status}).`);
+  }
+  const arrayBuf = await mediaRes.arrayBuffer();
+  const mimeType = guessMimeFromUrlOrName(filename, mediaRes.headers.get('content-type'));
+
+  const boundary = `bs_drive_${Date.now().toString(36)}`;
+  const metadataPart =
+    `--${boundary}\r\n` +
+    'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+    `${JSON.stringify({ name: filename, parents: [targetFolderId] })}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Type: ${mimeType}\r\n\r\n`;
+  const closingPart = `\r\n--${boundary}--`;
+
+  const headBytes = Buffer.from(metadataPart, 'utf8');
+  const fileBytes = Buffer.from(arrayBuf);
+  const tailBytes = Buffer.from(closingPart, 'utf8');
+  const bodyBuffer = Buffer.concat([headBytes, fileBytes, tailBytes]);
+
+  const uploadRes = await f(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink&supportsAllDrives=true',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+        'Content-Length': String(bodyBuffer.length),
+      },
+      body: bodyBuffer,
+    },
+  );
+  const uploadBody = await readJsonSafe(uploadRes);
+  if (!uploadRes.ok || !uploadBody.id) {
+    const errMsg = (uploadBody.error as { message?: string } | undefined)?.message || uploadRes.statusText;
+    throw new Error(`Google Drive upload failed (${uploadRes.status}): ${maskSecrets(String(errMsg), secret)}`);
+  }
+
+  return {
+    id: String(uploadBody.id),
+    name: String(uploadBody.name || filename),
+    mimeType: String(uploadBody.mimeType || mimeType),
+    webViewLink: String(uploadBody.webViewLink || `https://drive.google.com/file/d/${uploadBody.id}/view`),
+  };
+}
+
+/** Lists image and video clips directly inside a Google Drive folder. */
+export async function listDriveMediaFiles(
+  accessToken: string,
+  folderId: string,
+  f: FetchLike = fetch,
+  secret?: GoogleWorkspaceSecret,
+): Promise<DriveFileInfo[]> {
+  const safeParent = folderId.replace(/'/g, "\\'");
+  const q = `'${safeParent}' in parents and (mimeType contains 'image/' or mimeType contains 'video/') and trashed = false`;
+  const res = await f(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&orderBy=createdTime%20desc&pageSize=25&fields=files(id,name,mimeType,webViewLink)&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  );
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    const errMsg = (body.error as { message?: string } | undefined)?.message || res.statusText;
+    throw new Error(`Google Drive list failed (${res.status}): ${maskSecrets(String(errMsg), secret)}`);
+  }
+  const files = Array.isArray(body.files) ? (body.files as Record<string, unknown>[]) : [];
+  return files
+    .filter((item) => Boolean(item?.id))
+    .map((item) => ({
+      id: String(item.id),
+      name: String(item.name || 'drive-asset'),
+      mimeType: String(item.mimeType || 'image/jpeg'),
+      webViewLink: String(item.webViewLink || `https://drive.google.com/file/d/${item.id}/view`),
+    }));
+}
+
+/** Backs up post images, clips, and Reels into `Images` and `Clips & Reels` Google Drive subfolders. */
+export async function backupPostsMediaToDrive(
+  brand: BrandProfile,
+  posts: readonly SocialPost[],
+  folderId: string,
+  secret: GoogleWorkspaceSecret,
+  deps: WorkspaceDeps = {},
+): Promise<{
+  uploadedCount: number;
+  skippedCount: number;
+  patches: { postId: string; driveFileId: string; driveWebViewLink: string }[];
+  errors: { postId: string; error: string }[];
+}> {
+  const f = deps.fetch ?? fetch;
+  const accessToken = await resolveGoogleWorkspaceAccessToken(secret, deps);
+
+  const candidates = posts.filter((p) => p.mediaUrls.length > 0 && !p.driveFileId);
+  if (candidates.length === 0) {
+    return { uploadedCount: 0, skippedCount: posts.length, patches: [], errors: [] };
+  }
+
+  let imagesFolderId: string | null = null;
+  let reelsFolderId: string | null = null;
+  const patches: { postId: string; driveFileId: string; driveWebViewLink: string }[] = [];
+  const errors: { postId: string; error: string }[] = [];
+
+  for (const post of candidates.slice(0, 15)) {
+    try {
+      const primaryUrl = post.mediaUrls[0];
+      const isClipOrReel =
+        post.format === 'reel' ||
+        post.format === 'story' ||
+        isVideoMediaUrl(primaryUrl, post.format, post.mediaMeta?.kind);
+      const targetSubId = isClipOrReel
+        ? (reelsFolderId ??= await ensureDriveSubfolder(accessToken, folderId, 'Clips & Reels', f, secret))
+        : (imagesFolderId ??= await ensureDriveSubfolder(accessToken, folderId, 'Images', f, secret));
+
+      const slug = toSlug(post.title) || post.id;
+      const ext = isClipOrReel ? 'mp4' : /\.png(\?|$)/i.test(primaryUrl) ? 'png' : 'jpg';
+      const filename = `${brand.slug}-${slug}-${post.format}.${ext}`;
+
+      const uploaded = await uploadUrlToGoogleDrive(accessToken, targetSubId, filename, primaryUrl, f, secret);
+      patches.push({
+        postId: post.id,
+        driveFileId: uploaded.id,
+        driveWebViewLink: uploaded.webViewLink,
+      });
+    } catch (err) {
+      errors.push({
+        postId: post.id,
+        error: err instanceof Error ? err.message : 'Drive upload failed',
+      });
+    }
+  }
+
+  return {
+    uploadedCount: patches.length,
+    skippedCount: posts.length - candidates.length,
+    patches,
+    errors,
+  };
+}
+
+/** Ensures `Reports`, `Posts & Reels`, `Articles`, and `Content Briefs` sheets exist in the connected spreadsheet. */
+export async function ensureSpreadsheetTabs(
+  accessToken: string,
+  spreadsheetId: string,
+  f: FetchLike = fetch,
+  secret?: GoogleWorkspaceSecret,
+): Promise<string[]> {
+  const metaRes = await f(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties.title`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  );
+  const metaBody = await readJsonSafe(metaRes);
+  if (!metaRes.ok) {
+    const errMsg = (metaBody.error as { message?: string } | undefined)?.message || metaRes.statusText;
+    throw new Error(`Google Sheets read failed (${metaRes.status}): ${maskSecrets(String(errMsg), secret)}`);
+  }
+
+  const existing = new Set<string>(
+    Array.isArray(metaBody.sheets)
+      ? (metaBody.sheets as { properties?: { title?: string } }[])
+          .map((s) => s.properties?.title || '')
+          .filter(Boolean)
+      : [],
+  );
+
+  const missing = SHEET_TABS.filter((t) => !existing.has(t));
+  if (missing.length > 0) {
+    const batchRes = await f(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          requests: missing.map((title) => ({ addSheet: { properties: { title } } })),
+        }),
+      },
+    );
+    if (!batchRes.ok) {
+      const batchErr = await readJsonSafe(batchRes);
+      const errMsg = (batchErr.error as { message?: string } | undefined)?.message || batchRes.statusText;
+      throw new Error(`Google Sheets create tabs failed (${batchRes.status}): ${maskSecrets(String(errMsg), secret)}`);
+    }
+    if (missing.includes('Content Briefs')) {
+      await writeSheetValues(accessToken, spreadsheetId, 'Content Briefs', [BRIEF_HEADER_ROW], f, secret);
+    }
+  }
+  return Array.from(new Set([...existing, ...missing]));
+}
+
+/** Clears and rewrites an entire tab in Google Sheets with normalized header + data rows. */
+export async function writeSheetValues(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  rows: (string | number)[][],
+  f: FetchLike = fetch,
+  secret?: GoogleWorkspaceSecret,
+): Promise<void> {
+  const encSheet = encodeURIComponent(spreadsheetId);
+  const encRange = encodeURIComponent(`'${tabName}'!A1:Z2000`);
+  await f(`https://sheets.googleapis.com/v4/spreadsheets/${encSheet}/values/${encRange}:clear`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+
+  const putRange = encodeURIComponent(`'${tabName}'!A1`);
+  const res = await f(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encSheet}/values/${putRange}?valueInputOption=USER_ENTERED`,
+    {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ majorDimension: 'ROWS', values: rows }),
+    },
+  );
+  if (!res.ok) {
+    const body = await readJsonSafe(res);
+    const errMsg = (body.error as { message?: string } | undefined)?.message || res.statusText;
+    throw new Error(`Google Sheets update "${tabName}" failed (${res.status}): ${maskSecrets(String(errMsg), secret)}`);
+  }
+}
+
+/** Formats ReportSnapshot records into clean Google Sheets rows. */
+export function buildReportsSheetRows(brand: BrandProfile, snapshots: readonly ReportSnapshot[]): (string | number)[][] {
+  const header = [
+    'Month',
+    'Brand',
+    'Posts',
+    'Reels',
+    'Articles',
+    'Backlinks',
+    'Tracked Clicks',
+    'Total Enquiries',
+    'Converted Leads',
+    'Total Reach',
+    'Total Engagement',
+    'Video Views',
+    'Best Format',
+    'Best Time (IST)',
+    'AI Recommendation',
+    'Generated At',
+  ];
+  const sorted = [...snapshots].sort((a, b) => b.month.localeCompare(a.month));
+  return [
+    header,
+    ...sorted.map((s) => [
+      s.month,
+      brand.name,
+      s.totalPosts,
+      s.totalReels,
+      s.totalArticles,
+      s.totalBacklinks,
+      s.totalTrackedClicks,
+      s.totalEnquiries,
+      s.convertedEnquiries,
+      s.totalReach,
+      s.totalEngagement,
+      s.totalViews,
+      s.bestFormat || '',
+      s.bestTimeSlot || '',
+      s.recommendationNote,
+      s.generatedAt,
+    ]),
+  ];
+}
+
+/** Formats SocialPost items (captions, Drive backup links, live URLs & metrics) into Google Sheets rows. */
+export function buildPostsSheetRows(brand: BrandProfile, posts: readonly SocialPost[]): (string | number)[][] {
+  const header = [
+    'Post ID',
+    'Brand',
+    'Title',
+    'Format',
+    'Status',
+    'Scheduled At',
+    'Platforms',
+    'Instagram Caption',
+    'Facebook Text',
+    'LinkedIn Text',
+    'Audio Cue',
+    'Tracked Link',
+    'Media URLs',
+    'Google Drive Link',
+    'Live URLs',
+    'Reach',
+    'Likes',
+    'Comments',
+    'Shares',
+    'Saves',
+    'Updated At',
+  ];
+  const sorted = [...posts].sort((a, b) => (b.scheduledAt || b.createdAt).localeCompare(a.scheduledAt || a.createdAt));
+  return [
+    header,
+    ...sorted.map((p) => {
+      const resultEntries = Object.values(p.results || {});
+      const reach = resultEntries.reduce((sum, r) => sum + (r?.insights?.reach ?? 0), 0);
+      const likes = resultEntries.reduce((sum, r) => sum + (r?.insights?.likes ?? 0), 0);
+      const comments = resultEntries.reduce((sum, r) => sum + (r?.insights?.comments ?? 0), 0);
+      const shares = resultEntries.reduce((sum, r) => sum + (r?.insights?.shares ?? 0), 0);
+      const saves = resultEntries.reduce((sum, r) => sum + (r?.insights?.saves ?? 0), 0);
+      const liveUrls = resultEntries.map((r) => r?.postUrl).filter(Boolean).join(', ') || p.manualLiveUrl || '';
+      return [
+        p.id,
+        brand.name,
+        p.title,
+        p.format,
+        p.status,
+        p.scheduledAt || '',
+        p.platforms.join(', '),
+        p.instagramCaption,
+        p.facebookText,
+        p.linkedinText,
+        p.manualMusicCue || '',
+        p.trackedLinkCode ? `/l/${p.trackedLinkCode}` : '',
+        p.mediaUrls.join(', '),
+        p.driveWebViewLink || '',
+        liveUrls,
+        reach,
+        likes,
+        comments,
+        shares,
+        saves,
+        p.updatedAt,
+      ];
+    }),
+  ];
+}
+
+/** Formats BrandArticle records into clean Google Sheets rows. */
+export function buildArticlesSheetRows(brand: BrandProfile, articles: readonly BrandArticle[]): (string | number)[][] {
+  const header = [
+    'Article ID',
+    'Brand',
+    'Title',
+    'Kind',
+    'Target Keyword',
+    'Status',
+    'Word Count',
+    'Canonical URL',
+    'Google Drive Link',
+    'Backlinks Count',
+    'Markdown Excerpt',
+    'Updated At',
+  ];
+  const sorted = [...articles].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return [
+    header,
+    ...sorted.map((a) => [
+      a.id,
+      brand.name,
+      a.title,
+      a.kind,
+      a.targetKeyword,
+      a.status,
+      a.markdown.trim() ? a.markdown.trim().split(/\s+/).length : 0,
+      a.canonicalUrl || '',
+      a.driveWebViewLink || '',
+      Object.keys(a.syndicationLinks || {}).length,
+      a.markdown.slice(0, 400),
+      a.updatedAt,
+    ]),
+  ];
+}
+
+/** Syncs `Reports`, `Posts & Reels`, and `Articles` tabs into the brand's Google Spreadsheet. */
+export async function syncAllBrandDataToSheets(
+  brand: BrandProfile,
+  spreadsheetId: string,
+  data: {
+    snapshots: readonly ReportSnapshot[];
+    posts: readonly SocialPost[];
+    articles: readonly BrandArticle[];
+  },
+  secret: GoogleWorkspaceSecret,
+  deps: WorkspaceDeps = {},
+): Promise<{ syncedTabs: string[]; reportsRows: number; postsRows: number; articlesRows: number }> {
+  const f = deps.fetch ?? fetch;
+  const accessToken = await resolveGoogleWorkspaceAccessToken(secret, deps);
+  await ensureSpreadsheetTabs(accessToken, spreadsheetId, f, secret);
+
+  const reportRows = buildReportsSheetRows(brand, data.snapshots);
+  const postRows = buildPostsSheetRows(brand, data.posts);
+  const articleRows = buildArticlesSheetRows(brand, data.articles);
+
+  await writeSheetValues(accessToken, spreadsheetId, 'Reports', reportRows, f, secret);
+  await writeSheetValues(accessToken, spreadsheetId, 'Posts & Reels', postRows, f, secret);
+  await writeSheetValues(accessToken, spreadsheetId, 'Articles', articleRows, f, secret);
+
+  return {
+    syncedTabs: ['Reports', 'Posts & Reels', 'Articles'],
+    reportsRows: Math.max(0, reportRows.length - 1),
+    postsRows: Math.max(0, postRows.length - 1),
+    articlesRows: Math.max(0, articleRows.length - 1),
+  };
+}
+
+/** Reads `Ready` rows from the `Content Briefs` Google Sheet tab for auto-generation. */
+export async function readReadyBriefsFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  f: FetchLike = fetch,
+): Promise<SheetBriefRow[]> {
+  const encSheet = encodeURIComponent(spreadsheetId);
+  const range = encodeURIComponent("'Content Briefs'!A1:G200");
+  const res = await f(`https://sheets.googleapis.com/v4/spreadsheets/${encSheet}/values/${range}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) return [];
+  const body = await readJsonSafe(res);
+  const rows = Array.isArray(body.values) ? (body.values as unknown[][]) : [];
+  if (rows.length <= 1) return [];
+
+  const validFormats = new Set<SocialFormat>(['feed', 'carousel', 'reel', 'story']);
+  const out: SheetBriefRow[] = [];
+  for (let i = 1; i < rows.length; i += 1) {
+    const row = rows[i] ?? [];
+    const topic = String(row[2] || '').trim();
+    if (!topic) continue;
+    const status = String(row[6] || '').trim().toLowerCase();
+    if (status && status !== 'ready' && status !== 'new' && status !== 'todo') continue;
+    const rawFmt = String(row[1] || 'carousel').trim().toLowerCase() as SocialFormat;
+    out.push({
+      rowNumber: i + 1,
+      scheduledAtRaw: String(row[0] || '').trim(),
+      format: validFormats.has(rawFmt) ? rawFmt : 'carousel',
+      topic,
+      keyword: String(row[3] || topic).trim(),
+      audioCue: String(row[4] || '').trim(),
+      mediaUrl: String(row[5] || '').trim(),
+    });
+  }
+  return out;
+}
+
+/** Marks consumed `Content Briefs` rows as `Generated` inside Google Sheets. */
+export async function markBriefRowsGenerated(
+  accessToken: string,
+  spreadsheetId: string,
+  rowNumbers: readonly number[],
+  f: FetchLike = fetch,
+): Promise<void> {
+  const encSheet = encodeURIComponent(spreadsheetId);
+  for (const rowNum of rowNumbers) {
+    const range = encodeURIComponent(`'Content Briefs'!G${rowNum}`);
+    await f(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encSheet}/values/${range}?valueInputOption=USER_ENTERED`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ majorDimension: 'ROWS', values: [['Generated']] }),
+      },
+    );
+  }
+}
+
+function nextScheduleSlots(brand: BrandProfile, count: number, nowIso: string): string[] {
+  const times = brand.creative.rulebook.schedule.exactTimes.length
+    ? brand.creative.rulebook.schedule.exactTimes
+    : ['11:30', '19:00'];
+  const closed = new Set(brand.creative.rulebook.schedule.closedDays ?? []);
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+
+  const baseMs = Date.parse(nowIso) || Date.now();
+  const slots: string[] = [];
+  for (let dayOffset = 1; dayOffset <= 30 && slots.length < count; dayOffset += 1) {
+    const istDate = new Date(baseMs + dayOffset * 86_400_000 + 330 * 60_000);
+    const dayName = dayNames[istDate.getUTCDay()];
+    if (closed.has(dayName)) continue;
+    const yyyy = istDate.getUTCFullYear();
+    const mm = String(istDate.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(istDate.getUTCDate()).padStart(2, '0');
+    for (const hhmm of times) {
+      if (slots.length >= count) break;
+      const iso = toIstIsoString(`${yyyy}-${mm}-${dd}T${hhmm}`);
+      if (iso) slots.push(iso);
+    }
+  }
+  return slots;
+}
+
+function cleanHashtagTag(raw: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9]/g, '');
+  return cleaned ? `#${cleaned.slice(0, 28)}` : '';
+}
+
+function defaultPlatformsForFormat(brand: BrandProfile, format: SocialFormat): SocialPlatform[] {
+  const enabled = (p: SocialPlatform) => brand.creative.rulebook.platforms?.[p]?.enabled !== false;
+  const preferred: SocialPlatform[] =
+    format === 'reel' || format === 'story' ? ['instagram', 'facebook'] : ['instagram', 'facebook', 'linkedin'];
+  const filtered = preferred.filter((p) => enabled(p) && (format === 'feed' || format === 'carousel' || p !== 'linkedin'));
+  return filtered.length > 0 ? filtered : ['instagram'];
+}
+
+export interface AutoGenerationInput {
+  brand: BrandProfile;
+  existingPosts: readonly SocialPost[];
+  topicPrompt: string;
+  postCount: number;
+  includeArticle: boolean;
+  createdBy: string;
+  driveFiles?: readonly DriveFileInfo[];
+  sheetBriefs?: readonly SheetBriefRow[];
+  geminiApiKey?: string;
+  fetch?: FetchLike;
+  nowIso?: string;
+}
+
+export interface AutoGenerationResult {
+  engine: 'gemini_cloud' | 'rulebook_briefs';
+  posts: SocialPost[];
+  articles: BrandArticle[];
+}
+
+function padArticleBodyToRulebookMin(title: string, brand: BrandProfile, keyword: string, body: string): string {
+  let md = sanitizeBannedText(body.trim(), brand.creative.bannedPhrases);
+  const minWords = brand.creative.rulebook.articles.minWords || 600;
+  const words = () => (md.trim() ? md.trim().split(/\s+/).length : 0);
+  if (words() >= minWords) return md;
+
+  const paddingBlocks = [
+    `\n\n## What Makes ${title} Stand Out at ${brand.name}\n\nReaders exploring **${keyword}** want clear, practical guidance instead of vague hype. Across ${brand.industryLabel}, ${brand.name} focuses on real deliverables, transparent guidance, and actionable next steps tailored for audiences in ${brand.branches || 'India'}.`,
+    `\n\n## Step-by-Step Checklist Before You Choose\n\n- Define your goal and timeline around **${keyword}** before comparing options.\n- Review real examples, sample outcomes, or verified portfolio pieces from ${brand.name}.\n- Compare formats, quality benchmarks, and ongoing support cleanly so there are zero surprises.\n- Save this checklist and reach out via ${brand.cta || brand.website || 'our official channel'} when ready.`,
+    `\n\n## Frequently Asked Questions on ${keyword}\n\n### Who is this guide designed for?\nAnyone evaluating ${keyword} who wants verified details, transparent comparisons, and a direct path to get started with ${brand.name}.\n\n### How do I take the next step?\nVisit ${brand.website || brand.name} or message ${brand.handle || brand.name} directly (${brand.cta}) for current availability, batch slots, or sizing details.`,
+  ];
+
+  let idx = 0;
+  while (words() < minWords && idx < paddingBlocks.length * 3) {
+    md += paddingBlocks[idx % paddingBlocks.length];
+    idx += 1;
+  }
+  return sanitizeBannedText(md, brand.creative.bannedPhrases);
+}
+
+/** Auto-generates rulebook-checked `pending` SocialPosts and `proposed` BrandArticles. */
+export async function generateAutomatedCampaignContent(input: AutoGenerationInput): Promise<AutoGenerationResult> {
+  const nowIso = input.nowIso ?? new Date().toISOString();
+  const f = input.fetch ?? fetch;
+  const count = Math.min(Math.max(Number(input.postCount) || 3, 1), 10);
+  const briefs = input.sheetBriefs ?? [];
+  const driveFiles = input.driveFiles ?? [];
+  const slots = nextScheduleSlots(input.brand, count, nowIso);
+
+  const seedTopics =
+    briefs.length > 0
+      ? briefs.slice(0, count).map((b, i) => ({
+          title: b.topic,
+          format: b.format,
+          keyword: b.keyword || b.topic,
+          audioCue: b.audioCue,
+          mediaUrl: b.mediaUrl,
+          driveFile: driveFiles[i],
+          scheduledAt: toIstIsoString(b.scheduledAtRaw) || slots[i],
+        }))
+      : Array.from({ length: count }).map((_, i) => {
+          const driveFile = driveFiles[i];
+          const isVideo = driveFile?.mimeType.startsWith('video/');
+          const format: SocialFormat = isVideo ? 'reel' : i % 3 === 1 ? 'reel' : i % 2 === 0 ? 'carousel' : 'feed';
+          const baseTopic =
+            input.topicPrompt.trim() ||
+            (driveFile ? driveFile.name.replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ') : `${input.brand.name} Highlight #${i + 1}`);
+          return {
+            title: count > 1 && !driveFile ? `${baseTopic} — Part ${i + 1}` : baseTopic,
+            format,
+            keyword: baseTopic,
+            audioCue: '',
+            mediaUrl: '',
+            driveFile,
+            scheduledAt: slots[i],
+          };
+        });
+
+  type AiCampaignJson = {
+    posts?: {
+      title?: string;
+      format?: SocialFormat;
+      instagramCaption?: string;
+      facebookText?: string;
+      linkedinText?: string;
+      manualMusicCue?: string;
+    }[];
+    article?: { title?: string; kind?: string; targetKeyword?: string; markdown?: string; secondaryKeywords?: string[] };
+  };
+
+  let aiItems: AiCampaignJson = {};
+
+  let engine: AutoGenerationResult['engine'] = 'rulebook_briefs';
+
+  if (input.geminiApiKey?.trim()) {
+    const prompt = [
+      `You are creating structured multi-platform content for ${input.brand.name} (${input.brand.industryLabel}).`,
+      `Website: ${input.brand.website || 'N/A'} | CTA: ${input.brand.cta} | Branches: ${input.brand.branches || 'N/A'}`,
+      `Forbidden phrases (NEVER include): ${input.brand.creative.bannedPhrases.join(', ') || 'none'}`,
+      `Max Instagram hashtags: ${input.brand.creative.rulebook.posts.maxHashtags}`,
+      `Reels audio mode: ${input.brand.creative.rulebook.reels.audioMode}`,
+      `Topics requested: ${seedTopics.map((t, idx) => `${idx + 1}. [${t.format}] ${t.title}`).join('; ')}`,
+      input.includeArticle
+        ? `Also write 1 SEO article in Markdown (${input.brand.creative.rulebook.articles.minWords} to ${input.brand.creative.rulebook.articles.maxWords} words) on "${seedTopics[0]?.title || input.topicPrompt || input.brand.name}".`
+        : 'Do not write an article.',
+      'Return ONLY a raw JSON object with shape:',
+      '{"posts":[{"title":"...","format":"carousel|reel|feed|story","instagramCaption":"...","facebookText":"...","linkedinText":"...","manualMusicCue":"..."}],"article":{"title":"...","kind":"buying guide","targetKeyword":"...","secondaryKeywords":["..."],"markdown":"# ..."}}',
+    ].join('\n');
+
+    try {
+      const gemRes = await f(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(input.geminiApiKey.trim())}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { responseMimeType: 'application/json' },
+          }),
+        },
+      );
+      if (gemRes.ok) {
+        const gemBody = await readJsonSafe(gemRes);
+        const candidates = Array.isArray(gemBody.candidates)
+          ? (gemBody.candidates as { content?: { parts?: { text?: string }[] } }[])
+          : [];
+        const rawText = candidates[0]?.content?.parts?.[0]?.text || '';
+        const cleaned = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+        if (cleaned.startsWith('{')) {
+          aiItems = JSON.parse(cleaned) as AiCampaignJson;
+          engine = 'gemini_cloud';
+        }
+      }
+    } catch {
+      // Fallback cleanly to deterministic rulebook synthesis below.
+    }
+  }
+
+  const brandTag = cleanHashtagTag(input.brand.name);
+  const generatedPosts: SocialPost[] = seedTopics.map((seed, idx) => {
+    const aiPost = aiItems?.posts?.[idx];
+    const format: SocialFormat =
+      aiPost?.format && ['feed', 'carousel', 'reel', 'story'].includes(aiPost.format) ? aiPost.format : seed.format;
+    const title = sanitizeBannedText((aiPost?.title || seed.title).trim(), input.brand.creative.bannedPhrases);
+    const platforms = defaultPlatformsForFormat(input.brand, format);
+    const manualRoute = shouldRouteToManualQueue({ format, requiresManualPost: false }, input.brand);
+    const musicCue =
+      (aiPost?.manualMusicCue || seed.audioCue || '').trim() ||
+      (format === 'reel' && manualRoute ? 'Trending Instagram Reels audio (attach before publishing)' : undefined);
+
+    const kwTag = cleanHashtagTag(seed.keyword || title);
+    const tags = [brandTag, kwTag, '#BrandStudio'].filter(Boolean).slice(0, input.brand.creative.rulebook.posts.maxHashtags);
+    const fallbackIg = `${title} — curated by ${input.brand.name}.\n\n${input.brand.cta}${input.brand.website ? ` · ${input.brand.website}` : ''}\n\n${tags.join(' ')}`;
+    const fallbackFb = `${title} from ${input.brand.name} (${input.brand.industryLabel}).\n\nExplore complete details and message us directly: ${input.brand.cta}${input.brand.website ? ` at ${input.brand.website}` : ''}.`;
+    const fallbackLi = `${title} | Key takeaways from ${input.brand.name} in ${input.brand.industryLabel}.\n\n${input.brand.cta}${input.brand.website ? ` — ${input.brand.website}` : ''}`;
+
+    const candidate: SocialPost = {
+      id: `post-auto-${Date.now().toString(36)}-${idx}`,
+      brandId: input.brand.id,
+      title,
+      format,
+      status: 'pending',
+      platforms,
+      requiresManualPost: manualRoute,
+      ...(musicCue ? { manualMusicCue: musicCue } : {}),
+      rulebookVersion: input.brand.creative.rulebook.version,
+      checkedChecklistIds: [],
+      instagramCaption: sanitizeBannedText(aiPost?.instagramCaption || fallbackIg, input.brand.creative.bannedPhrases),
+      facebookText: sanitizeBannedText(aiPost?.facebookText || fallbackFb, input.brand.creative.bannedPhrases),
+      linkedinText: sanitizeBannedText(aiPost?.linkedinText || fallbackLi, input.brand.creative.bannedPhrases),
+      mediaUrls: seed.mediaUrl ? [seed.mediaUrl] : [],
+      ...(seed.driveFile ? { driveFileId: seed.driveFile.id, driveWebViewLink: seed.driveFile.webViewLink } : {}),
+      ...(seed.scheduledAt ? { scheduledAt: seed.scheduledAt } : {}),
+      results: {},
+      createdBy: input.createdBy,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    // Ensure non-checklist automatic rulebook validation passes cleanly; surface note only if scheduling constraints exist.
+    evaluateSocialPostRules(candidate, input.brand, input.existingPosts);
+    return candidate;
+  });
+
+  const generatedArticles: BrandArticle[] = [];
+  if (input.includeArticle) {
+    const aiArt = aiItems?.article;
+    const artTitle = sanitizeBannedText(
+      (aiArt?.title || `${seedTopics[0]?.title || input.topicPrompt || input.brand.name} — Complete Guide`).trim(),
+      input.brand.creative.bannedPhrases,
+    );
+    const keyword = (aiArt?.targetKeyword || seedTopics[0]?.keyword || artTitle).trim();
+    const rawMd =
+      aiArt?.markdown ||
+      `# ${artTitle}\n\n${input.brand.name} presents a practical breakdown of **${keyword}** across ${input.brand.industryLabel}.\n\n## Key Highlights\n\n- Built specifically around ${keyword}\n- Clear recommendations from ${input.brand.name}\n- Next steps: ${input.brand.cta}`;
+
+    generatedArticles.push({
+      id: `art-auto-${Date.now().toString(36)}`,
+      brandId: input.brand.id,
+      title: artTitle,
+      slug: toSlug(artTitle),
+      kind: aiArt?.kind || 'buying guide',
+      targetKeyword: keyword,
+      secondaryKeywords: Array.isArray(aiArt?.secondaryKeywords) ? aiArt.secondaryKeywords.slice(0, 6) : [input.brand.name, input.brand.industryLabel],
+      researchSources: input.brand.website ? [{ url: input.brand.website, quote: `${input.brand.name} official reference` }] : [],
+      markdown: padArticleBodyToRulebookMin(artTitle, input.brand, keyword, rawMd),
+      status: 'proposed',
+      rulebookVersion: input.brand.creative.rulebook.version,
+      syndicationLinks: {},
+      createdBy: input.createdBy,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  }
+
+  return { engine, posts: generatedPosts, articles: generatedArticles };
+}

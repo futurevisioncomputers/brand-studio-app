@@ -83,7 +83,7 @@ export function InteractiveRuleBuilder({
                   }`}
                 >
                   {isHard ? <AlertCircle className="h-3.5 w-3.5" /> : <AlertTriangle className="h-3.5 w-3.5" />}
-                  {isHard ? 'Blocks Publish' : 'Advisory Tip'}
+                  {isHard ? 'Must fix' : 'Tip'}
                 </button>
                 <input
                   value={item.text}

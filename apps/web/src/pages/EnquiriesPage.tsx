@@ -1,22 +1,25 @@
 import { useState } from 'react';
 import type { EnquiryStatus } from '@brand-studio/shared';
 import { Flame, Inbox, Plus } from 'lucide-react';
-import { StudioPageHeader } from '../components/interactive/StudioOptionCards';
+import { BrandAvatar } from '../components/ui/BrandAvatar';
+import { InfoTip } from '../components/ui/InfoTip';
+import { EmptyStateCard, Field, SlideOverDrawer } from '../components/ui/StudioControls';
 import { useStudio } from '../context/StudioContext';
 
 const STATUS_BADGE: Record<EnquiryStatus, string> = {
-  new: 'bg-rose-100 text-rose-800',
-  contacted: 'bg-amber-100 text-amber-800',
-  converted: 'bg-emerald-100 text-emerald-800',
-  lost: 'bg-stone-100 text-slate-600',
+  new: 'bg-rose-50 text-rose-800 border-rose-200',
+  contacted: 'bg-amber-50 text-amber-800 border-amber-200',
+  converted: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  lost: 'bg-stone-100 text-slate-600 border-stone-200',
 };
 
 export default function EnquiriesPage() {
-  const { visibleBrands, activeBrand, enquiries, addEnquiry, updateEnquiryStatus } = useStudio();
+  const { visibleBrands, activeBrand, enquiries, addEnquiry, updateEnquiryStatus, showHelpIcons, showToast } = useStudio();
   const brand = activeBrand ?? visibleBrands[0];
   const scopedAll = activeBrand ? enquiries.filter((e) => e.brandId === activeBrand.id) : enquiries;
 
   const [statusFilter, setStatusFilter] = useState<'all' | EnquiryStatus>('all');
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [customerName, setCustomerName] = useState('');
   const [contact, setContact] = useState('');
   const [message, setMessage] = useState('');
@@ -35,48 +38,37 @@ export default function EnquiriesPage() {
       contact,
       message,
     });
+    showToast({ message: `Added enquiry from ${customerName.trim()}.` });
     setCustomerName('');
     setContact('');
     setMessage('');
+    setDrawerOpen(false);
   }
 
   return (
-    <div className="space-y-8">
-      <StudioPageHeader
-        title="Enquiry Inbox & Speed-to-Lead Alerts"
-        subtitle={`Captures Link-in-Bio, WhatsApp & web leads per brand. High-intent keywords (${brand.leadKeywords.join(', ')}) are flagged automatically.`}
-        brandColor={brand.creative.primaryColor}
-      />
-
-      <form onSubmit={submit} className="rounded-3xl border border-stone-200 bg-white p-6 lg:p-7 space-y-4 text-xs">
-        <h2 className="text-base font-extrabold text-slate-900">Log Manual / Test Enquiry — {brand.name}</h2>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <input
-            required
-            placeholder="Customer Name"
-            value={customerName}
-            onChange={(e) => setCustomerName(e.target.value)}
-            className="rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
-          />
-          <input
-            required
-            placeholder="Phone / WhatsApp / Email"
-            value={contact}
-            onChange={(e) => setContact(e.target.value)}
-            className="rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
-          />
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-stone-200 pb-6">
+        <div className="flex items-center gap-3.5">
+          <BrandAvatar brand={brand} size="lg" />
+          <div>
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Enquiries</h1>
+            <p className="mt-0.5 text-sm text-slate-600">
+              Customer leads from your bio page and web forms. High-intent words ({brand.leadKeywords.join(', ')}) are highlighted.
+            </p>
+          </div>
         </div>
-        <textarea
-          rows={2}
-          placeholder="Enquiry message (e.g. Need bridal wholesale price or Python batch fees)"
-          value={message}
-          onChange={(e) => setMessage(e.target.value)}
-          className="w-full rounded-2xl border border-stone-300 p-3.5 text-sm"
-        />
-        <button type="submit" className="inline-flex items-center gap-2 rounded-2xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800">
-          <Plus className="h-4 w-4" /> Add Enquiry
-        </button>
-      </form>
+
+        <span className="inline-flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" /> Add enquiry by hand
+          </button>
+          <InfoTip helpId="enquiries.add" label="Add enquiry" visible={showHelpIcons} />
+        </span>
+      </div>
 
       {/* Filter Tabs */}
       <div role="tablist" aria-label="Filter enquiries by status" className="flex flex-wrap gap-2">
@@ -90,12 +82,12 @@ export default function EnquiriesPage() {
               role="tab"
               aria-selected={active}
               onClick={() => setStatusFilter(st)}
-              className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-bold capitalize transition ${
+              className={`inline-flex min-h-10 items-center gap-2 rounded-full border px-4 py-1.5 text-xs font-bold capitalize transition ${
                 active ? 'border-slate-900 bg-slate-900 text-white' : 'border-stone-200 bg-white text-slate-700 hover:bg-stone-50'
               }`}
             >
               <span>{st}</span>
-              <span className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${active ? 'bg-teal-400 text-slate-950' : 'bg-stone-100 text-slate-600'}`}>
+              <span className={`rounded-full px-2 py-0.5 text-xs font-extrabold ${active ? 'bg-teal-400 text-slate-950' : 'bg-stone-100 text-slate-600'}`}>
                 {count}
               </span>
             </button>
@@ -103,6 +95,7 @@ export default function EnquiriesPage() {
         })}
       </div>
 
+      {/* List First */}
       <div className="space-y-4">
         {scoped.map((enq) => {
           const enqBrand = visibleBrands.find((b) => b.id === enq.brandId);
@@ -110,13 +103,12 @@ export default function EnquiriesPage() {
             <div key={enq.id} className="rounded-3xl border border-stone-200 bg-white p-6 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-full bg-stone-100 px-3 py-1 text-xs font-bold text-slate-800">
-                    {enqBrand?.name}
-                  </span>
-                  <span className="rounded-full bg-sky-50 px-3 py-1 text-xs font-bold uppercase text-sky-800">
+                  {enqBrand && <BrandAvatar brand={enqBrand} size="sm" />}
+                  {enqBrand && <span className="text-xs font-extrabold text-slate-700">{enqBrand.name}</span>}
+                  <span className="rounded-full bg-sky-50 px-3 py-1 text-xs font-bold capitalize text-sky-800">
                     {enq.source.replace(/_/g, ' ')}
                   </span>
-                  <span className={`rounded-full px-3 py-1 text-xs font-bold uppercase ${STATUS_BADGE[enq.status]}`}>
+                  <span className={`rounded-full border px-3 py-1 text-xs font-bold capitalize ${STATUS_BADGE[enq.status]}`}>
                     {enq.status}
                   </span>
                   {enq.matchedKeywords.length > 0 && (
@@ -129,8 +121,11 @@ export default function EnquiriesPage() {
                 <select
                   aria-label={`Status for ${enq.customerName}`}
                   value={enq.status}
-                  onChange={(e) => updateEnquiryStatus(enq.id, e.target.value as EnquiryStatus)}
-                  className="rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold"
+                  onChange={(e) => {
+                    updateEnquiryStatus(enq.id, e.target.value as EnquiryStatus);
+                    showToast({ message: `Updated ${enq.customerName} to ${e.target.value}.` });
+                  }}
+                  className="min-h-10 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold"
                 >
                   <option value="new">New</option>
                   <option value="contacted">Contacted</option>
@@ -148,12 +143,62 @@ export default function EnquiriesPage() {
         })}
 
         {scoped.length === 0 && (
-          <div className="rounded-3xl border border-dashed border-stone-300 bg-white p-12 text-center text-sm font-semibold text-slate-500">
-            <Inbox className="mx-auto mb-2.5 h-7 w-7 text-slate-400" />
-            No enquiries logged in this view yet.
-          </div>
+          <EmptyStateCard
+            icon={<Inbox className="h-6 w-6" />}
+            title="No enquiries here yet"
+            description="Customer leads sent from your public bio page or logged manually will appear here."
+            actionLabel="Add enquiry by hand"
+            onAction={() => setDrawerOpen(true)}
+          />
         )}
       </div>
+
+      {/* Add Enquiry Drawer */}
+      <SlideOverDrawer
+        open={drawerOpen}
+        title={`Add enquiry — ${brand.name}`}
+        subtitle="Log a phone call, walk-in, or manual lead into the inbox."
+        onClose={() => setDrawerOpen(false)}
+      >
+        <form onSubmit={submit} className="space-y-5">
+          <Field label="Customer name" helpId="enquiries.add" showHelpIcons={showHelpIcons}>
+            <input
+              required
+              placeholder="Customer Name"
+              value={customerName}
+              onChange={(e) => setCustomerName(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+            />
+          </Field>
+
+          <Field label="Phone, WhatsApp, or email" helpId="enquiries.add" showHelpIcons={showHelpIcons}>
+            <input
+              required
+              placeholder="Phone / WhatsApp / Email"
+              value={contact}
+              onChange={(e) => setContact(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+            />
+          </Field>
+
+          <Field label="Enquiry message" helpId="enquiries.add" showHelpIcons={showHelpIcons}>
+            <textarea
+              rows={4}
+              placeholder="e.g. Looking for bridal saree wholesale price or Python batch schedule"
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              className="w-full rounded-2xl border border-stone-300 p-3.5"
+            />
+          </Field>
+
+          <button
+            type="submit"
+            className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" /> Save enquiry
+          </button>
+        </form>
+      </SlideOverDrawer>
     </div>
   );
 }

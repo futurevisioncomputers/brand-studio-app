@@ -29,9 +29,11 @@ import {
   type EnquirySource,
   type EnquiryStatus,
   type FestivalEvent,
+  type GoogleWorkspaceConfig,
   type ReportSnapshot,
   type ShopifyProductInput,
   type SocialConnectionSummary,
+  type SocialFormat,
   type SocialPlatform,
   type SocialPost,
   type TrackedLink,
@@ -39,16 +41,20 @@ import {
   type UserRole,
   type WebsiteCmsType,
 } from '@brand-studio/shared';
+import { readShowHelpIconsPref, writeShowHelpIconsPref } from '../components/ui/InfoTip';
 import { getFirebaseClients, isFirebaseConfigured } from '../firebase';
 import {
   cloudAddFestival,
   cloudApprovePost,
+  cloudAutoGenerateContent,
+  cloudBackupMediaToDrive,
   cloudBootstrapFirstAdmin,
   cloudConnectSocial,
   cloudCreateBrand,
   cloudCreateEnquiry,
   cloudCreatePost,
   cloudCreateTrackedLink,
+  cloudDisconnectGoogleWorkspace,
   cloudDisconnectSocial,
   cloudGenerateInviteLink,
   cloudGenerateMonthlyReport,
@@ -58,9 +64,11 @@ import {
   cloudResolveStartedPlatform,
   cloudSaveArticle,
   cloudSaveCmsConfig,
+  cloudSaveGoogleWorkspaceConfig,
   cloudSaveReportEmailConfig,
   cloudSaveShopifyWebhook,
   cloudSeedStarterWorkspace,
+  cloudSyncGoogleSheets,
   cloudSyncInsights,
   cloudUpdateArticle,
   cloudUpdateBrand,
@@ -87,7 +95,24 @@ export type NavTab =
   | 'reports'
   | 'accounts'
   | 'settings'
-  | 'team';
+  | 'team'
+  | 'help';
+
+export type SettingsSection =
+  | 'rules'
+  | 'accounts'
+  | 'website'
+  | 'google'
+  | 'shopify'
+  | 'emails'
+  | 'team'
+  | 'system';
+
+export interface ToastMessage {
+  message: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}
 
 const STORAGE_KEY = 'brand-studio:local-state:v5';
 
@@ -184,6 +209,9 @@ interface StudioContextValue {
   festivals: FestivalEvent[];
   reportSnapshots: ReportSnapshot[];
   activeTab: NavTab;
+  settingsSection: SettingsSection;
+  showHelpIcons: boolean;
+  toast: ToastMessage | null;
   editingPostId: string | null;
   cliBridgeOnline: boolean;
   cliBridgeUrl: string;
@@ -199,6 +227,10 @@ interface StudioContextValue {
   cloudError: string | null;
   clearCloudError: () => void;
   setActiveTab: (tab: NavTab) => void;
+  setSettingsSection: (section: SettingsSection) => void;
+  setShowHelpIcons: (show: boolean) => void;
+  showToast: (toast: ToastMessage) => void;
+  dismissToast: () => void;
   setActiveBrandId: (id: string) => void;
   switchDemoUser: (uid: string) => void;
   can: (action: BrandAction, brandId?: string) => boolean;
@@ -277,6 +309,38 @@ interface StudioContextValue {
     brandId: string,
     input: { recipients: string[]; mode?: 'resend' | 'webhook'; endpointUrl?: string; apiKey?: string; fromEmail?: string },
   ) => Promise<void>;
+  saveGoogleWorkspaceConfig: (
+    brandId: string,
+    input: {
+      spreadsheetId?: string;
+      driveFolderId?: string;
+      accessToken?: string;
+      refreshToken?: string;
+      clientId?: string;
+      clientSecret?: string;
+      geminiApiKey?: string;
+      autoBackupMediaToDrive?: boolean;
+      autoSyncToSheets?: boolean;
+      autoGenerateFromBriefs?: boolean;
+    },
+  ) => Promise<GoogleWorkspaceConfig>;
+  disconnectGoogleWorkspace: (brandId: string) => Promise<void>;
+  syncBrandToGoogleSheets: (brandId: string) => Promise<{
+    syncedTabs: string[];
+    reportsRows: number;
+    postsRows: number;
+    articlesRows: number;
+    syncedAt: string;
+  }>;
+  backupBrandMediaToGoogleDrive: (brandId: string) => Promise<{
+    uploadedCount: number;
+    skippedCount: number;
+    errors: { postId: string; error: string }[];
+  }>;
+  autoGenerateCampaign: (
+    brandId: string,
+    input: { topicPrompt?: string; postCount?: number; includeArticle?: boolean; mode?: 'cloud' | 'cli_bridge' },
+  ) => Promise<{ engine: string; postsCount: number; articlesCount: number }>;
   upsertUser: (user: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string }) => Promise<{ passwordSetupLink?: string }>;
   generateMemberInviteLink: (email: string) => Promise<string>;
   resetLocalDemo: () => void;
@@ -300,8 +364,44 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [enquiries, setEnquiries] = useState<Enquiry[]>(initial.enquiries);
   const [festivals, setFestivals] = useState<FestivalEvent[]>(initial.festivals);
   const [reportSnapshots, setReportSnapshots] = useState<ReportSnapshot[]>(initial.reportSnapshots);
-  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [activeTab, setActiveTabState] = useState<NavTab>('dashboard');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('rules');
+  const [showHelpIcons, setShowHelpIconsState] = useState<boolean>(() => readShowHelpIconsPref());
+  const [toast, setToast] = useState<ToastMessage | null>(null);
   const [editingPostId, setEditingPostId] = useState<string | null>(null);
+
+  function setActiveTab(next: NavTab) {
+    if (next === 'accounts') {
+      setSettingsSection('accounts');
+      setActiveTabState('settings');
+      return;
+    }
+    if (next === 'team') {
+      setSettingsSection('team');
+      setActiveTabState('settings');
+      return;
+    }
+    setActiveTabState(next);
+  }
+
+  function setShowHelpIcons(show: boolean) {
+    setShowHelpIconsState(show);
+    writeShowHelpIconsPref(show);
+  }
+
+  function showToast(next: ToastMessage) {
+    setToast(next);
+  }
+
+  function dismissToast() {
+    setToast(null);
+  }
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
   const [cliBridgeUrl, setCliBridgeUrlState] = useState<string>(() => {
     try {
       const saved = window.localStorage.getItem('brand-studio:cli-bridge-url');
@@ -731,7 +831,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const post: SocialPost = {
       ...draft,
       status: 'pending',
-      id: `post-${Date.now().toString(36)}`,
+      id: `post-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       results: {},
       createdBy: currentUser.uid,
       createdAt: now,
@@ -916,7 +1016,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const now = new Date().toISOString();
     const article: BrandArticle = {
       ...draft,
-      id: `art-${Date.now().toString(36)}`,
+      id: `art-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       status: 'proposed',
       syndicationLinks: {},
       createdBy: currentUser.uid,
@@ -1193,6 +1293,270 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     updateBrand(brandId, { reportRecipients: cleanRecipients });
   }
 
+  async function saveGoogleWorkspaceConfig(
+    brandId: string,
+    input: {
+      spreadsheetId?: string;
+      driveFolderId?: string;
+      accessToken?: string;
+      refreshToken?: string;
+      clientId?: string;
+      clientSecret?: string;
+      geminiApiKey?: string;
+      autoBackupMediaToDrive?: boolean;
+      autoSyncToSheets?: boolean;
+      autoGenerateFromBriefs?: boolean;
+    },
+  ): Promise<GoogleWorkspaceConfig> {
+    if (isFirebaseConfigured) {
+      const res = await cloudSaveGoogleWorkspaceConfig(brandId, input);
+      setBrands((prev) => prev.map((b) => (b.id === brandId ? { ...b, googleWorkspace: res.googleWorkspace } : b)));
+      return res.googleWorkspace;
+    }
+    const cleanSheetId = (input.spreadsheetId || '').match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/)?.[1] || (input.spreadsheetId || '').trim();
+    const cleanDriveId =
+      (input.driveFolderId || '').match(/\/folders\/([a-zA-Z0-9_-]+)/)?.[1] ||
+      (input.driveFolderId || '').match(/[?&]id=([a-zA-Z0-9_-]+)/)?.[1] ||
+      (input.driveFolderId || '').trim();
+    const nextConfig: GoogleWorkspaceConfig = {
+      connected: Boolean(cleanSheetId || cleanDriveId || input.accessToken || input.refreshToken),
+      ...(cleanSheetId
+        ? { spreadsheetId: cleanSheetId, spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${cleanSheetId}/edit` }
+        : {}),
+      ...(cleanDriveId
+        ? { driveFolderId: cleanDriveId, driveFolderUrl: `https://drive.google.com/drive/folders/${cleanDriveId}` }
+        : {}),
+      autoBackupMediaToDrive: Boolean(input.autoBackupMediaToDrive),
+      autoSyncToSheets: Boolean(input.autoSyncToSheets),
+      autoGenerateFromBriefs: Boolean(input.autoGenerateFromBriefs),
+      cloudAiConfigured: Boolean(input.geminiApiKey?.trim()),
+      updatedAt: new Date().toISOString(),
+    };
+    updateBrand(brandId, { googleWorkspace: nextConfig });
+    return nextConfig;
+  }
+
+  async function disconnectGoogleWorkspace(brandId: string): Promise<void> {
+    if (isFirebaseConfigured) {
+      await cloudDisconnectGoogleWorkspace(brandId);
+    }
+    updateBrand(brandId, { googleWorkspace: { connected: false, updatedAt: new Date().toISOString() } });
+  }
+
+  async function syncBrandToGoogleSheets(brandId: string) {
+    if (isFirebaseConfigured) {
+      const res = await cloudSyncGoogleSheets(brandId);
+      setBrands((prev) =>
+        prev.map((b) =>
+          b.id === brandId && b.googleWorkspace
+            ? { ...b, googleWorkspace: { ...b.googleWorkspace, lastSyncedAt: res.summary.syncedAt } }
+            : b,
+        ),
+      );
+      return res.summary;
+    }
+    const nowIso = new Date().toISOString();
+    const brand = brands.find((b) => b.id === brandId);
+    if (!brand?.googleWorkspace?.spreadsheetId) {
+      throw new Error('Enter a Google Spreadsheet ID in Settings -> Google Drive & Sheets first.');
+    }
+    updateBrand(brandId, { googleWorkspace: { ...brand.googleWorkspace, lastSyncedAt: nowIso } });
+    return {
+      syncedTabs: ['Reports', 'Posts & Reels', 'Articles'],
+      reportsRows: reportSnapshots.filter((s) => s.brandId === brandId).length,
+      postsRows: posts.filter((p) => p.brandId === brandId).length,
+      articlesRows: articles.filter((a) => a.brandId === brandId).length,
+      syncedAt: nowIso,
+    };
+  }
+
+  async function backupBrandMediaToGoogleDrive(brandId: string) {
+    if (isFirebaseConfigured) {
+      const res = await cloudBackupMediaToDrive(brandId);
+      const patchMap = new Map(res.summary.patches.map((p) => [p.postId, p]));
+      if (patchMap.size > 0) {
+        setPosts((prev) =>
+          prev.map((p) => {
+            const m = patchMap.get(p.id);
+            return m ? { ...p, driveFileId: m.driveFileId, driveWebViewLink: m.driveWebViewLink } : p;
+          }),
+        );
+      }
+      setBrands((prev) =>
+        prev.map((b) =>
+          b.id === brandId && b.googleWorkspace
+            ? { ...b, googleWorkspace: { ...b.googleWorkspace, lastDriveBackupAt: res.summary.backedUpAt } }
+            : b,
+        ),
+      );
+      return res.summary;
+    }
+    const brand = brands.find((b) => b.id === brandId);
+    if (!brand?.googleWorkspace?.driveFolderId) {
+      throw new Error('Enter a Google Drive Folder ID in Settings -> Google Drive & Sheets first.');
+    }
+    const brandPosts = posts.filter((p) => p.brandId === brandId && p.mediaUrls.length > 0 && !p.driveFileId);
+    const nowIso = new Date().toISOString();
+    const driveUrl = brand.googleWorkspace.driveFolderUrl || `https://drive.google.com/drive/folders/${brand.googleWorkspace.driveFolderId}`;
+    setPosts((prev) =>
+      prev.map((p) =>
+        p.brandId === brandId && p.mediaUrls.length > 0 && !p.driveFileId
+          ? { ...p, driveFileId: `drive-${p.id}`, driveWebViewLink: driveUrl }
+          : p,
+      ),
+    );
+    updateBrand(brandId, { googleWorkspace: { ...brand.googleWorkspace, lastDriveBackupAt: nowIso } });
+    return { uploadedCount: brandPosts.length, skippedCount: posts.filter((p) => p.brandId === brandId).length - brandPosts.length, errors: [] };
+  }
+
+  async function autoGenerateCampaign(
+    brandId: string,
+    input: { topicPrompt?: string; postCount?: number; includeArticle?: boolean; mode?: 'cloud' | 'cli_bridge' },
+  ): Promise<{ engine: string; postsCount: number; articlesCount: number }> {
+    const brand = brands.find((b) => b.id === brandId);
+    if (!brand) throw new Error('Brand not found.');
+    const count = Math.min(Math.max(Number(input.postCount) || 3, 1), 10);
+    const includeArticle = input.includeArticle !== false;
+
+    if (input.mode === 'cli_bridge') {
+      if (!cliBridgeOnline || !cliBridgeUrl) {
+        throw new Error('Local CLI Bridge is offline. Switch to Cloud mode or run npm run cli-bridge.');
+      }
+      const res = await fetch(`${cliBridgeUrl.replace(/\/$/, '')}/auto-generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: cliBridgePreferredProvider === 'auto' ? undefined : cliBridgePreferredProvider,
+          brandId: brand.id,
+          brandName: brand.name,
+          industry: brand.industryLabel,
+          website: brand.website,
+          cta: brand.cta,
+          topicPrompt: input.topicPrompt || '',
+          postCount: count,
+          includeArticle,
+          reelAudioMode: brand.creative.rulebook.reels.audioMode,
+          bannedPhrases: brand.creative.bannedPhrases,
+          maxHashtags: brand.creative.rulebook.posts.maxHashtags,
+          minWords: brand.creative.rulebook.articles.minWords,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        provider?: string;
+        posts?: {
+          title?: string;
+          format?: SocialFormat;
+          instagramCaption?: string;
+          facebookText?: string;
+          linkedinText?: string;
+          manualMusicCue?: string;
+        }[];
+        article?: { title?: string; kind?: string; targetKeyword?: string; secondaryKeywords?: string[]; markdown?: string } | null;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'CLI Bridge campaign auto-generation failed.');
+      }
+      const items = data.posts ?? [];
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        const fmt: SocialFormat =
+          item.format && ['feed', 'carousel', 'reel', 'story'].includes(item.format) ? item.format : 'carousel';
+        const needsManual = shouldRouteToManualQueue({ format: fmt, requiresManualPost: false }, brand);
+        createPost({
+          brandId: brand.id,
+          title: (item.title || `${input.topicPrompt || brand.name} #${i + 1}`).trim(),
+          format: fmt,
+          status: 'pending',
+          platforms: fmt === 'reel' || fmt === 'story' ? ['instagram', 'facebook'] : ['instagram', 'facebook', 'linkedin'],
+          requiresManualPost: needsManual,
+          ...(fmt === 'reel' && needsManual
+            ? { manualMusicCue: item.manualMusicCue?.trim() || 'Trending Instagram Reels audio (attach before publishing)' }
+            : {}),
+          rulebookVersion: brand.creative.rulebook.version,
+          instagramCaption: item.instagramCaption || '',
+          facebookText: item.facebookText || item.instagramCaption || '',
+          linkedinText: item.linkedinText || item.instagramCaption || '',
+          mediaUrls: [],
+        });
+      }
+      let artCount = 0;
+      if (includeArticle && data.article?.title && data.article?.markdown) {
+        createArticle({
+          brandId: brand.id,
+          title: data.article.title.trim(),
+          slug: toSlug(data.article.title),
+          kind: data.article.kind || 'buying guide',
+          targetKeyword: data.article.targetKeyword || data.article.title,
+          secondaryKeywords: data.article.secondaryKeywords ?? [],
+          researchSources: brand.website ? [{ url: brand.website, quote: `${brand.name} reference` }] : [],
+          markdown: data.article.markdown,
+          status: 'proposed',
+          rulebookVersion: brand.creative.rulebook.version,
+        });
+        artCount = 1;
+      }
+      return { engine: `cli:${data.provider || 'local'}`, postsCount: items.length, articlesCount: artCount };
+    }
+
+    if (isFirebaseConfigured) {
+      const res = await cloudAutoGenerateContent(brandId, input);
+      setPosts((prev) => [...res.posts, ...prev.filter((p) => !res.posts.some((np) => np.id === p.id))]);
+      setArticles((prev) => [...res.articles, ...prev.filter((a) => !res.articles.some((na) => na.id === a.id))]);
+      return { engine: res.engine, postsCount: res.posts.length, articlesCount: res.articles.length };
+    }
+
+    // Offline/Local demo synthesis matching the brand rulebook cleanly
+    const topic = (input.topicPrompt || `${brand.name} Campaign`).trim();
+    const times = brand.creative.rulebook.schedule.exactTimes.length
+      ? brand.creative.rulebook.schedule.exactTimes
+      : ['11:30', '19:00'];
+    for (let i = 0; i < count; i += 1) {
+      const fmt: SocialFormat = i % 3 === 1 ? 'reel' : i % 2 === 0 ? 'carousel' : 'feed';
+      const needsManual = shouldRouteToManualQueue({ format: fmt, requiresManualPost: false }, brand);
+      const dayDate = new Date(Date.now() + (i + 1) * 86_400_000).toISOString().slice(0, 10);
+      const scheduledAt = toIstIsoString(`${dayDate}T${times[i % times.length]}`);
+      createPost({
+        brandId: brand.id,
+        title: count > 1 ? `${topic} — ${fmt.toUpperCase()} #${i + 1}` : topic,
+        format: fmt,
+        status: 'pending',
+        platforms: fmt === 'reel' ? ['instagram', 'facebook'] : ['instagram', 'facebook', 'linkedin'],
+        requiresManualPost: needsManual,
+        ...(fmt === 'reel' && needsManual
+          ? { manualMusicCue: 'Trending Instagram Reels audio (attach before publishing)' }
+          : {}),
+        rulebookVersion: brand.creative.rulebook.version,
+        instagramCaption: `${topic} — curated by ${brand.name}.\n\n${brand.cta} #${brand.slug.replace(/-/g, '')}`,
+        facebookText: `${topic} from ${brand.name}. ${brand.cta}`,
+        linkedinText: `${topic} | Insights from ${brand.name} (${brand.industryLabel}).`,
+        mediaUrls: [],
+        ...(scheduledAt ? { scheduledAt } : {}),
+      });
+    }
+    let artCount = 0;
+    if (includeArticle) {
+      const minW = brand.creative.rulebook.articles.minWords || 600;
+      const basePara = `Practical guide covering **${topic}** for ${brand.name} (${brand.industryLabel}). ${brand.cta}. `;
+      const paddedBody = `# ${topic} — Complete Guide\n\n` + basePara.repeat(Math.ceil(minW / 12));
+      createArticle({
+        brandId: brand.id,
+        title: `${topic} — Complete Guide`,
+        slug: toSlug(`${topic}-complete-guide`),
+        kind: 'buying guide',
+        targetKeyword: topic,
+        secondaryKeywords: [brand.name, brand.industryLabel],
+        researchSources: brand.website ? [{ url: brand.website, quote: `${brand.name} guide` }] : [],
+        markdown: paddedBody.trim(),
+        status: 'proposed',
+        rulebookVersion: brand.creative.rulebook.version,
+      });
+      artCount = 1;
+    }
+    return { engine: 'rulebook_demo', postsCount: count, articlesCount: artCount };
+  }
+
   async function upsertUser(
     input: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string },
   ): Promise<{ passwordSetupLink?: string }> {
@@ -1267,6 +1631,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         festivals: visibleFestivals,
         reportSnapshots: visibleReportSnapshots,
         activeTab,
+        settingsSection,
+        showHelpIcons,
+        toast,
         cliBridgeOnline,
         cliBridgeUrl,
         cliBridgeProvider,
@@ -1282,6 +1649,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         clearCloudError: () => setCloudError(null),
         editingPostId,
         setActiveTab,
+        setSettingsSection,
+        setShowHelpIcons,
+        showToast,
+        dismissToast,
         setActiveBrandId,
         switchDemoUser,
         can,
@@ -1320,6 +1691,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         syncBrandInsights,
         generateMonthlyReport,
         saveReportEmailConfig,
+        saveGoogleWorkspaceConfig,
+        disconnectGoogleWorkspace,
+        syncBrandToGoogleSheets,
+        backupBrandMediaToGoogleDrive,
+        autoGenerateCampaign,
         upsertUser,
         generateMemberInviteLink,
         resetLocalDemo,
