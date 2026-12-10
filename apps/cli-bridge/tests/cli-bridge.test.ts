@@ -28,6 +28,13 @@ describe('Local CLI Bridge', () => {
       'Here is your draft:\n```json\n{"instagramCaption":"Hook line","facebookText":"FB body","linkedinText":"LI body"}\n```',
     );
     expect(parsed.instagramCaption).toBe('Hook line');
+
+    // Multiple objects or trailing commentary containing braces after the main JSON payload must not throw
+    const withTrailingBraces = parseCliJsonResponse(
+      '{"posts":[{"title":"Agentic AI"}],"article":null}\nNotes: avoided `{banned}` placeholder tokens.',
+    );
+    expect(Array.isArray(withTrailingBraces.posts)).toBe(true);
+    expect(withTrailingBraces.posts[0].title).toBe('Agentic AI');
     expect(resolveProvider('auto', ['claude', 'gemini'])).toBe('claude');
     expect(resolveProvider('codex', ['claude'])).toBeNull();
     expect(buildPostDraftPrompt({ brandName: 'NERDIT', bannedPhrases: ['FREE'] })).toContain('FREE');

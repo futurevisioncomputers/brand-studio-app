@@ -28,19 +28,68 @@ export function resolveProvider(preferred = process.env.CLI_PROVIDER, available 
   return available[0] ?? null;
 }
 
-/** Strips optional markdown code fences and parses the first JSON object from local CLI output. */
-export function parseCliJsonResponse(rawText) {
-  const cleaned = String(rawText || '')
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
+/** Extracts balanced top-level `{...}` JSON object candidates, respecting string literals and escapes. */
+function extractBalancedJsonObjects(text) {
+  const candidates = [];
+  let inString = false;
+  let escape = false;
+  let depth = 0;
+  let start = -1;
 
-  const firstBrace = cleaned.indexOf('{');
-  const lastBrace = cleaned.lastIndexOf('}');
-  if (firstBrace === -1 || lastBrace <= firstBrace) {
-    throw new Error('Local CLI did not return a JSON object.');
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escape) {
+        escape = false;
+      } else if (ch === '\\') {
+        escape = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === '}' && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start !== -1) {
+        candidates.push(text.slice(start, i + 1));
+        start = -1;
+      }
+    }
   }
-  return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+  return candidates;
+}
+
+/** Strips optional markdown code fences and parses the first valid JSON object from local CLI output. */
+export function parseCliJsonResponse(rawText) {
+  const source = String(rawText || '').trim();
+  const fencedMatches = Array.from(source.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)).map((m) => m[1]);
+  const pools = [...fencedMatches, source];
+
+  let lastError = null;
+  for (const pool of pools) {
+    for (const candidate of extractBalancedJsonObjects(pool)) {
+      try {
+        const parsed = JSON.parse(candidate);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed;
+        }
+      } catch (err) {
+        lastError = err;
+      }
+    }
+  }
+
+  if (lastError) {
+    throw lastError;
+  }
+  throw new Error('Local CLI did not return a JSON object.');
 }
 
 export function buildPostDraftPrompt(input) {
