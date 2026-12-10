@@ -7,6 +7,7 @@ import {
   buildArticleDraftPrompt,
   buildPluginPackJobPrompt,
   buildPostDraftPrompt,
+  parseClaudeStreamLine,
   parseCliJsonResponse,
   resolvePathAProvider,
   resolveProvider,
@@ -25,7 +26,23 @@ describe('Local CLI Bridge', () => {
     servers.length = 0;
   });
 
-  it('parses fenced or surrounding text around CLI JSON and resolves available providers', () => {
+  it('parses fenced or surrounding text around CLI JSON, stream-json events, and resolves available providers', () => {
+    const streamEvt = parseClaudeStreamLine(
+      JSON.stringify({
+        type: 'assistant',
+        message: { content: [{ type: 'text', text: 'Design 2 of 5\nApplying Future Vision colours' }] },
+      }),
+    );
+    expect(streamEvt?.progressStep).toBe('Design 2 of 5');
+
+    const toolEvt = parseClaudeStreamLine(
+      JSON.stringify({
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', name: 'mcp__claude_ai_Canva__export-design' }] },
+      }),
+    );
+    expect(toolEvt?.progressStep).toContain('Running Canva__export-design');
+
     const parsed = parseCliJsonResponse(
       'Here is your draft:\n```json\n{"instagramCaption":"Hook line","facebookText":"FB body","linkedinText":"LI body"}\n```',
     );
@@ -100,19 +117,33 @@ describe('Local CLI Bridge', () => {
     expect(runMock).toHaveBeenCalledTimes(1);
   });
 
-  it('loads local Studio plugin pack folders safely while blocking path traversal', async () => {
+  it('loads local Studio plugin pack folders safely while blocking path traversal and old/reused Canva templates', async () => {
     const tmpPack = mkdtempSync(join(tmpdir(), 'bs-pack-'));
+    const tmpMeta = mkdtempSync(join(tmpdir(), 'bs-meta-'));
+    const catalogPath = join(tmpMeta, 'canva-template-catalog.md');
+    const usedPath = join(tmpMeta, 'used-canva-templates.json');
     try {
+      writeFileSync(
+        catalogPath,
+        [
+          '| Date | ID | Notes |',
+          '| 2026-12-10 | DAHdFRESH01 | fresh layout |',
+          '| 2026-12-10 | DAHdFRESH02 | second fresh layout |',
+          '| 2026-12-10 | DAHdOLD0001 | RETIRED template |',
+          '| undated | DAFF0SZaqck | legacy row |',
+        ].join('\n'),
+      );
       mkdirSync(join(tmpPack, 'media'), { recursive: true });
       writeFileSync(
         join(tmpPack, 'social-pack.json'),
         JSON.stringify({
           brandId: 'futurevision',
-          templateSource: 'canva:DAFF0SZaqck',
+          templateSource: 'canva:DAHdFRESH01',
           posts: [
             {
               title: 'Pilot From Pack',
               format: 'feed',
+              templateId: 'DAHdFRESH01',
               platforms: ['instagram'],
               instagramCaption: 'Learn Python',
               mediaFiles: ['./media/card.png'],
@@ -123,7 +154,9 @@ describe('Local CLI Bridge', () => {
       writeFileSync(join(tmpPack, 'media', 'card.png'), Buffer.from([137, 80, 78, 71]));
 
       expect(() => resolveSafePackPath(tmpPack, '../outside.txt')).toThrow(/Blocked path outside pack/i);
-      expect(validateCanvaPackManifest({ templateSource: 'local:futurevision-brand-kit' }).ok).toBe(false);
+      expect(validateCanvaPackManifest({ templateSource: 'local:futurevision-brand-kit' }, catalogPath, usedPath).ok).toBe(false);
+      expect(validateCanvaPackManifest({ templateSource: 'canva:DAFF0SZaqck' }, catalogPath, usedPath).ok).toBe(false);
+      expect(validateCanvaPackManifest({ templateSource: 'canva:DAHdOLD0001' }, catalogPath, usedPath).ok).toBe(false);
 
       const badPack = mkdtempSync(join(tmpdir(), 'bs-bad-pack-'));
       writeFileSync(
@@ -134,6 +167,8 @@ describe('Local CLI Bridge', () => {
       const server = createCliBridgeServer({
         detectAvailableProviders: () => ['codex'],
         resolveProvider: () => 'codex',
+        canvaCatalogPath: catalogPath,
+        usedTemplatesPath: usedPath,
       });
       servers.push(server);
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -160,6 +195,24 @@ describe('Local CLI Bridge', () => {
       expect(loaded.ok).toBe(true);
       expect(loaded.files[0]).toMatchObject({ key: 'media/card.png', contentType: 'image/png' });
 
+      // Second pack trying to reuse the already consumed template ID must be rejected
+      const reusedPack = mkdtempSync(join(tmpdir(), 'bs-reuse-pack-'));
+      writeFileSync(
+        join(reusedPack, 'social-pack.json'),
+        JSON.stringify({
+          brandId: 'futurevision',
+          templateSource: 'canva:DAHdFRESH01',
+          posts: [],
+        }),
+      );
+      const reusedRes = await fetch(`${base}/load-pack`, {
+        method: 'POST',
+        headers: { Origin: 'https://fv-brand-studio.web.app', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ packDir: reusedPack }),
+      });
+      expect(reusedRes.status).toBe(400);
+      rmSync(reusedPack, { recursive: true, force: true });
+
       const binRes = await fetch(`${base}/load-pack-file`, {
         method: 'POST',
         headers: { Origin: 'https://fv-brand-studio.web.app', 'Content-Type': 'application/json' },
@@ -169,6 +222,7 @@ describe('Local CLI Bridge', () => {
       expect(binRes.headers.get('content-type')).toBe('image/png');
     } finally {
       rmSync(tmpPack, { recursive: true, force: true });
+      rmSync(tmpMeta, { recursive: true, force: true });
     }
   });
 
@@ -202,12 +256,16 @@ describe('Local CLI Bridge', () => {
       expect(resolvePathAProvider(['codex', 'claude'])).toBe('claude');
 
       const jobsDir = join(tmpPacksRoot, '.jobs');
+      const catalogPath = join(tmpPacksRoot, 'canva-template-catalog.md');
+      writeFileSync(catalogPath, '| 2026-12-10 | DAHdFRESH02 | fresh template |\n');
       const server = createCliBridgeServer({
         detectAvailableProviders: () => ['claude'],
         resolveProvider: () => 'claude',
         resolvePathAProvider: () => 'claude',
         packsRoot: tmpPacksRoot,
         jobsDir,
+        canvaCatalogPath: catalogPath,
+        usedTemplatesPath: join(jobsDir, 'used-canva-templates.json'),
         executeWorkspaceCliJob: async (_provider, jobPrompt, _timeoutMs, onProgress) => {
           onProgress?.('Design 1 of 1');
           const match = jobPrompt.match(/Target Output Directory:\s*(.+)/);
@@ -218,12 +276,12 @@ describe('Local CLI Bridge', () => {
             join(dir, 'social-pack.json'),
             JSON.stringify({
               brandId: 'futurevision',
-              templateSource: 'canva:DAFF0SZaqck',
+              templateSource: 'canva:DAHdFRESH02',
               posts: [
                 {
                   title: 'Build 3 Python AI Projects in Surat',
                   format: 'feed',
-                  templateId: 'DAFF0SZaqck',
+                  templateId: 'DAHdFRESH02',
                   platforms: ['instagram', 'facebook'],
                   instagramCaption: 'Build 3 Python AI apps in Surat.\nDetails at futurevisioncomputers.com',
                   mediaFiles: ['./media/cover.png'],

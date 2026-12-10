@@ -200,12 +200,7 @@ export async function processInstagramCommentAutomationsForBrand(
 
   for (const media of mediaBody.data ?? []) {
     const mediaId = String(media.id || '');
-    // Fix 15: Only scan posts published in the last 7 days.
-    if (media.timestamp) {
-      const mTs = Date.parse(media.timestamp);
-      if (Number.isFinite(mTs) && nowMs - mTs > SEVEN_DAYS_MS) continue;
-    }
-
+    // Fix 22: Do NOT skip older posts; Meta's 7-day Private Reply window counts from the comment timestamp below.
     const allComments: RawComment[] = [];
     let page: CommentsPage | undefined = media.comments;
     while (page?.data && allComments.length < MAX_COMMENTS_PER_POST) {

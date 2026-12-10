@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import {
   APP_ROOT,
   CANVA_CATALOG_PATH,
+  CANVA_USED_TEMPLATES_PATH,
   PATH_A_DEFAULT_TIMEOUT_MS,
   WORKSPACE_ROOT,
   buildArticleDraftPrompt,
@@ -16,6 +17,7 @@ import {
   executeLocalCliPrompt,
   executeWorkspaceCliJob,
   parseCliJsonResponse,
+  recordUsedCanvaTemplates,
   resolvePathAProvider,
   resolveProvider,
   runNerditCraftAudit,
@@ -123,7 +125,11 @@ export function createCliBridgeServer(deps = {}) {
   const runCli = deps.executeLocalCliPrompt ?? executeLocalCliPrompt;
   const runWorkspaceJob = deps.executeWorkspaceCliJob ?? executeWorkspaceCliJob;
   const auditCraft = deps.runNerditCraftAudit ?? runNerditCraftAudit;
-  const checkCanvaPack = deps.validateCanvaPackManifest ?? ((pack) => validateCanvaPackManifest(pack, deps.canvaCatalogPath ?? CANVA_CATALOG_PATH));
+  const usedTemplatesPath = deps.usedTemplatesPath ?? CANVA_USED_TEMPLATES_PATH;
+  const checkCanvaPack =
+    deps.validateCanvaPackManifest ??
+    ((pack, currentDir = '') =>
+      validateCanvaPackManifest(pack, deps.canvaCatalogPath ?? CANVA_CATALOG_PATH, usedTemplatesPath, currentDir));
   const packsRoot = deps.packsRoot ?? resolve(APP_ROOT, 'packs');
   const jobsDir = deps.jobsDir ?? resolve(APP_ROOT, 'apps', 'cli-bridge', '.jobs');
   const jobs = new Map();
@@ -339,7 +345,7 @@ export function createCliBridgeServer(deps = {}) {
               return;
             }
             const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-            const canvaCheck = checkCanvaPack(manifest);
+            const canvaCheck = checkCanvaPack(manifest, packDir);
             if (!canvaCheck.ok) {
               saveJobRecord({
                 ...jobRecord,
@@ -348,6 +354,9 @@ export function createCliBridgeServer(deps = {}) {
                 finishedAt: new Date().toISOString(),
               });
               return;
+            }
+            if (Array.isArray(canvaCheck.templateIds) && !deps.validateCanvaPackManifest) {
+              recordUsedCanvaTemplates(canvaCheck.templateIds, packDir, usedTemplatesPath);
             }
             const craftAudit = await auditCraft({ posts: Array.isArray(manifest.posts) ? manifest.posts : [] });
             saveJobRecord({
@@ -404,10 +413,13 @@ export function createCliBridgeServer(deps = {}) {
           return;
         }
         const pack = JSON.parse(readFileSync(target, 'utf8'));
-        const canvaCheck = checkCanvaPack(pack);
+        const canvaCheck = checkCanvaPack(pack, root);
         if (!canvaCheck.ok) {
           sendJson(res, 400, { ok: false, error: canvaCheck.error });
           return;
+        }
+        if (Array.isArray(canvaCheck.templateIds) && !deps.validateCanvaPackManifest) {
+          recordUsedCanvaTemplates(canvaCheck.templateIds, root, usedTemplatesPath);
         }
         const posts = Array.isArray(pack) ? pack : Array.isArray(pack?.posts) ? pack.posts : [];
         const fileRefs = new Set();

@@ -52,10 +52,14 @@ export default function AutoGenerateModal({
         referencePhotosDir,
         onProgress: (msg) => setStepMsg(msg),
       });
+      const reqCount = res.designRequestsCount ?? 0;
       showToast({
-        message: `Generated ${res.postsCount} pending post(s) and ${res.articlesCount} article(s) via ${res.engine}.`,
+        message:
+          reqCount > 0
+            ? `Queued ${reqCount} Path A Canva design request(s) + ${res.articlesCount} article(s) (${res.engine}).`
+            : `Generated ${res.postsCount} pending post(s) and ${res.articlesCount} article(s) via ${res.engine}.`,
       });
-      setActiveTab(res.postsCount > 0 ? 'calendar' : 'articles');
+      setActiveTab(res.postsCount > 0 || reqCount > 0 ? 'calendar' : 'articles');
       onClose();
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Auto-generation failed.');

@@ -53,8 +53,45 @@ export function resolvePathAProvider(available = detectAvailableProviders()) {
   return available.includes('claude') ? 'claude' : null;
 }
 
-/** Extracts Canva template IDs (`DA...` or `canva:DA...`) and verifies they are logged in `canva-template-catalog.md`. */
-export function validateCanvaPackManifest(pack, catalogPath = CANVA_CATALOG_PATH) {
+export const CANVA_USED_TEMPLATES_PATH = resolve(APP_ROOT, 'apps', 'cli-bridge', '.jobs', 'used-canva-templates.json');
+
+/** Reads used Canva template IDs from disk (`{ templateId: { packDir, usedAt } }`). */
+export function loadUsedCanvaTemplates(usedPath = CANVA_USED_TEMPLATES_PATH) {
+  if (!existsSync(usedPath)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(usedPath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Records Canva template IDs as consumed for a pack directory so they cannot be reused later. */
+export function recordUsedCanvaTemplates(templateIds, packDir, usedPath = CANVA_USED_TEMPLATES_PATH) {
+  const map = loadUsedCanvaTemplates(usedPath);
+  const nowIso = new Date().toISOString();
+  for (const rawId of templateIds) {
+    const tid = String(rawId || '').trim().replace(/^canva:/, '');
+    if (/^DA[A-Za-z0-9_-]{6,}$/.test(tid) && !map[tid]) {
+      map[tid] = { packDir, usedAt: nowIso };
+    }
+  }
+  mkdirSync(dirname(usedPath), { recursive: true });
+  writeFileSync(usedPath, JSON.stringify(map, null, 2));
+}
+
+/**
+ * Fix 25: Validates that manifest Canva template IDs are:
+ * 1) Real `DA...` Canva IDs (not `local:*`),
+ * 2) Logged with an explicit date (`YYYY-MM-DD`) in `canva-template-catalog.md` (rejects old static catalog examples) and not marked `RETIRED`/`OLD`,
+ * 3) Not already consumed in `used-canva-templates.json` by an earlier pack directory.
+ */
+export function validateCanvaPackManifest(
+  pack,
+  catalogPath = CANVA_CATALOG_PATH,
+  usedPath = CANVA_USED_TEMPLATES_PATH,
+  currentPackDir = '',
+) {
   const source = String(pack?.templateSource || '').trim();
   if (!source || source.toLowerCase().startsWith('local:')) {
     return {
@@ -71,23 +108,45 @@ export function validateCanvaPackManifest(pack, catalogPath = CANVA_CATALOG_PATH
   }
   const primaryId = match[1];
   const catalogText = existsSync(catalogPath) ? readFileSync(catalogPath, 'utf8') : '';
-  if (!catalogText.includes(primaryId)) {
-    return {
-      ok: false,
-      error: `Pack rejected: Canva template "${primaryId}" is not logged in canva-template-catalog.md.`,
-    };
+  const catalogLines = catalogText.split(/\r?\n/);
+  const usedMap = loadUsedCanvaTemplates(usedPath);
+
+  function verifyFreshTemplateId(tid, label) {
+    const matchingLines = catalogLines.filter((l) => l.includes(tid));
+    if (matchingLines.length === 0) {
+      return `Pack rejected: ${label} Canva template "${tid}" is not logged in canva-template-catalog.md.`;
+    }
+    const datedFresh = matchingLines.find((l) => /\b202\d-\d{2}-\d{2}\b/.test(l) && !/\b(RETIRED|OLD)\b/i.test(l));
+    if (!datedFresh) {
+      return `Pack rejected: ${label} Canva template "${tid}" is an old/undated catalog entry — pick a fresh gallery template and log today's date.`;
+    }
+    const prev = usedMap[tid];
+    if (prev && (!currentPackDir || resolve(prev.packDir) !== resolve(currentPackDir))) {
+      return `Pack rejected: ${label} Canva template "${tid}" was already used in "${prev.packDir}" — pick a fresh template.`;
+    }
+    return null;
   }
+
+  const primaryErr = verifyFreshTemplateId(primaryId, 'primary');
+  if (primaryErr) return { ok: false, error: primaryErr };
+
+  const collectedIds = [primaryId];
   const posts = Array.isArray(pack?.posts) ? pack.posts : [];
   for (const post of posts) {
     const pTid = typeof post?.templateId === 'string' ? post.templateId.trim().replace(/^canva:/, '') : '';
-    if (pTid && (!/^DA[A-Za-z0-9_-]{6,}$/.test(pTid) || !catalogText.includes(pTid))) {
-      return {
-        ok: false,
-        error: `Pack rejected: post "${post?.title || 'Untitled'}" references unlogged templateId "${post.templateId}".`,
-      };
+    if (pTid) {
+      if (!/^DA[A-Za-z0-9_-]{6,}$/.test(pTid)) {
+        return {
+          ok: false,
+          error: `Pack rejected: post "${post?.title || 'Untitled'}" has invalid Canva templateId "${post.templateId}".`,
+        };
+      }
+      const postErr = verifyFreshTemplateId(pTid, `post "${post?.title || 'Untitled'}"`);
+      if (postErr) return { ok: false, error: postErr };
+      collectedIds.push(pTid);
     }
   }
-  return { ok: true, templateId: primaryId };
+  return { ok: true, templateId: primaryId, templateIds: Array.from(new Set(collectedIds)) };
 }
 
 /** Extracts balanced top-level `{...}` JSON object candidates, respecting string literals and escapes. */
@@ -305,7 +364,39 @@ export function runNerditCraftAudit(payload, timeoutMs = 10_000) {
   });
 }
 
-/** Runs a workspace-write Path A CLI job inside WORKSPACE_ROOT using scoped permissions and 45-min timeout. */
+/** Parses one NDJSON line from `claude --output-format stream-json --verbose`, extracting visible text or progress. */
+export function parseClaudeStreamLine(rawLine) {
+  const trimmed = String(rawLine || '').trim();
+  if (!trimmed) return null;
+  try {
+    const evt = JSON.parse(trimmed);
+    const texts = [];
+    if (evt.type === 'assistant' && Array.isArray(evt.message?.content)) {
+      for (const block of evt.message.content) {
+        if (block?.type === 'text' && block.text) texts.push(String(block.text));
+        if (block?.type === 'tool_use' && block.name) {
+          texts.push(`Running ${String(block.name).replace(/^mcp__claude_ai_/, '')}...`);
+        }
+      }
+    } else if (evt.type === 'content_block_delta' && evt.delta?.text) {
+      texts.push(String(evt.delta.text));
+    } else if (evt.type === 'result' && typeof evt.result === 'string') {
+      texts.push(evt.result);
+    }
+    const combined = texts.join('\n').trim();
+    const designMatch = combined.match(/Design\s+\d+\s+of\s+\d+/i);
+    return {
+      text: combined,
+      progressStep: designMatch ? designMatch[0] : combined.startsWith('Running ') ? combined.split('\n')[0] : null,
+      resultText: evt.type === 'result' && typeof evt.result === 'string' ? evt.result : '',
+    };
+  } catch {
+    const m = trimmed.match(/Design\s+\d+\s+of\s+\d+/i);
+    return { text: trimmed, progressStep: m ? m[0] : null, resultText: '' };
+  }
+}
+
+/** Runs a workspace-write Path A CLI job inside WORKSPACE_ROOT using stream-json live progress and 45-min timeout. */
 export function executeWorkspaceCliJob(
   provider,
   prompt,
@@ -320,7 +411,8 @@ export function executeWorkspaceCliJob(
       args = [
         '-p',
         '--output-format',
-        'text',
+        'stream-json',
+        '--verbose',
         '--permission-mode',
         'acceptEdits',
         '--allowedTools',
@@ -338,29 +430,39 @@ export function executeWorkspaceCliJob(
       windowsHide: true,
     });
 
-    let stdout = '';
+    let lineBuffer = '';
+    let collectedResult = '';
+    let fallbackText = '';
     let stderr = '';
     const timer = setTimeout(() => {
       child.kill();
       rejectJob(new Error(`${provider} workspace job timed out after ${Math.round(timeoutMs / 1000)}s.`));
     }, timeoutMs);
 
-    function emitDesignProgress(chunk) {
-      if (typeof onProgress !== 'function') return;
-      const lines = String(chunk || '').split(/\r?\n/);
-      for (const line of lines) {
-        const m = line.match(/Design\s+\d+\s+of\s+\d+/i);
-        if (m) onProgress(m[0]);
+    function handleChunkText(chunk) {
+      lineBuffer += String(chunk || '');
+      let nl = lineBuffer.indexOf('\n');
+      while (nl !== -1) {
+        const line = lineBuffer.slice(0, nl);
+        lineBuffer = lineBuffer.slice(nl + 1);
+        const parsed = parseClaudeStreamLine(line);
+        if (parsed) {
+          if (parsed.progressStep && typeof onProgress === 'function') {
+            onProgress(parsed.progressStep);
+          }
+          if (parsed.resultText) collectedResult = parsed.resultText;
+          else if (parsed.text) fallbackText += `${parsed.text}\n`;
+        }
+        nl = lineBuffer.indexOf('\n');
       }
     }
 
-    child.stdout.on('data', (c) => {
-      stdout += String(c);
-      emitDesignProgress(c);
-    });
+    child.stdout.on('data', (c) => handleChunkText(c));
     child.stderr.on('data', (c) => {
-      stderr += String(c);
-      emitDesignProgress(c);
+      const s = String(c);
+      stderr += s;
+      const m = s.match(/Design\s+\d+\s+of\s+\d+/i);
+      if (m && typeof onProgress === 'function') onProgress(m[0]);
     });
     child.on('error', (err) => {
       clearTimeout(timer);
@@ -368,11 +470,12 @@ export function executeWorkspaceCliJob(
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      if (lineBuffer.trim()) handleChunkText('\n');
       if (code !== 0) {
         rejectJob(new Error(stderr.trim() || `${provider} exited with status ${code}`));
         return;
       }
-      resolveJob(stdout);
+      resolveJob((collectedResult || fallbackText).trim());
     });
 
     child.stdin.write(prompt);

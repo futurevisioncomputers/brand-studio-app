@@ -1073,8 +1073,8 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
       (format === 'reel' && manualRoute ? 'Trending Instagram Reels audio (attach before publishing)' : undefined);
 
     const kwTag = cleanHashtagTag(seed.keyword || title);
-    const tags = [brandTag, kwTag, '#BrandStudio'].filter(Boolean).slice(0, input.brand.creative.rulebook.posts.maxHashtags);
-    const fallbackIg = `${title} — curated by ${input.brand.name}.\n\n${input.brand.cta}${input.brand.website ? ` · ${input.brand.website}` : ''}\n\n${tags.join(' ')}`;
+    const tags = [brandTag, kwTag].filter(Boolean).slice(0, input.brand.creative.rulebook.posts.maxHashtags);
+    const fallbackIg = `${title}\n\n${input.brand.cta}${input.brand.website ? ` · ${input.brand.website}` : ''}\n\n${tags.join(' ')}`;
     const fallbackFb = `${title} from ${input.brand.name} (${input.brand.industryLabel}).\n\nExplore complete details and message us directly: ${input.brand.cta}${input.brand.website ? ` at ${input.brand.website}` : ''}.`;
     const fallbackLi = `${title} | Key takeaways from ${input.brand.name} in ${input.brand.industryLabel}.\n\n${input.brand.cta}${input.brand.website ? ` — ${input.brand.website}` : ''}`;
     const instagramCaption = sanitizeBannedText(aiPost?.instagramCaption || fallbackIg, input.brand.creative.bannedPhrases);

@@ -15,6 +15,7 @@ import {
   Check,
   ExternalLink,
   Hand,
+  Layers,
   Link2,
   List,
   MoreHorizontal,
@@ -25,6 +26,7 @@ import {
   Send,
   SkipForward,
   Sparkles,
+  X,
 } from 'lucide-react';
 import AutoGenerateModal from '../components/AutoGenerateModal';
 import PluginPackImporterModal from '../components/PluginPackImporterModal';
@@ -56,11 +58,15 @@ export default function CalendarQueuePage() {
     activeBrand,
     connections,
     posts,
+    designRequests,
+    cliBridgeOnline,
     can,
     showHelpIcons,
     showToast,
     approvePost,
     generateDailyPost,
+    processDesignRequestWithPc,
+    dismissDesignRequest,
     updatePost,
     publishPostNow,
     resolveStartedPlatform,
@@ -86,6 +92,16 @@ export default function CalendarQueuePage() {
   const [showPackImporter, setShowPackImporter] = useState(false);
   const [showAutoGenerate, setShowAutoGenerate] = useState(false);
   const [dailyPostBusy, setDailyPostBusy] = useState(false);
+  const [designReqBusyId, setDesignReqBusyId] = useState<string | null>(null);
+  const [designReqStep, setDesignReqStep] = useState('');
+
+  const waitingDesignRequests = useMemo(
+    () =>
+      designRequests.filter(
+        (d) => d.status === 'waiting_for_pc' && (!activeBrand || d.brandId === activeBrand.id),
+      ),
+    [designRequests, activeBrand],
+  );
 
   const [confirmAction, setConfirmAction] = useState<{
     type: 'publish' | 'skip';
@@ -303,6 +319,93 @@ export default function CalendarQueuePage() {
               {dailyPostBusy ? 'Generating…' : "Generate Today's Scheduled Post"}
             </button>
           )}
+        </div>
+      )}
+
+      {/* Waiting for PC Canva Design Requests (Path A queue) */}
+      {waitingDesignRequests.length > 0 && (
+        <div className="rounded-3xl border border-indigo-200 bg-indigo-50/70 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Layers className="h-4 w-4 text-indigo-700" />
+              <span className="text-sm font-extrabold text-indigo-950">
+                Waiting for PC Canva Design ({waitingDesignRequests.length})
+              </span>
+              {designReqStep && (
+                <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-indigo-800">
+                  {designReqStep}
+                </span>
+              )}
+            </div>
+            <span className="text-xs font-semibold text-indigo-800">
+              {cliBridgeOnline ? 'CLI Bridge online — ready to design in Canva' : 'Start Local CLI Bridge on PC to build Canva visuals'}
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            {waitingDesignRequests.map((dr) => {
+              const drBrand = allBrands.find((b) => b.id === dr.brandId);
+              const isBusy = designReqBusyId === dr.id;
+              return (
+                <div
+                  key={dr.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-white px-4 py-3 text-xs"
+                >
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {drBrand && <span className="font-extrabold text-slate-900">{drBrand.name}</span>}
+                      <span className="rounded-full bg-indigo-100 px-2 py-0.5 font-bold uppercase text-indigo-900">
+                        {dr.format}
+                      </span>
+                      <span className="rounded-full bg-stone-100 px-2 py-0.5 font-semibold text-slate-700">
+                        {dr.source.replace(/_/g, ' ')}
+                      </span>
+                      {dr.scheduledAt && (
+                        <span className="text-slate-500">Target: {formatHumanSchedule(dr.scheduledAt)}</span>
+                      )}
+                    </div>
+                    <p className="font-bold text-slate-900">{dr.topic}</p>
+                  </div>
+
+                  {can('propose_draft', dr.brandId) && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={!cliBridgeOnline || designReqBusyId !== null}
+                        onClick={async () => {
+                          setDesignReqBusyId(dr.id);
+                          setDesignReqStep('');
+                          setPublishErr(null);
+                          try {
+                            const created = await processDesignRequestWithPc(dr.id, (s) => setDesignReqStep(s));
+                            showToast({ message: `Designed "${created.title}" in Canva and queued for approval.` });
+                          } catch (err) {
+                            setPublishErr(err instanceof Error ? err.message : 'Canva design request failed.');
+                          } finally {
+                            setDesignReqBusyId(null);
+                            setDesignReqStep('');
+                          }
+                        }}
+                        className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-indigo-700 px-3 py-1.5 font-bold text-white hover:bg-indigo-800 disabled:opacity-45"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        {isBusy ? 'Designing…' : cliBridgeOnline ? 'Design in Canva (PC)' : 'Bridge Offline'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={designReqBusyId !== null}
+                        aria-label={`Dismiss design request ${dr.topic}`}
+                        onClick={() => void dismissDesignRequest(dr.id)}
+                        className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-stone-200 px-2.5 py-1.5 font-bold text-slate-600 hover:bg-stone-100"
+                      >
+                        <X className="h-3.5 w-3.5" /> Skip
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

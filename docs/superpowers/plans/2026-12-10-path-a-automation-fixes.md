@@ -71,6 +71,22 @@ Fixes 1–11 are still open. Only the JSON parsing in `runner.mjs` changed (2dfe
     - Bluesky uploads always say `image/jpeg` and silently drop images that fail (over 1 MB). Use the real type and warn when an image is dropped.
     - `.slice(0, 300)` on Bluesky text can cut an emoji or a link in half. Cut on whole characters, before any link.
 
+## Found in the fourth review (2026-12-10, 19:20 IST, commits 05f7ff7, 6f47294)
+
+Fixes 1–19 checked in code. 2–10 and 12–19 are done. Fix 1 is half done (below). Tests: shared 16, web 24, functions 23, CLI Bridge 4; type checks clean.
+
+20. **Design requests have no PC end (finishes fix 1).** Sheet rows without media become `designRequests/{id}` with `waiting_for_pc`, but no app page lists them and the CLI Bridge never fetches them. They pile up unseen.
+    - Add a "Waiting for design" list in the app (brand, topic, format, age).
+    - Add a bridge action that fetches waiting requests for a brand, runs the Canva job for each, and loads the pack.
+    - Mark each request `in_progress`, then `done` with the post ID, or `failed` with the error.
+21. **Remove `.github/workflows/daily-crosspost.yml`.** It is pushed to GitHub and has two problems:
+    - GitHub does not allow `secrets` inside `if:`, so the workflow is invalid and will fail every night.
+    - Fixed, it would start the nerdit-cloud-poster Hashnode, Substack and daily.dev jobs a second time each night (they already run on their own at 02:00–02:30 IST), which risks double posts.
+22. **Comment-to-DM skips comments on older posts.** Meta's 7-day limit counts from the comment, not the post. Scan the latest 25 posts whatever their age, and skip only comments older than 7 days. (This corrects the wording of fix 15.)
+23. **Progress cannot show live.** `claude -p --output-format text` prints only at the end, so "Design X of Y" lines arrive all at once. Use `--output-format stream-json --verbose` and read the text events.
+24. **The app's name appears in client posts.** The fallback captions in `generateAutomatedCampaignContent` add `#BrandStudio` and "curated by …". Remove both.
+25. **"Logged in the catalog" is not "fresh".** `validateCanvaPackManifest` accepts any template ID already in `canva-template-catalog.md`, including old ones. Read the catalog before the job starts and require every pack template ID to be new since then.
+
 ## Done when
 
 - A Sheet brief row on a test brand ends up as a pending post whose picture or Reel came from a **fresh, logged** Canva template, with media in Firebase Storage (for posting) and a copy in Drive.

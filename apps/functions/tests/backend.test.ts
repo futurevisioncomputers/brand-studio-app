@@ -1280,6 +1280,7 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     expect(autoRes.articles[0].needsWriting).toBe(true);
     expect(autoRes.articles[0].needsWritingReason).toContain('Too short');
     expect(autoRes.articles[0].markdown).not.toContain('Frequently Asked Questions on');
+    expect(autoRes.designRequests[0].captions?.instagramCaption || '').not.toMatch(/#BrandStudio|curated by/i);
   });
 
   it('cross-posts articles to Hashnode, Dev.to, WordPress, Blogger, Tumblr, Legacy Medium & pings IndexNow', async () => {
@@ -1444,7 +1445,8 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
                 data: [
                   {
                     id: 'm-1',
-                    timestamp: '2026-12-10T08:00:00Z',
+                    // Fix 22: post itself is >7 days old, but recent comments (<7d) must still receive DMs
+                    timestamp: '2026-11-01T08:00:00Z',
                     comments: {
                       data: [
                         { id: 'c-self', text: 'Comment PYTHON for full syllabus', username: 'futurevisioncomputers', timestamp: '2026-12-10T09:00:00Z' },

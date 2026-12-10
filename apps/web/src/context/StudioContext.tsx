@@ -29,6 +29,7 @@ import {
   type BrandAction,
   type BrandArticle,
   type BrandProfile,
+  type DesignRequest,
   type Enquiry,
   type EnquirySource,
   type EnquiryStatus,
@@ -56,6 +57,7 @@ import {
   cloudBootstrapFirstAdmin,
   cloudConnectSocial,
   cloudCreateBrand,
+  cloudCreateDesignRequest,
   cloudCreateEnquiry,
   cloudCreatePost,
   cloudCreateTrackedLink,
@@ -84,6 +86,7 @@ import {
   cloudTriggerGithubCrosspost,
   cloudUpdateArticle,
   cloudUpdateBrand,
+  cloudUpdateDesignRequestStatus,
   cloudUpdateEnquiryStatus,
   cloudUpdatePost,
   cloudUpdateTrackedLinkShowInBio,
@@ -135,6 +138,7 @@ interface PersistedState {
   activeBrandId: string;
   connections: Record<string, SocialConnectionSummary[]>;
   posts: SocialPost[];
+  designRequests?: DesignRequest[];
   articles: BrandArticle[];
   trackedLinks: TrackedLink[];
   enquiries: Enquiry[];
@@ -150,6 +154,7 @@ function defaultState(): PersistedState {
     activeBrandId: SEED_BRANDS[0].id,
     connections: EMPTY_CONNECTIONS,
     posts: SEED_POSTS,
+    designRequests: [],
     articles: SEED_ARTICLES,
     trackedLinks: SEED_TRACKED_LINKS,
     enquiries: SEED_ENQUIRIES,
@@ -171,6 +176,7 @@ function loadState(): PersistedState {
       activeBrandId: parsed.activeBrandId || parsed.brands[0]?.id || 'all',
       connections: parsed.connections || EMPTY_CONNECTIONS,
       posts: Array.isArray(parsed.posts) ? parsed.posts : SEED_POSTS,
+      designRequests: Array.isArray(parsed.designRequests) ? parsed.designRequests : [],
       articles: Array.isArray(parsed.articles) ? parsed.articles : SEED_ARTICLES,
       trackedLinks: Array.isArray(parsed.trackedLinks) ? parsed.trackedLinks : SEED_TRACKED_LINKS,
       enquiries: Array.isArray(parsed.enquiries) ? parsed.enquiries : SEED_ENQUIRIES,
@@ -215,6 +221,7 @@ interface StudioContextValue {
   activeBrandRole: UserRole | null;
   connections: Record<string, SocialConnectionSummary[]>;
   posts: SocialPost[];
+  designRequests: DesignRequest[];
   articles: BrandArticle[];
   trackedLinks: TrackedLink[];
   enquiries: Enquiry[];
@@ -398,7 +405,9 @@ interface StudioContextValue {
       referencePhotosDir?: string;
       onProgress?: (step: string) => void;
     },
-  ) => Promise<{ engine: string; postsCount: number; articlesCount: number }>;
+  ) => Promise<{ engine: string; postsCount: number; designRequestsCount?: number; articlesCount: number }>;
+  processDesignRequestWithPc: (requestId: string, onProgress?: (step: string) => void) => Promise<{ title: string }>;
+  dismissDesignRequest: (requestId: string) => Promise<void>;
   upsertUser: (user: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string }) => Promise<{ passwordSetupLink?: string }>;
   generateMemberInviteLink: (email: string) => Promise<string>;
   resetLocalDemo: () => void;
@@ -417,6 +426,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [activeBrandId, setActiveBrandId] = useState<string>(initial.activeBrandId);
   const [connections, setConnections] = useState<Record<string, SocialConnectionSummary[]>>(initial.connections);
   const [posts, setPosts] = useState<SocialPost[]>(initial.posts);
+  const [designRequests, setDesignRequests] = useState<DesignRequest[]>(initial.designRequests ?? []);
   const [articles, setArticles] = useState<BrandArticle[]>(initial.articles);
   const [trackedLinks, setTrackedLinks] = useState<TrackedLink[]>(initial.trackedLinks);
   const [enquiries, setEnquiries] = useState<Enquiry[]>(initial.enquiries);
@@ -495,6 +505,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         activeBrandId,
         connections,
         posts,
+        designRequests,
         articles,
         trackedLinks,
         enquiries,
@@ -505,7 +516,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore storage quota errors
     }
-  }, [users, currentUid, brands, activeBrandId, connections, posts, articles, trackedLinks, enquiries, festivals, reportSnapshots]);
+  }, [users, currentUid, brands, activeBrandId, connections, posts, designRequests, articles, trackedLinks, enquiries, festivals, reportSnapshots]);
 
   // Firebase Auth listener when cloud config is active.
   useEffect(() => {
@@ -548,6 +559,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       {
         onBrands: setBrands,
         onPosts: setPosts,
+        onDesignRequests: setDesignRequests,
         onArticles: setArticles,
         onTrackedLinks: setTrackedLinks,
         onEnquiries: setEnquiries,
@@ -1278,6 +1290,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         const createdPost = res.post;
         setPosts((prev) => [createdPost, ...prev.filter((p) => p.id !== createdPost.id)]);
       }
+      if (res.designRequest) {
+        const createdReq = res.designRequest as DesignRequest;
+        setDesignRequests((prev) => [createdReq, ...prev.filter((d) => d.id !== createdReq.id)]);
+      }
       return res;
     }
     const brand = brands.find((b) => b.id === brandId);
@@ -1782,6 +1798,172 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return { uploadedCount: brandPosts.length, skippedCount: posts.filter((p) => p.brandId === brandId).length - brandPosts.length, errors: [] };
   }
 
+  async function runLocalPluginPackJob(opts: {
+    brand: BrandProfile;
+    topicPrompt: string;
+    postCount: number;
+    referencePhotosDir?: string;
+    scheduledAtOverride?: string;
+    captionsOverride?: DesignRequest['captions'];
+    audioCueOverride?: string;
+    onProgress?: (step: string) => void;
+  }): Promise<{ provider: string; postsCount: number; firstTitle?: string }> {
+    const { brand } = opts;
+    if (!cliBridgeOnline || !cliBridgeUrl) {
+      throw new Error('Local CLI Bridge is offline. Start npm run cli-bridge first.');
+    }
+    const base = cliBridgeUrl.replace(/\/$/, '');
+    opts.onProgress?.('Starting Brand Studio Plugin + Canva + NERDIT craft job via CLI Bridge…');
+    const startRes = await fetch(`${base}/generate-plugin-pack`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: cliBridgePreferredProvider === 'auto' ? undefined : cliBridgePreferredProvider,
+        brandId: brand.id,
+        brandName: brand.name,
+        industry: brand.industryLabel,
+        website: brand.website,
+        cta: brand.cta,
+        topicPrompt: opts.topicPrompt,
+        postCount: opts.postCount,
+        referencePhotosDir: opts.referencePhotosDir?.trim() || '',
+        reelAudioMode: brand.creative.rulebook.reels.audioMode,
+        bannedPhrases: brand.creative.bannedPhrases,
+        maxHashtags: brand.creative.rulebook.posts.maxHashtags,
+      }),
+    });
+    const startData = (await startRes.json()) as {
+      ok?: boolean;
+      jobId?: string;
+      packDir?: string;
+      provider?: string;
+      error?: string;
+    };
+    if (!startRes.ok || !startData.ok || !startData.jobId) {
+      throw new Error(startData.error || 'Failed to launch plugin pack job.');
+    }
+
+    let finishedPackDir = startData.packDir || '';
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < 450_000) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const jobRes = await fetch(`${base}/jobs/${encodeURIComponent(startData.jobId)}`);
+      const jobData = (await jobRes.json()) as {
+        ok?: boolean;
+        job?: { status: string; step?: string; packDir?: string; error?: string };
+      };
+      if (!jobData.job) break;
+      if (jobData.job.step) opts.onProgress?.(jobData.job.step);
+      if (jobData.job.status === 'failed') {
+        throw new Error(jobData.job.error || 'Plugin pack generation failed.');
+      }
+      if (jobData.job.status === 'completed') {
+        finishedPackDir = jobData.job.packDir || finishedPackDir;
+        break;
+      }
+    }
+
+    opts.onProgress?.('Loading generated Canva/FFmpeg assets from CLI Bridge…');
+    const loadRes = await fetch(`${base}/load-pack`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ packDir: finishedPackDir }),
+    });
+    const loadData = (await loadRes.json()) as {
+      ok?: boolean;
+      pack?: unknown;
+      files?: { key: string; relPath: string; contentType: string }[];
+      error?: string;
+    };
+    if (!loadRes.ok || !loadData.ok || !loadData.pack) {
+      throw new Error(loadData.error || 'Could not load generated social-pack.json.');
+    }
+
+    const fileMap = new Map<string, File>();
+    for (const fMeta of loadData.files ?? []) {
+      const binRes = await fetch(`${base}/load-pack-file`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ packDir: finishedPackDir, file: fMeta.relPath }),
+      });
+      if (!binRes.ok) continue;
+      const blob = await binRes.blob();
+      const filename = fMeta.key.split('/').pop() || 'asset';
+      const fileObj = new File([blob], filename, { type: fMeta.contentType });
+      fileMap.set(fMeta.key, fileObj);
+      fileMap.set(filename, fileObj);
+    }
+
+    const brandPosts = posts.filter((p) => p.brandId === brand.id);
+    const parsedPack = parsePluginSocialPack(loadData.pack, brand.id, brand, brandPosts);
+    let importedCount = 0;
+    let firstTitle = '';
+    for (const entry of parsedPack.entries) {
+      const mediaUrls: string[] = [];
+      for (const rel of entry.mediaFiles) {
+        const cleanRel = normalizePackMediaPath(rel);
+        const matched = fileMap.get(cleanRel) ?? fileMap.get(cleanRel.split('/').pop() || '');
+        if (matched) {
+          mediaUrls.push(await uploadMedia(brand.id, matched));
+        }
+      }
+      if (!firstTitle) firstTitle = entry.draft.title;
+      createPost({
+        ...entry.draft,
+        brandId: brand.id,
+        status: 'pending',
+        mediaUrls,
+        ...(opts.scheduledAtOverride ? { scheduledAt: opts.scheduledAtOverride } : {}),
+        ...(opts.captionsOverride?.instagramCaption ? { instagramCaption: opts.captionsOverride.instagramCaption } : {}),
+        ...(opts.captionsOverride?.facebookText ? { facebookText: opts.captionsOverride.facebookText } : {}),
+        ...(opts.captionsOverride?.linkedinText ? { linkedinText: opts.captionsOverride.linkedinText } : {}),
+        ...(opts.audioCueOverride ? { manualMusicCue: opts.audioCueOverride } : {}),
+      });
+      importedCount += 1;
+    }
+    return { provider: startData.provider || 'local', postsCount: importedCount, firstTitle };
+  }
+
+  async function processDesignRequestWithPc(requestId: string, onProgress?: (step: string) => void): Promise<{ title: string }> {
+    const reqItem = designRequests.find((d) => d.id === requestId);
+    if (!reqItem) throw new Error('Design request not found.');
+    const brand = brands.find((b) => b.id === reqItem.brandId);
+    if (!brand) throw new Error('Brand not found for design request.');
+
+    const topicHint = reqItem.targetKeyword
+      ? `${reqItem.topic} (${reqItem.format}; search keyword: ${reqItem.targetKeyword})`
+      : reqItem.topic;
+    const packRes = await runLocalPluginPackJob({
+      brand,
+      topicPrompt: topicHint,
+      postCount: 1,
+      scheduledAtOverride: reqItem.scheduledAt,
+      captionsOverride: reqItem.captions,
+      audioCueOverride: reqItem.audioCue,
+      onProgress,
+    });
+    const nowIso = new Date().toISOString();
+    setDesignRequests((prev) =>
+      prev.map((d) => (d.id === requestId ? { ...d, status: 'completed', updatedAt: nowIso } : d)),
+    );
+    if (isFirebaseConfigured) {
+      await cloudUpdateDesignRequestStatus(reqItem.brandId, reqItem.id, 'completed');
+    }
+    return { title: packRes.firstTitle || reqItem.topic };
+  }
+
+  async function dismissDesignRequest(requestId: string): Promise<void> {
+    const reqItem = designRequests.find((d) => d.id === requestId);
+    if (!reqItem) return;
+    const nowIso = new Date().toISOString();
+    setDesignRequests((prev) =>
+      prev.map((d) => (d.id === requestId ? { ...d, status: 'failed', updatedAt: nowIso } : d)),
+    );
+    if (isFirebaseConfigured) {
+      await cloudUpdateDesignRequestStatus(reqItem.brandId, reqItem.id, 'failed');
+    }
+  }
+
   async function autoGenerateCampaign(
     brandId: string,
     input: {
@@ -1793,119 +1975,21 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       referencePhotosDir?: string;
       onProgress?: (step: string) => void;
     },
-  ): Promise<{ engine: string; postsCount: number; articlesCount: number }> {
+  ): Promise<{ engine: string; postsCount: number; designRequestsCount?: number; articlesCount: number }> {
     const brand = brands.find((b) => b.id === brandId);
     if (!brand) throw new Error('Brand not found.');
     const count = Math.min(Math.max(Number(input.postCount) || 3, 1), 10);
     const includeArticle = input.includeArticle !== false;
 
     if (input.mode === 'plugin_pack') {
-      if (!cliBridgeOnline || !cliBridgeUrl) {
-        throw new Error('Local CLI Bridge is offline. Start npm run cli-bridge first.');
-      }
-      const base = cliBridgeUrl.replace(/\/$/, '');
-      input.onProgress?.('Starting Brand Studio Plugin + Canva + NERDIT craft job via CLI Bridge…');
-      const startRes = await fetch(`${base}/generate-plugin-pack`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          provider: cliBridgePreferredProvider === 'auto' ? undefined : cliBridgePreferredProvider,
-          brandId: brand.id,
-          brandName: brand.name,
-          industry: brand.industryLabel,
-          website: brand.website,
-          cta: brand.cta,
-          topicPrompt: input.topicPrompt || '',
-          postCount: count,
-          referencePhotosDir: input.referencePhotosDir?.trim() || '',
-          reelAudioMode: brand.creative.rulebook.reels.audioMode,
-          bannedPhrases: brand.creative.bannedPhrases,
-          maxHashtags: brand.creative.rulebook.posts.maxHashtags,
-        }),
+      const packRes = await runLocalPluginPackJob({
+        brand,
+        topicPrompt: input.topicPrompt || '',
+        postCount: count,
+        referencePhotosDir: input.referencePhotosDir,
+        onProgress: input.onProgress,
       });
-      const startData = (await startRes.json()) as {
-        ok?: boolean;
-        jobId?: string;
-        packDir?: string;
-        provider?: string;
-        error?: string;
-      };
-      if (!startRes.ok || !startData.ok || !startData.jobId) {
-        throw new Error(startData.error || 'Failed to launch plugin pack job.');
-      }
-
-      let finishedPackDir = startData.packDir || '';
-      const startedAt = Date.now();
-      while (Date.now() - startedAt < 450_000) {
-        await new Promise((r) => setTimeout(r, 1500));
-        const jobRes = await fetch(`${base}/jobs/${encodeURIComponent(startData.jobId)}`);
-        const jobData = (await jobRes.json()) as {
-          ok?: boolean;
-          job?: { status: string; step?: string; packDir?: string; error?: string };
-        };
-        if (!jobData.job) break;
-        if (jobData.job.step) input.onProgress?.(jobData.job.step);
-        if (jobData.job.status === 'failed') {
-          throw new Error(jobData.job.error || 'Plugin pack generation failed.');
-        }
-        if (jobData.job.status === 'completed') {
-          finishedPackDir = jobData.job.packDir || finishedPackDir;
-          break;
-        }
-      }
-
-      input.onProgress?.('Loading generated Canva/FFmpeg assets from CLI Bridge…');
-      const loadRes = await fetch(`${base}/load-pack`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ packDir: finishedPackDir }),
-      });
-      const loadData = (await loadRes.json()) as {
-        ok?: boolean;
-        pack?: unknown;
-        files?: { key: string; relPath: string; contentType: string }[];
-        error?: string;
-      };
-      if (!loadRes.ok || !loadData.ok || !loadData.pack) {
-        throw new Error(loadData.error || 'Could not load generated social-pack.json.');
-      }
-
-      const fileMap = new Map<string, File>();
-      for (const fMeta of loadData.files ?? []) {
-        const binRes = await fetch(`${base}/load-pack-file`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ packDir: finishedPackDir, file: fMeta.relPath }),
-        });
-        if (!binRes.ok) continue;
-        const blob = await binRes.blob();
-        const filename = fMeta.key.split('/').pop() || 'asset';
-        const fileObj = new File([blob], filename, { type: fMeta.contentType });
-        fileMap.set(fMeta.key, fileObj);
-        fileMap.set(filename, fileObj);
-      }
-
-      const brandPosts = posts.filter((p) => p.brandId === brand.id);
-      const parsedPack = parsePluginSocialPack(loadData.pack, brand.id, brand, brandPosts);
-      let importedCount = 0;
-      for (const entry of parsedPack.entries) {
-        const mediaUrls: string[] = [];
-        for (const rel of entry.mediaFiles) {
-          const cleanRel = normalizePackMediaPath(rel);
-          const matched = fileMap.get(cleanRel) ?? fileMap.get(cleanRel.split('/').pop() || '');
-          if (matched) {
-            mediaUrls.push(await uploadMedia(brand.id, matched));
-          }
-        }
-        createPost({
-          ...entry.draft,
-          brandId: brand.id,
-          status: 'pending',
-          mediaUrls,
-        });
-        importedCount += 1;
-      }
-      return { engine: `plugin_pack:${startData.provider || 'local'}`, postsCount: importedCount, articlesCount: 0 };
+      return { engine: `plugin_pack:${packRes.provider}`, postsCount: packRes.postsCount, articlesCount: 0 };
     }
 
     if (input.mode === 'cli_bridge') {
@@ -1949,27 +2033,49 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         throw new Error(data.error || 'CLI Bridge campaign auto-generation failed.');
       }
       const items = data.posts ?? [];
+      const times = brand.creative.rulebook.schedule.exactTimes.length
+        ? brand.creative.rulebook.schedule.exactTimes
+        : ['11:30', '19:00'];
+      const baseMs = input.startAt && Number.isFinite(Date.parse(input.startAt)) ? Date.parse(input.startAt) : Date.now() + 86_400_000;
+      const nowIso = new Date().toISOString();
+      const createdReqs: DesignRequest[] = [];
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
         const fmt: SocialFormat =
           item.format && ['feed', 'carousel', 'reel', 'story'].includes(item.format) ? item.format : 'carousel';
         const needsManual = shouldRouteToManualQueue({ format: fmt, requiresManualPost: false }, brand);
-        createPost({
+        const scheduledAt =
+          i === 0 && input.startAt
+            ? input.startAt
+            : toIstIsoString(`${new Date(baseMs + i * 86_400_000).toISOString().slice(0, 10)}T${times[i % times.length]}`);
+        const reqItem: DesignRequest = {
+          id: `dr-cli-${Date.now().toString(36)}-${i}`,
           brandId: brand.id,
-          title: (item.title || `${input.topicPrompt || brand.name} #${i + 1}`).trim(),
+          topic: (item.title || `${input.topicPrompt || brand.name} #${i + 1}`).trim(),
           format: fmt,
-          status: 'pending',
-          platforms: fmt === 'reel' || fmt === 'story' ? ['instagram', 'facebook'] : ['instagram', 'facebook', 'linkedin'],
-          requiresManualPost: needsManual,
+          targetKeyword: (input.topicPrompt || brand.name).trim(),
           ...(fmt === 'reel' && needsManual
-            ? { manualMusicCue: item.manualMusicCue?.trim() || 'Trending Instagram Reels audio (attach before publishing)' }
+            ? { audioCue: item.manualMusicCue?.trim() || 'Trending Instagram Reels audio (attach before publishing)' }
             : {}),
-          rulebookVersion: brand.creative.rulebook.version,
-          instagramCaption: item.instagramCaption || '',
-          facebookText: item.facebookText || item.instagramCaption || '',
-          linkedinText: item.linkedinText || item.instagramCaption || '',
-          mediaUrls: [],
-        });
+          captions: {
+            instagramCaption: item.instagramCaption || '',
+            facebookText: item.facebookText || item.instagramCaption || '',
+            linkedinText: item.linkedinText || item.instagramCaption || '',
+          },
+          status: 'waiting_for_pc',
+          scheduledAt,
+          source: 'auto_generate',
+          createdBy: currentUser.uid,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        createdReqs.push(reqItem);
+        if (isFirebaseConfigured) {
+          await cloudCreateDesignRequest(reqItem);
+        }
+      }
+      if (createdReqs.length) {
+        setDesignRequests((prev) => [...createdReqs, ...prev]);
       }
       let artCount = 0;
       if (includeArticle && data.article?.title && data.article?.markdown) {
@@ -1987,14 +2093,34 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         });
         artCount = 1;
       }
-      return { engine: `cli:${data.provider || 'local'}`, postsCount: items.length, articlesCount: artCount };
+      return {
+        engine: `cli:${data.provider || 'local'}`,
+        postsCount: 0,
+        designRequestsCount: createdReqs.length,
+        articlesCount: artCount,
+      };
     }
 
     if (isFirebaseConfigured) {
       const res = await cloudAutoGenerateContent(brandId, input);
-      setPosts((prev) => [...res.posts, ...prev.filter((p) => !res.posts.some((np) => np.id === p.id))]);
-      setArticles((prev) => [...res.articles, ...prev.filter((a) => !res.articles.some((na) => na.id === a.id))]);
-      return { engine: res.engine, postsCount: res.posts.length, articlesCount: res.articles.length };
+      if (res.posts?.length) {
+        setPosts((prev) => [...res.posts, ...prev.filter((p) => !res.posts.some((np) => np.id === p.id))]);
+      }
+      if (res.designRequests?.length) {
+        setDesignRequests((prev) => [
+          ...res.designRequests!,
+          ...prev.filter((d) => !res.designRequests!.some((nd) => nd.id === d.id)),
+        ]);
+      }
+      if (res.articles?.length) {
+        setArticles((prev) => [...res.articles, ...prev.filter((a) => !res.articles.some((na) => na.id === a.id))]);
+      }
+      return {
+        engine: res.engine,
+        postsCount: res.posts?.length ?? 0,
+        designRequestsCount: res.designRequests?.length ?? 0,
+        articlesCount: res.articles?.length ?? 0,
+      };
     }
 
     // Offline/Local demo synthesis matching the brand rulebook cleanly
@@ -2021,7 +2147,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           ? { manualMusicCue: 'Trending Instagram Reels audio (attach before publishing)' }
           : {}),
         rulebookVersion: brand.creative.rulebook.version,
-        instagramCaption: `${topic} — curated by ${brand.name}.\n\n${brand.cta} #${brand.slug.replace(/-/g, '')}`,
+        instagramCaption: `${topic} — ${brand.name}.\n\n${brand.cta} #${brand.slug.replace(/-/g, '')}`,
         facebookText: `${topic} from ${brand.name}. ${brand.cta}`,
         linkedinText: `${topic} | Insights from ${brand.name} (${brand.industryLabel}).`,
         mediaUrls: [],
@@ -2196,7 +2322,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         disconnectGoogleWorkspace,
         syncBrandToGoogleSheets,
         backupBrandMediaToGoogleDrive,
+        designRequests,
         autoGenerateCampaign,
+        processDesignRequestWithPc,
+        dismissDesignRequest,
         upsertUser,
         generateMemberInviteLink,
         resetLocalDemo,

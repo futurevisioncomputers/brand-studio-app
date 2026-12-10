@@ -15,6 +15,7 @@ import type {
   BrandArticle,
   BrandProfile,
   BrandScopedRole,
+  DesignRequest,
   Enquiry,
   EnquiryStatus,
   FestivalEvent,
@@ -36,6 +37,7 @@ export interface CloudWorkspaceData {
   brands: BrandProfile[];
   connections: Record<string, SocialConnectionSummary[]>;
   posts: SocialPost[];
+  designRequests: DesignRequest[];
   articles: BrandArticle[];
   trackedLinks: TrackedLink[];
   enquiries: Enquiry[];
@@ -49,6 +51,7 @@ export function emptyCloudWorkspaceData(): CloudWorkspaceData {
     brands: [],
     connections: {},
     posts: [],
+    designRequests: [],
     articles: [],
     trackedLinks: [],
     enquiries: [],
@@ -167,6 +170,7 @@ export function subscribeToOwnUserProfile(
 export interface CloudWorkspaceListeners {
   onBrands: (brands: BrandProfile[]) => void;
   onPosts: (posts: SocialPost[]) => void;
+  onDesignRequests?: (designRequests: DesignRequest[]) => void;
   onArticles: (articles: BrandArticle[]) => void;
   onTrackedLinks: (trackedLinks: TrackedLink[]) => void;
   onEnquiries: (enquiries: Enquiry[]) => void;
@@ -193,6 +197,7 @@ export function subscribeToCloudWorkspace(
   if (!mode.isGlobal && mode.scopedBrandIds.length === 0) {
     listeners.onBrands([]);
     listeners.onPosts([]);
+    listeners.onDesignRequests?.([]);
     listeners.onArticles([]);
     listeners.onTrackedLinks([]);
     listeners.onEnquiries([]);
@@ -255,6 +260,18 @@ export function subscribeToCloudWorkspace(
       (err) => onError(err.message),
     ),
   );
+  if (listeners.onDesignRequests) {
+    const onReqs = listeners.onDesignRequests;
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'designRequests'), ...scopedFilter),
+        (snap) => {
+          onReqs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DesignRequest, 'id'>) })));
+        },
+        (err) => onError(err.message),
+      ),
+    );
+  }
   unsubs.push(
     onSnapshot(
       query(collection(db, 'articles'), ...scopedFilter),
@@ -863,10 +880,29 @@ export async function cloudBackupMediaToDrive(brandId: string): Promise<{
 export async function cloudAutoGenerateContent(
   brandId: string,
   input: { topicPrompt?: string; postCount?: number; includeArticle?: boolean },
-): Promise<{ engine: string; posts: SocialPost[]; articles: BrandArticle[] }> {
+): Promise<{ engine: string; posts: SocialPost[]; designRequests?: DesignRequest[]; articles: BrandArticle[] }> {
   return callCloudFunction('workspaceApi', {
     action: 'auto-generate',
     brandId,
     ...input,
+  });
+}
+
+export async function cloudCreateDesignRequest(reqItem: DesignRequest): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await setDoc(doc(clients.db, 'designRequests', reqItem.id), stripUndefined(reqItem));
+}
+
+export async function cloudUpdateDesignRequestStatus(
+  brandId: string,
+  requestId: string,
+  status: 'waiting_for_pc' | 'completed' | 'failed',
+): Promise<void> {
+  await callCloudFunction('workspaceApi', {
+    action: 'update-design-request',
+    brandId,
+    requestId,
+    status,
   });
 }

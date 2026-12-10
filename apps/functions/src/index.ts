@@ -2208,6 +2208,34 @@ export const workspaceApi = onRequest(
         return;
       }
 
+      if (action === 'list-design-requests') {
+        await requireAction(req.headers.authorization, 'propose_draft', brandId);
+        const snap = await db().collection('designRequests').where('brandId', '==', brandId).get();
+        const designRequests = snap.docs
+          .map((d) => ({ ...(d.data() as Record<string, unknown> & { status?: string }), id: d.id }))
+          .filter((r) => String(r.status || '') === 'waiting_for_pc');
+        res.status(200).json({ ok: true, designRequests });
+        return;
+      }
+
+      if (action === 'update-design-request') {
+        await requireAction(req.headers.authorization, 'propose_draft', brandId);
+        const requestId = String(req.body?.requestId || '').trim();
+        const status = String(req.body?.status || '').trim();
+        if (!requestId || !['waiting_for_pc', 'completed', 'failed'].includes(status)) {
+          throw new HttpError(400, 'requestId and valid status (waiting_for_pc|completed|failed) are required.');
+        }
+        const ref = db().doc(`designRequests/${requestId}`);
+        const snap = await ref.get();
+        if (!snap.exists || String(snap.data()?.brandId || '') !== brandId) {
+          throw new HttpError(404, 'Design request not found for this brand.');
+        }
+        const nowIso = new Date().toISOString();
+        await ref.update({ status, updatedAt: nowIso });
+        res.status(200).json({ ok: true, requestId, status, updatedAt: nowIso });
+        return;
+      }
+
       if (action === 'auto-generate') {
         const { user } = await requireAction(req.headers.authorization, 'propose_draft', brandId);
         const brandSnap = await db().doc(`brands/${brandId}`).get();
