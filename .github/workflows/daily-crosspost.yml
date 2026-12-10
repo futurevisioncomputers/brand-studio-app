@@ -1,0 +1,39 @@
+name: Brand Studio Daily Cross-Post Orchestrator
+
+on:
+  schedule:
+    # 02:35 IST (21:05 UTC) — triggers cloud cross-posting after daily article approval/publish
+    - cron: "5 21 * * *"
+  workflow_dispatch:
+    inputs:
+      target_workflows:
+        description: "Comma-separated workflows in nerdit-cloud-poster to run"
+        required: false
+        default: "hashnode-post.yml,substack-post.yml,dailydev-post.yml"
+
+jobs:
+  dispatch-crosspost:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch NERDIT cloud cross-posting workflows
+        if: secrets.CROSSPOST_GH_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ secrets.CROSSPOST_GH_TOKEN }}
+          WORKFLOWS: ${{ inputs.target_workflows || 'hashnode-post.yml,substack-post.yml,dailydev-post.yml' }}
+        run: |
+          IFS=',' read -ra WF_LIST <<< "$WORKFLOWS"
+          for wf in "${WF_LIST[@]}"; do
+            clean_wf=$(echo "$wf" | xargs)
+            [ -z "$clean_wf" ] && continue
+            echo "Triggering futurevisioncomputers/nerdit-cloud-poster/$clean_wf..."
+            curl -fsSL -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/futurevisioncomputers/nerdit-cloud-poster/actions/workflows/${clean_wf}/dispatches" \
+              -d '{"ref":"main"}' || echo "Warning: dispatch failed for $clean_wf"
+          done
+
+      - name: Note when token is not yet added
+        if: secrets.CROSSPOST_GH_TOKEN == ''
+        run: |
+          echo "CROSSPOST_GH_TOKEN secret is optional (nerdit-cloud-poster already runs its own nightly schedules at 02:00-02:30 IST)."

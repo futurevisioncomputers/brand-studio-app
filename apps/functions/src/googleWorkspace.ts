@@ -1,6 +1,7 @@
 import {
   evaluateSocialPostRules,
   isVideoMediaUrl,
+  istDayAndTime,
   sanitizeBannedText,
   shouldRouteToManualQueue,
   toIstIsoString,
@@ -14,7 +15,10 @@ import {
 } from '@brand-studio/shared';
 import type { FetchLike } from './livePublisher';
 
+export const BRAND_STUDIO_BOT_EMAIL = '205262658166-compute@developer.gserviceaccount.com';
+
 export interface GoogleWorkspaceSecret {
+  authMode?: 'oauth' | 'service_account';
   accessToken?: string;
   refreshToken?: string;
   clientId?: string;
@@ -44,6 +48,7 @@ export interface SheetBriefRow {
 export interface WorkspaceDeps {
   fetch?: FetchLike;
   nowIso?: string;
+  allowServiceAccountFallback?: boolean;
   onSecretRefresh?: (patch: Partial<GoogleWorkspaceSecret>) => Promise<void>;
 }
 
@@ -90,16 +95,21 @@ export function extractDriveFolderId(raw: string): string {
   return match ? match[1] : clean;
 }
 
-/** Refreshes a Google OAuth access token when expired or nearing expiry. */
+/**
+ * Resolves a Google Workspace access token:
+ * 1) Refreshes per-brand OAuth token when `refreshToken` + client credentials exist
+ * 2) Falls back to Cloud Functions Service Account (`iamcredentials:generateAccessToken`)
+ *    when `authMode === 'service_account'` or running on Cloud Run / Functions so users can
+ *    simply share their Google Sheet with `BRAND_STUDIO_BOT_EMAIL` without copying OAuth tokens.
+ */
 export async function resolveGoogleWorkspaceAccessToken(
   secret: GoogleWorkspaceSecret | null | undefined,
   deps: WorkspaceDeps = {},
 ): Promise<string> {
-  if (!secret) throw new Error('Google Workspace OAuth tokens are not configured for this brand.');
   const f = deps.fetch ?? fetch;
-  let token = String(secret.accessToken || '').trim();
+  let token = String(secret?.accessToken || '').trim();
 
-  if (secret.refreshToken && secret.clientId && secret.clientSecret) {
+  if (secret?.refreshToken && secret?.clientId && secret?.clientSecret) {
     const expiryMs = secret.expiresAt ? Date.parse(secret.expiresAt) : NaN;
     const needsRefresh = !token || !Number.isFinite(expiryMs) || expiryMs - Date.now() < 5 * 60_000;
     if (needsRefresh) {
@@ -132,10 +142,105 @@ export async function resolveGoogleWorkspaceAccessToken(
     }
   }
 
-  if (!token) {
-    throw new Error('Google Workspace access token or OAuth refresh credentials are missing.');
+  if (token) return token;
+
+  const allowSa =
+    secret?.authMode === 'service_account' ||
+    deps.allowServiceAccountFallback ||
+    Boolean(process.env.K_SERVICE || process.env.FUNCTION_TARGET);
+  if (allowSa) {
+    const metaRes = await f(
+      'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',
+      { headers: { 'Metadata-Flavor': 'Google' } },
+    ).catch(() => null);
+    const metaBody = metaRes && metaRes.ok ? await readJsonSafe(metaRes) : {};
+    const cloudToken = String(metaBody.access_token || '').trim();
+    if (cloudToken) {
+      const emailRes = await f(
+        'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email',
+        { headers: { 'Metadata-Flavor': 'Google' } },
+      ).catch(() => null);
+      const saEmail =
+        emailRes && emailRes.ok ? (await emailRes.text()).trim() || BRAND_STUDIO_BOT_EMAIL : BRAND_STUDIO_BOT_EMAIL;
+
+      const iamRes = await f(
+        `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${encodeURIComponent(saEmail)}:generateAccessToken`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${cloudToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            scope: [
+              'https://www.googleapis.com/auth/spreadsheets',
+              'https://www.googleapis.com/auth/drive',
+            ],
+          }),
+        },
+      );
+      const iamBody = await readJsonSafe(iamRes);
+      if (iamRes.ok && iamBody.accessToken) {
+        return String(iamBody.accessToken);
+      }
+    }
   }
-  return token;
+
+  throw new Error('Google Workspace access token or Service Account / OAuth credentials are missing.');
+}
+
+/** Creates a formatted Google Spreadsheet with Brand Studio tabs and shares Editor access with requested emails. */
+export async function createProvisionedBrandSpreadsheet(
+  brand: BrandProfile,
+  accessToken: string,
+  shareEmails: readonly string[] = [],
+  f: FetchLike = fetch,
+  secret?: GoogleWorkspaceSecret,
+): Promise<{ spreadsheetId: string; spreadsheetUrl: string; sharedWith: string[] }> {
+  const createRes = await f('https://sheets.googleapis.com/v4/spreadsheets', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      properties: {
+        title: `Brand Studio — ${brand.name}`,
+        timeZone: 'Asia/Kolkata',
+      },
+      sheets: SHEET_TABS.map((title) => ({ properties: { title } })),
+    }),
+  });
+  const created = await readJsonSafe(createRes);
+  if (!createRes.ok || !created.spreadsheetId) {
+    const errMsg = (created.error as { message?: string } | undefined)?.message || createRes.statusText;
+    throw new Error(`Could not create Google Sheet (${createRes.status}): ${maskSecrets(String(errMsg), secret)}`);
+  }
+
+  const spreadsheetId = String(created.spreadsheetId);
+  const spreadsheetUrl = String(created.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`);
+  await writeSheetValues(accessToken, spreadsheetId, 'Content Briefs', [BRIEF_HEADER_ROW], f, secret);
+
+  const sharedWith: string[] = [];
+  const uniqueEmails = [...new Set(shareEmails.map((e) => e.trim().toLowerCase()).filter(Boolean))];
+  for (const emailAddress of uniqueEmails) {
+    const permRes = await f(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(spreadsheetId)}/permissions?sendNotificationEmail=false`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ role: 'writer', type: 'user', emailAddress }),
+      },
+    ).catch(() => null);
+    if (permRes && permRes.ok) {
+      sharedWith.push(emailAddress);
+    }
+  }
+
+  return { spreadsheetId, spreadsheetUrl, sharedWith };
 }
 
 /** Finds or creates a named subfolder inside a Google Drive parent folder. */
@@ -752,13 +857,15 @@ function padArticleBodyToRulebookMin(title: string, brand: BrandProfile, keyword
 export async function generateAutomatedCampaignContent(input: AutoGenerationInput): Promise<AutoGenerationResult> {
   const nowIso = input.nowIso ?? new Date().toISOString();
   const f = input.fetch ?? fetch;
-  const count = Math.min(Math.max(Number(input.postCount) || 3, 1), 10);
+  const count = input.postCount === 0 ? 0 : Math.min(Math.max(Number(input.postCount) || 3, 1), 10);
   const briefs = input.sheetBriefs ?? [];
   const driveFiles = input.driveFiles ?? [];
-  const slots = nextScheduleSlots(input.brand, count, nowIso);
+  const slots = count > 0 ? nextScheduleSlots(input.brand, count, nowIso) : [];
 
   const seedTopics =
-    briefs.length > 0
+    count === 0
+      ? []
+      : briefs.length > 0
       ? briefs.slice(0, count).map((b, i) => ({
           title: b.topic,
           format: b.format,
@@ -924,4 +1031,154 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
   }
 
   return { engine, posts: generatedPosts, articles: generatedArticles };
+}
+
+/** Picks the next un-used topic from `brand.dailyArticleTopics` (falling back safely by industry). */
+export function pickNextDailyArticleTopic(
+  brand: BrandProfile,
+  existingArticles: readonly Pick<BrandArticle, 'title' | 'slug' | 'targetKeyword' | 'createdAt'>[],
+): string {
+  const pool =
+    Array.isArray(brand.dailyArticleTopics) && brand.dailyArticleTopics.length > 0
+      ? brand.dailyArticleTopics.map((t) => String(t || '').trim()).filter(Boolean)
+      : [
+          `${brand.industryLabel} Practical Guide for Beginners`,
+          `How to Choose the Best ${brand.industryLabel} Path`,
+          `${brand.name} Checklist & Real Project Examples`,
+          `Common Mistakes in ${brand.industryLabel} and How to Avoid Them`,
+          `${brand.industryLabel} Roadmap & Career Skills Guide`,
+        ];
+
+  const usedSlugs = new Set(
+    existingArticles.flatMap((a) => [toSlug(a.title), toSlug(a.slug), toSlug(a.targetKeyword)]).filter(Boolean),
+  );
+  const unused = pool.find((topic) => !usedSlugs.has(toSlug(topic)));
+  if (unused) return unused;
+  const daySeed = new Date().getUTCDate();
+  return pool[daySeed % pool.length] || `${brand.name} Daily Guide`;
+}
+
+/**
+ * Generates 1 daily SEO article queued as `proposed` with `scheduledPublishAt` (IST) ready for Manager Approval.
+ * Works with zero Google Sheets dependency, and uses Gemini when configured or deterministic rulebook structure.
+ */
+export async function buildDailyScheduledArticle(
+  brand: BrandProfile,
+  existingArticles: readonly Pick<BrandArticle, 'title' | 'slug' | 'targetKeyword' | 'createdAt'>[],
+  options: {
+    geminiApiKey?: string;
+    istDateKey?: string;
+    createdBy?: string;
+    nowIso?: string;
+    fetch?: FetchLike;
+  } = {},
+): Promise<BrandArticle> {
+  const nowIso = options.nowIso ?? new Date().toISOString();
+  const topic = pickNextDailyArticleTopic(brand, existingArticles);
+  const hhmm = /^\d{2}:\d{2}$/.test(brand.dailyArticleTimeIst || '') ? brand.dailyArticleTimeIst! : '10:00';
+  const istToday = options.istDateKey || istDayAndTime(nowIso)?.dateKey || nowIso.slice(0, 10);
+
+  // Schedule for tomorrow at `dailyArticleTimeIst` if today's slot has already passed, otherwise today's slot.
+  const todaySlotIso = toIstIsoString(`${istToday}T${hhmm}:00`) || nowIso;
+  let scheduledPublishAt = todaySlotIso;
+  if (Date.parse(todaySlotIso) <= Date.parse(nowIso)) {
+    const nextDay = new Date(Date.parse(todaySlotIso) + 86_400_000);
+    const nextDateKey = istDayAndTime(nextDay.toISOString())?.dateKey || istToday;
+    scheduledPublishAt = toIstIsoString(`${nextDateKey}T${hhmm}:00`) || todaySlotIso;
+  }
+
+  const gen = await generateAutomatedCampaignContent({
+    brand,
+    existingPosts: [],
+    topicPrompt: topic,
+    postCount: 0,
+    includeArticle: true,
+    createdBy: options.createdBy || 'scheduler-daily-article',
+    geminiApiKey: options.geminiApiKey,
+    nowIso,
+    fetch: options.fetch,
+  });
+
+  const baseArticle = gen.articles[0];
+  return {
+    ...baseArticle,
+    title: topic,
+    slug: `${toSlug(topic)}-${istToday.replace(/-/g, '')}`,
+    targetKeyword: topic,
+    status: 'proposed',
+    scheduledPublishAt,
+  };
+}
+
+/** Picks the next un-used topic from `brand.dailyPostTopics` (falling back to dailyArticleTopics or industry defaults). */
+export function pickNextDailyPostTopic(
+  brand: BrandProfile,
+  existingPosts: readonly Pick<SocialPost, 'title' | 'searchKeyword' | 'createdAt'>[],
+): string {
+  const pool =
+    Array.isArray(brand.dailyPostTopics) && brand.dailyPostTopics.length > 0
+      ? brand.dailyPostTopics.map((t) => String(t || '').trim()).filter(Boolean)
+      : Array.isArray(brand.dailyArticleTopics) && brand.dailyArticleTopics.length > 0
+        ? brand.dailyArticleTopics.map((t) => String(t || '').trim()).filter(Boolean)
+        : [
+            `${brand.name}: ${brand.industryLabel} Practical Workflow`,
+            `How to Master ${brand.industryLabel} Step by Step`,
+            `${brand.name} Project Checklist & Tips`,
+          ];
+
+  const usedSlugs = new Set(
+    existingPosts.flatMap((p) => [toSlug(p.title), toSlug(p.searchKeyword || '')]).filter(Boolean),
+  );
+  const unused = pool.find((topic) => !usedSlugs.has(toSlug(topic)));
+  if (unused) return unused;
+  const daySeed = new Date().getUTCDate();
+  return pool[daySeed % pool.length] || `${brand.name} Daily Tip`;
+}
+
+/**
+ * Generates 1 daily multi-platform social post queued as `pending` with `scheduledAt` (IST) ready for Manager Approval.
+ */
+export async function buildDailyScheduledPost(
+  brand: BrandProfile,
+  existingPosts: readonly SocialPost[],
+  options: {
+    geminiApiKey?: string;
+    istDateKey?: string;
+    createdBy?: string;
+    nowIso?: string;
+    fetch?: FetchLike;
+  } = {},
+): Promise<SocialPost> {
+  const nowIso = options.nowIso ?? new Date().toISOString();
+  const topic = pickNextDailyPostTopic(brand, existingPosts);
+  const fallbackSlot = brand.creative.rulebook.schedule.exactTimes[0] || '09:30';
+  const hhmm = /^\d{2}:\d{2}$/.test(brand.dailyPostTimeIst || '') ? brand.dailyPostTimeIst! : fallbackSlot;
+  const istToday = options.istDateKey || istDayAndTime(nowIso)?.dateKey || nowIso.slice(0, 10);
+
+  const todaySlotIso = toIstIsoString(`${istToday}T${hhmm}:00`) || nowIso;
+  let scheduledAt = todaySlotIso;
+  if (Date.parse(todaySlotIso) <= Date.parse(nowIso)) {
+    const nextDay = new Date(Date.parse(todaySlotIso) + 86_400_000);
+    const nextDateKey = istDayAndTime(nextDay.toISOString())?.dateKey || istToday;
+    scheduledAt = toIstIsoString(`${nextDateKey}T${hhmm}:00`) || todaySlotIso;
+  }
+
+  const gen = await generateAutomatedCampaignContent({
+    brand,
+    existingPosts,
+    topicPrompt: topic,
+    postCount: 1,
+    includeArticle: false,
+    createdBy: options.createdBy || 'scheduler-daily-post',
+    geminiApiKey: options.geminiApiKey,
+    nowIso,
+    fetch: options.fetch,
+  });
+
+  const post = gen.posts[0];
+  return {
+    ...post,
+    status: 'pending',
+    scheduledAt,
+  };
 }

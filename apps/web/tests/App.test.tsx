@@ -191,10 +191,10 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.submit(screen.getByRole('button', { name: /Save Shopify secret/i }).closest('form')!);
     expect(await screen.findByText(/Active \(••••9876\)/i)).toBeInTheDocument();
 
-    // NerdIT is paused by default in Connected accounts
+    // NerdIT auto-publishing toggle is ACTIVE (complete auto-post setup)
     fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'nerdit' } });
     fireEvent.click(screen.getByRole('tab', { name: /^Connected accounts$/i }));
-    expect(screen.getByRole('button', { name: /Auto-Publishing: PAUSED/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Auto-Publishing: ACTIVE/i })).toBeInTheDocument();
   });
 
   it('generates monthly report snapshots in Results and saves client report emails in Settings -> Report emails', async () => {
@@ -241,7 +241,7 @@ describe('Brand Studio Graphical App', () => {
 
     expect(screen.getByText(/Website for articles — Future Vision Computers Institute/i)).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText(/futurevision\/website/i), { target: { value: 'fv-org/fv-site' } });
-    fireEvent.change(screen.getByPlaceholderText(/github_pat_/i), { target: { value: 'github_pat_demo_9999' } });
+    fireEvent.change(screen.getByPlaceholderText(/Paste GitHub token \(github_pat_/i), { target: { value: 'github_pat_demo_9999' } });
     fireEvent.submit(screen.getByRole('button', { name: /Save website connector/i }).closest('form')!);
     expect(await screen.findByText(/Saved github_pages website connector/i)).toBeInTheDocument();
 
@@ -682,6 +682,25 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: /Cross-post teaser/i }));
     expect(within(dialog).getByText(/Cross-post teaser sent to WordPress/i)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: /Close preview/i }));
+
+    // Daily Auto-Article generator & GitHub Actions cross-post trigger in Articles
+    fireEvent.click(screen.getByRole('button', { name: /Generate Today's Scheduled Article/i }));
+    expect(await screen.findByText(/scheduled for approval/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/10:00\s*am\s*IST/i).length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole('button', { name: /Run GitHub Cross-Post/i }));
+    expect(await screen.findByText(/Dispatched futurevisioncomputers\/nerdit-cloud-poster workflows/i)).toBeInTheDocument();
+
+    // Daily Auto-Post generator in Calendar + Zero-Token Sheet provision in Settings -> Google
+    fireEvent.click(within(nav).getByRole('button', { name: /^Calendar/i }));
+    expect(screen.getByText(/Auto-Publishing LIVE/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Generate Today's Scheduled Post/i }));
+    expect(await screen.findByText(/scheduled for approval/i)).toBeInTheDocument();
+
+    fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Google Sheets & Drive/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Auto-Create & Connect Sheet/i }));
+    expect(await screen.findByText(/Created & connected Google Sheet for NERDIT/i)).toBeInTheDocument();
   });
 
   it('supports Comment-to-DM rules in Brand Settings, SEO keyword + First Comment + Collabs in Composer, and Reward Rankings', () => {

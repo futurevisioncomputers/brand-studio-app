@@ -1,9 +1,11 @@
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
 import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   APP_ROOT,
+  WORKSPACE_ROOT,
   buildArticleDraftPrompt,
   buildAutoCampaignPrompt,
   buildPluginPackJobPrompt,
@@ -389,6 +391,69 @@ export function createCliBridgeServer(deps = {}) {
         sendJson(res, 400, {
           ok: false,
           error: err instanceof Error ? err.message : 'Failed to load local plugin pack.',
+        });
+        return;
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/crosspost-article') {
+      try {
+        const body = await readJsonBody(req);
+        const mode = String(body.mode || 'local_poster').trim();
+        if (mode === 'github_actions') {
+          const repo = String(body.repo || 'futurevisioncomputers/nerdit-cloud-poster').trim();
+          const workflow = String(body.workflow || 'hashnode-post.yml').trim();
+          if (!/^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)$/.test(repo) || !/^[A-Za-z0-9._-]+\.ya?ml$/.test(workflow)) {
+            sendJson(res, 400, { ok: false, error: 'Invalid repo or workflow filename.' });
+            return;
+          }
+          const child = spawn('gh', ['workflow', 'run', workflow, '-R', repo], {
+            stdio: 'ignore',
+            detached: true,
+            windowsHide: true,
+          });
+          child.unref();
+          sendJson(res, 200, {
+            ok: true,
+            mode,
+            message: `Dispatched GitHub Action ${repo}/${workflow} via local gh CLI.`,
+          });
+          return;
+        }
+
+        const posterScript = resolve(
+          WORKSPACE_ROOT,
+          'nerdit-plugin-json-generator/skills/nerdit-article-poster/scripts/scheduled_run.ps1',
+        );
+        if (!existsSync(posterScript)) {
+          sendJson(res, 404, {
+            ok: false,
+            error: 'nerdit-article-poster script not found in workspace.',
+          });
+          return;
+        }
+        const slug = String(body.slug || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        const customPrompt = slug
+          ? `Use the nerdit-article-poster skill: post article ${slug}.`
+          : 'Use the nerdit-article-poster skill: scheduled run.';
+        const child = spawn(
+          'powershell.exe',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', posterScript, '-Prompt', customPrompt],
+          { stdio: 'ignore', detached: true, windowsHide: true },
+        );
+        child.unref();
+        sendJson(res, 200, {
+          ok: true,
+          mode: 'local_poster',
+          message: slug
+            ? `Started local NERDIT Chrome cross-poster for "${slug}" (WordPress, Blogger, Tumblr, Medium, Pinterest).`
+            : 'Started local NERDIT scheduled Chrome cross-poster.',
+        });
+        return;
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to start local cross-poster.',
         });
         return;
       }

@@ -232,6 +232,19 @@ describe('Local CLI Bridge', () => {
       }
       expect(completedJob?.status).toBe('completed');
       expect(completedJob?.craftAudit?.ok).toBe(true);
+
+      const badCrosspost = await fetch(`${base}/crosspost-article`, {
+        method: 'POST',
+        headers: { Origin: 'https://fv-brand-studio.web.app', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'github_actions',
+          repo: '../invalid-repo!',
+          workflow: '../hack.yml',
+        }),
+      });
+      expect(badCrosspost.status).toBe(400);
+      const badJson = (await badCrosspost.json()) as { ok: boolean; error?: string };
+      expect(badJson.ok).toBe(false);
     } finally {
       rmSync(tmpPacksRoot, { recursive: true, force: true });
     }

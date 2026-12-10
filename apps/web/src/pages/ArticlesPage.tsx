@@ -4,12 +4,15 @@ import {
   buildArticleSyndicationKit,
   buildUtmUrl,
   extractMarkdownImages,
+  toIstDatetimeLocalValue,
+  toIstIsoString,
   toSlug,
   validateArticleAgainstRulebook,
   type ArticleSyndicationTarget,
   type BrandArticle,
 } from '@brand-studio/shared';
 import {
+  CalendarClock,
   Check,
   Copy,
   Edit3,
@@ -22,12 +25,14 @@ import {
   Send,
   Share2,
   Sparkles,
+  Terminal,
   Upload,
   Wand2,
 } from 'lucide-react';
 import ArticlePreviewModal from '../components/ArticlePreviewModal';
 import AutoGenerateModal from '../components/AutoGenerateModal';
 import { BrandAvatar } from '../components/ui/BrandAvatar';
+import { ScheduleDateTimePicker } from '../components/ui/DateTimeControls';
 import { InfoTip } from '../components/ui/InfoTip';
 import { EmptyStateCard, Field, SlideOverDrawer } from '../components/ui/StudioControls';
 import { useStudio } from '../context/StudioContext';
@@ -49,6 +54,8 @@ export default function ArticlesPage() {
     approveArticle,
     publishArticleToSite,
     syndicateArticle,
+    generateDailyArticle,
+    triggerGithubCrosspost,
     createPost,
     uploadMedia,
     addSyndicationLink,
@@ -72,6 +79,9 @@ export default function ArticlesPage() {
   const [cliMsg, setCliMsg] = useState('');
   const [publishingArticleId, setPublishingArticleId] = useState<string | null>(null);
   const [syndicatingKey, setSyndicatingKey] = useState<string | null>(null);
+  const [dailyBusy, setDailyBusy] = useState(false);
+  const [crosspostBusy, setCrosspostBusy] = useState<'github' | 'local' | null>(null);
+  const [scheduledPublishAtLocal, setScheduledPublishAtLocal] = useState('');
   const [pubErr, setPubErr] = useState<string | null>(null);
   const [backlinkInput, setBacklinkInput] = useState<Record<string, { target: ArticleSyndicationTarget; url: string }>>({});
 
@@ -122,6 +132,7 @@ export default function ArticlesPage() {
     setTargetKeyword('');
     setCoverImageUrl('');
     setMarkdown('');
+    setScheduledPublishAtLocal('');
     setBodyImageUrl('');
     setBodyImageAlt('');
     setCliMsg('');
@@ -135,6 +146,7 @@ export default function ArticlesPage() {
     setTargetKeyword(art.targetKeyword || '');
     setCoverImageUrl(art.coverImageUrl || '');
     setMarkdown(art.markdown || '');
+    setScheduledPublishAtLocal(toIstDatetimeLocalValue(art.scheduledPublishAt));
     setBodyImageUrl('');
     setBodyImageAlt('');
     setCliMsg('');
@@ -199,6 +211,7 @@ export default function ArticlesPage() {
     e.preventDefault();
     if (!title.trim() || draftEval.hardErrors.length > 0) return;
     const cleanCover = coverImageUrl.trim();
+    const scheduledPublishAt = scheduledPublishAtLocal ? toIstIsoString(scheduledPublishAtLocal) : undefined;
     if (editingArticleId) {
       updateArticle(editingArticleId, {
         title: title.trim(),
@@ -206,6 +219,7 @@ export default function ArticlesPage() {
         kind,
         targetKeyword: targetKeyword.trim() || title.trim(),
         coverImageUrl: cleanCover || undefined,
+        ...(scheduledPublishAt ? { scheduledPublishAt } : {}),
         markdown: markdown.trim() || `# ${title.trim()}\n\nUpdated guide for ${brand.name}.`,
       });
       showToast({ message: `Updated article "${title.trim()}" & visuals.` });
@@ -222,6 +236,7 @@ export default function ArticlesPage() {
       secondaryKeywords: [],
       researchSources: [],
       ...(cleanCover ? { coverImageUrl: cleanCover } : {}),
+      ...(scheduledPublishAt ? { scheduledPublishAt } : {}),
       markdown: markdown.trim() || `# ${title.trim()}\n\nProposed draft for ${brand.name}.`,
       status: 'proposed',
       rulebookVersion: brand.creative.rulebook.version,
@@ -231,6 +246,7 @@ export default function ArticlesPage() {
     setTargetKeyword('');
     setCoverImageUrl('');
     setMarkdown('');
+    setScheduledPublishAtLocal('');
     setEditorOpen(false);
   }
 
@@ -311,6 +327,48 @@ export default function ArticlesPage() {
     showToast({ message: `Added social teaser${pinEnabled ? ' + Pinterest Pin' : ''} for "${art.title}" to Approvals.` });
   }
 
+  async function handleGenerateDailyArticle() {
+    if (!brand) return;
+    setDailyBusy(true);
+    setPubErr(null);
+    try {
+      const res = await generateDailyArticle(brand.id);
+      showToast({ message: res.message });
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Daily article generation failed.');
+    } finally {
+      setDailyBusy(false);
+    }
+  }
+
+  async function handleCrosspostScheduler(mode: 'github' | 'local') {
+    if (!brand) return;
+    setCrosspostBusy(mode);
+    setPubErr(null);
+    try {
+      if (mode === 'github') {
+        const res = await triggerGithubCrosspost(brand.id);
+        showToast({ message: res.message });
+      } else {
+        if (!cliBridgeOnline || !cliBridgeUrl) {
+          throw new Error('Local CLI Bridge is offline. Start npm run cli-bridge on your PC first.');
+        }
+        const res = await fetch(`${cliBridgeUrl.replace(/\/$/, '')}/crosspost-article`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'local_poster', target: 'all' }),
+        });
+        const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+        if (!res.ok || !data.ok) throw new Error(data.error || 'Local article poster failed.');
+        showToast({ message: data.message || 'Local article poster started for WordPress, Blogger, Tumblr, Medium & Pinterest.' });
+      }
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Cross-post trigger failed.');
+    } finally {
+      setCrosspostBusy(null);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-stone-200 pb-6">
@@ -353,6 +411,67 @@ export default function ArticlesPage() {
         </div>
       )}
 
+      {/* Daily Auto-Article & Cross-Post Schedule */}
+      <div className="rounded-3xl border border-stone-200 bg-stone-50 p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <CalendarClock className="h-4 w-4 text-teal-700" />
+            <span className="text-sm font-extrabold text-slate-900">
+              Daily Article &amp; Cross-Post Schedule
+            </span>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                brand.autoGenerateDailyArticle ? 'bg-emerald-100 text-emerald-900' : 'bg-stone-200 text-slate-700'
+              }`}
+            >
+              {brand.autoGenerateDailyArticle ? `Auto-daily ON · ${brand.dailyArticleTimeIst || '10:00'} IST` : 'Auto-daily OFF'}
+            </span>
+          </div>
+          <p className="text-xs text-slate-600">
+            Creates 1 daily proposal for Manager approval, auto-publishes &amp; cross-posts when approved, and syncs via{' '}
+            <span className="font-semibold text-slate-800">{brand.githubActionsRepo || 'futurevisioncomputers/nerdit-cloud-poster'}</span>{' '}
+            + local PC scheduler (09:30 &amp; 11:00 IST).
+          </p>
+        </div>
+
+        {can('propose_draft', brand.id) && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={dailyBusy}
+              onClick={() => void handleGenerateDailyArticle()}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              <CalendarClock className="h-3.5 w-3.5" />
+              {dailyBusy ? 'Generating…' : "Generate Today's Scheduled Article"}
+            </button>
+            {can('publish_article', brand.id) && (
+              <>
+                <button
+                  type="button"
+                  disabled={crosspostBusy === 'github'}
+                  onClick={() => void handleCrosspostScheduler('github')}
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-stone-100 disabled:opacity-50"
+                >
+                  <Share2 className="h-3.5 w-3.5 text-teal-700" />
+                  {crosspostBusy === 'github' ? 'Dispatching…' : 'Run GitHub Cross-Post'}
+                </button>
+                <button
+                  type="button"
+                  disabled={crosspostBusy === 'local' || !cliBridgeOnline}
+                  title={cliBridgeOnline ? 'Run local NERDIT browser poster (WordPress, Blogger, Tumblr, Medium, Pinterest)' : 'Start Local CLI Bridge to run local poster'}
+                  onClick={() => void handleCrosspostScheduler('local')}
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-stone-100 disabled:opacity-45"
+                >
+                  <Terminal className="h-3.5 w-3.5 text-teal-700" />
+                  {crosspostBusy === 'local' ? 'Starting…' : cliBridgeOnline ? 'Run Local Poster' : 'Local Poster (Offline)'}
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* List First */}
       <div className="space-y-4">
         {scoped.map((art) => {
@@ -390,6 +509,17 @@ export default function ArticlesPage() {
                       >
                         {art.coverImageUrl ? 'Cover ✓' : 'Cover missing'} · {embeddedCount} body img
                       </span>
+                      {art.scheduledPublishAt && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-800">
+                          <CalendarClock className="h-3 w-3" />
+                          {new Date(art.scheduledPublishAt).toLocaleString('en-IN', {
+                            timeZone: 'Asia/Kolkata',
+                            dateStyle: 'medium',
+                            timeStyle: 'short',
+                          })}{' '}
+                          IST
+                        </span>
+                      )}
                     </div>
                     <h2 className="text-lg font-extrabold text-slate-900">{art.title}</h2>
                     <p className="text-xs text-slate-500">Keyword: {art.targetKeyword}</p>
@@ -800,6 +930,21 @@ export default function ArticlesPage() {
               {draftEval.softWarnings.join(' ')}
             </div>
           )}
+
+          <div className="rounded-2xl border border-stone-200 bg-stone-50 p-4 space-y-2">
+            <p className="text-xs font-extrabold text-slate-800">
+              Scheduled Auto-Publish Date &amp; Time (IST)
+            </p>
+            <p className="text-[11px] text-slate-500">
+              Optional. Once approved, the 15-minute scheduler publishes &amp; cross-posts automatically at this time.
+            </p>
+            <ScheduleDateTimePicker
+              value={scheduledPublishAtLocal}
+              onChange={setScheduledPublishAtLocal}
+              bestTimes={[brand.dailyArticleTimeIst || '10:00']}
+              accessibleLabel="Scheduled publish date and time (IST)"
+            />
+          </div>
 
           <button
             type="submit"

@@ -33,6 +33,15 @@ function parseCliArgs(argv) {
   return args;
 }
 
+const NERDIT_ROTATING_TOPICS = [
+  'Python Backend Architecture with FastAPI & Pydantic',
+  'SQL Query Tuning & Indexing for Real-World Apps',
+  'Agentic AI Tool Calling & Multi-Agent Workflows',
+  'Building Production RAG Systems with Hybrid Search',
+  'Automated Pytest & CI/CD Pipelines for Python APIs',
+  'Dockerizing Python & React Full-Stack Projects',
+];
+
 export async function runNightlyArticlesJob(options = {}) {
   const available = detectAvailableProviders();
   const provider = resolveProvider(options.provider || process.env.CLI_PROVIDER, available);
@@ -40,19 +49,25 @@ export async function runNightlyArticlesJob(options = {}) {
     throw new Error('No local AI CLI found on PATH (install/sign in to codex, claude, or gemini).');
   }
 
+  const requestedBrand = String(options.brand || 'nerdit').toLowerCase();
+  const isNerdit = requestedBrand === 'nerdit';
+  const defaultTopic = isNerdit
+    ? NERDIT_ROTATING_TOPICS[new Date().getUTCDate() % NERDIT_ROTATING_TOPICS.length]
+    : 'Complete Python & Agentic AI Roadmap for Students in Surat';
+
   const briefsPath = options.briefs ? resolve(APP_ROOT, options.briefs) : null;
   const briefs =
     briefsPath && existsSync(briefsPath)
       ? JSON.parse(readFileSync(briefsPath, 'utf8'))
       : [
           {
-            brandId: options.brand || 'futurevision',
-            brandName: options.brandName || 'Future Vision Computers Institute',
-            industry: options.industry || 'IT & AI Career Training',
-            website: options.website || 'https://futurevisioncomputers.com',
-            title: options.topic || 'Complete Python & Agentic AI Roadmap for Students in Surat',
+            brandId: requestedBrand,
+            brandName: options.brandName || (isNerdit ? 'NERDIT' : 'Future Vision Computers Institute'),
+            industry: options.industry || (isNerdit ? 'Online Tech Learning Platform' : 'IT & AI Career Training'),
+            website: options.website || (isNerdit ? 'https://nerdit.in' : 'https://futurevisioncomputers.com'),
+            title: options.topic || defaultTopic,
             kind: options.kind || 'career roadmap',
-            targetKeyword: options.keyword || 'python agentic ai course surat',
+            targetKeyword: options.keyword || (isNerdit ? defaultTopic : 'python agentic ai course surat'),
             minWords: Number(options.minWords) || 650,
             maxWords: Number(options.maxWords) || 1400,
           },
@@ -87,6 +102,7 @@ export async function runNightlyArticlesJob(options = {}) {
       secondaryKeywords: Array.isArray(parsed.secondaryKeywords) ? parsed.secondaryKeywords : [],
       markdown,
       status: 'proposed',
+      scheduledPublishAt: `${dateStamp}T10:00:00+05:30`,
       craftAudit: craft,
     };
 

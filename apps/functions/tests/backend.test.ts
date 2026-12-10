@@ -43,9 +43,13 @@ import {
 } from '../src/livePublisher';
 import {
   backupPostsMediaToDrive,
+  buildDailyScheduledArticle,
+  buildDailyScheduledPost,
   extractDriveFolderId,
   extractSpreadsheetId,
   generateAutomatedCampaignContent,
+  pickNextDailyArticleTopic,
+  resolveGoogleWorkspaceAccessToken,
   syncAllBrandDataToSheets,
 } from '../src/googleWorkspace';
 import {
@@ -178,7 +182,7 @@ describe('Multi-Brand Scheduler (Fail-Closed)', () => {
 
   it('skips brands with publishingPaused=true without invoking live publisher', async () => {
     const publishSpy = vi.fn();
-    const nerdit = SEED_BRANDS.find((b) => b.id === 'nerdit')!;
+    const nerdit = { ...SEED_BRANDS.find((b) => b.id === 'nerdit')!, publishingPaused: true };
     const nerditPost = { ...SEED_POSTS[0], brandId: 'nerdit', status: 'scheduled' as const, scheduledPlatforms: ['linkedin'] as ('linkedin')[] };
     const summary = await processDuePosts(
       [nerditPost],
@@ -1519,5 +1523,42 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     );
     expect(bskyRes.postUrl).toBe('https://bsky.app/profile/did%3Aplc%3Aabc/post/3kpost1');
     expect(bskyRecords[0]?.record?.facets?.length).toBe(1);
+  });
+
+  it('picks next unused daily article topic and builds a scheduled proposal in IST (+05:30) for nerdit', async () => {
+    const nerdit = SEED_BRANDS.find((b) => b.id === 'nerdit')!;
+    const topics = nerdit.dailyArticleTopics ?? [];
+    expect(topics.length).toBeGreaterThanOrEqual(3);
+
+    const existing = SEED_ARTICLES.filter((a) => a.brandId === 'nerdit');
+    const topic = pickNextDailyArticleTopic(nerdit, existing);
+    expect(topics).toContain(topic);
+
+    const built = await buildDailyScheduledArticle(nerdit, existing, { nowIso: '2026-12-10T04:00:00Z' });
+    expect(built.brandId).toBe('nerdit');
+    expect(built.status).toBe('proposed');
+    expect(built.scheduledPublishAt).toBe('2026-12-10T04:30:00.000Z');
+
+    // Daily scheduled social post + Service Account zero-token IAMCredentials fallback
+    const post = await buildDailyScheduledPost(nerdit, SEED_POSTS.filter((p) => p.brandId === 'nerdit'), {
+      nowIso: '2026-12-10T03:00:00Z',
+    });
+    expect(post.brandId).toBe('nerdit');
+    expect(post.status).toBe('pending');
+    expect(post.scheduledAt).toBe('2026-12-10T04:00:00.000Z'); // 09:30 IST = 04:00 UTC
+
+    const saToken = await resolveGoogleWorkspaceAccessToken(
+      { authMode: 'service_account', updatedAt: '2026-12-10T00:00:00Z' },
+      {
+        allowServiceAccountFallback: true,
+        fetch: (async (url: string) => {
+          if (url.includes('/service-accounts/default/token')) return new Response(JSON.stringify({ access_token: 'meta-tok' }), { status: 200 });
+          if (url.includes('/service-accounts/default/email')) return new Response('bot@fv-brand-studio.iam.gserviceaccount.com', { status: 200 });
+          if (url.includes('iamcredentials.googleapis.com')) return new Response(JSON.stringify({ accessToken: 'sheets-sa-tok' }), { status: 200 });
+          return new Response('{}', { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    expect(saToken).toBe('sheets-sa-tok');
   });
 });

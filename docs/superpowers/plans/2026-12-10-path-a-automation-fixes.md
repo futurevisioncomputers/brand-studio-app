@@ -51,6 +51,26 @@ Already right, keep it: a single scheduled job (`runScheduledSocialPosts`); Driv
 11. **New Year Reel scheduled three weeks early.**
     - `post-mxhewiog` "Happy New Year 2027" is set for Sat 12 Dec 2026, 12:12 PM IST. The owner should move it to 1 Jan 2027. Suggest a guard: warn when a festival post's time is more than 2 days before its festival date.
 
+## Found in the third review (2026-12-10, 18:30 IST, commits dd971b3, 2dfe33d, 0d1bb88)
+
+Fixes 1–11 are still open. Only the JSON parsing in `runner.mjs` changed (2dfe33d). Do 1–11 before any new feature.
+
+12. **The PIL pack is now committed.** 0d1bb88 added `packs/futurevision-job-mxhhudl8-e7rp/` (Python-drawn pictures and Reel) to Git, and `.gitignore` still has no `packs/`. Add `packs/` to `.gitignore` and untrack the folder with `git rm -r --cached packs/`. Keep the files on disk.
+13. **Comment-to-DM answers the brand's own comments.** `processInstagramCommentAutomationsForBrand` never skips the brand's own username. The new First Comment feature posts "Comment PYTHON for …" as the brand, so the brand's own comment matches its own rule. Read the account's `username` once per run (`GET /{ig-user-id}?fields=username`) and skip comments by it. Add a test.
+14. **Comment-to-DM failures are silent and retried forever.**
+    - The scheduler ignores the returned `result.errors`, so the owner never sees "permission missing".
+    - A comment whose DM fails is tried again every 15 minutes for 7 days.
+    - Fix: save the last run's counts and errors on the brand and show them in Settings. Record failed comments in `dmLog` with `status: "failed"` and an attempt count; stop after 3 tries.
+    - Before a rule can be switched on, check that the Instagram token has comment and messaging permission ("Test" button).
+15. **Comment-to-DM misses comments on busy posts.** It reads only 25 comments on each of the 10 latest posts. Page through `comments` with the `after` cursor (cap 200 per post), and only for posts from the last 7 days.
+16. **`alt_text` is sent on Reels.** Meta's media reference says `alt_text` is "For image posts only" and "Reels and stories are not supported." Send it only on IMAGE containers and carousel image items, never on the REELS container.
+17. **Threads publishes too early.** `publishToThreads` calls `threads_publish` straight after creating an IMAGE or VIDEO container. Meta's Threads docs say to wait about 30 seconds first. Poll the container status until `FINISHED` (inside the scheduler time budget), then publish. Add a test with a fake clock.
+18. **"Top by rewards" mixes units.** A post with no reach data gets a raw-count score (`saves*3 + shares*4`) and can outrank posts scored per reach. Leave posts with `reach = 0` out of this list.
+19. **Minor.**
+    - The search-keyword check accepts the keyword anywhere in the caption. Require it in the first line, which Google and the feed show first.
+    - Bluesky uploads always say `image/jpeg` and silently drop images that fail (over 1 MB). Use the real type and warn when an image is dropped.
+    - `.slice(0, 300)` on Bluesky text can cut an emoji or a link in half. Cut on whole characters, before any link.
+
 ## Done when
 
 - A Sheet brief row on a test brand ends up as a pending post whose picture or Reel came from a **fresh, logged** Canva template, with media in Firebase Storage (for posting) and a copy in Drive.
