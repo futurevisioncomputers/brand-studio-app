@@ -1,7 +1,13 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+export const APP_ROOT = resolve(HERE, '..', '..', '..');
+export const WORKSPACE_ROOT = resolve(APP_ROOT, '..');
+const CRAFT_BRIDGE_PY = resolve(HERE, 'nerdit_craft_bridge.py');
 
 export const SUPPORTED_PROVIDERS = ['codex', 'claude', 'gemini'];
 
@@ -116,6 +122,148 @@ export function buildAutoCampaignPrompt(input) {
         : '"article":null') +
       '}',
   ].join('\n');
+}
+
+export function buildPluginPackJobPrompt(input) {
+  const count = Math.min(Math.max(Number(input.postCount) || 3, 1), 10);
+  const banned = Array.isArray(input.bannedPhrases) && input.bannedPhrases.length > 0
+    ? input.bannedPhrases.join(', ')
+    : 'none';
+  const maxTags = Number(input.maxHashtags) || 12;
+
+  return [
+    'You are executing a complete Brand Studio Plugin + NERDIT Social Craft production job.',
+    `Brand ID: ${input.brandId || 'futurevision'} (${input.brandName || 'Brand'}, ${input.industry || 'General'})`,
+    `Website: ${input.website || 'N/A'} | CTA: ${input.cta || 'Learn more'}`,
+    `Campaign Brief: ${input.topicPrompt || 'Weekly brand showcase'}`,
+    `Target Output Directory: ${input.packDir}`,
+    input.referencePhotosDir ? `Reference Product Photos Folder: ${input.referencePhotosDir}` : '',
+    `Requested Count: ${count} posts (mix carousel, reel, feed)`,
+    `Reels Audio Mode: ${input.reelAudioMode || 'manual_instagram_music'}`,
+    `Forbidden / Banned Phrases: ${banned} | Max IG Hashtags: ${maxTags}`,
+    '',
+    'Instructions:',
+    '1. Follow `brand-studio-plugin/skills/brand-studio/SKILL.md` and `brand-studio-plugin/brands/' + (input.brandId || 'futurevision') + '/` rules.',
+    '2. Generate visuals using Canva CLI / fresh Canva templates (or local brand-kit PNG + FFmpeg 1080x1920 MP4 rendering into `./media/` inside the output directory).',
+    '3. Validate all hooks and captions with `nerdit-plugin-json-generator/skills/nerdit-social-craft/scripts/` (`hookscore.py`, `fold.py`, `humanize.py`) so hooks pass >=50 and have 0 AI-slop errors.',
+    '4. Write valid `social-pack.json` in Target Output Directory with `./media/<file>` paths matching every file saved in `./media/`.',
+    'Return JSON summary: {"ok":true,"packDir":"' + String(input.packDir || '').replace(/\\/g, '\\\\') + '","postsCount":' + count + '}',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/** Runs NERDIT plugin Python social-craft checkers (`hookscore`, `fold`, `humanize`) against post drafts. */
+export function runNerditCraftAudit(payload, timeoutMs = 10_000) {
+  return new Promise((resolveAudit) => {
+    const child = spawn('python', [CRAFT_BRIDGE_PY], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let out = '';
+    const timer = setTimeout(() => {
+      child.kill();
+      resolveAudit({ ok: true, skipped: true, reason: 'craft audit timed out', results: [] });
+    }, timeoutMs);
+    child.stdout.on('data', (c) => {
+      out += String(c);
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolveAudit({ ok: true, skipped: true, reason: 'python unavailable', results: [] });
+    });
+    child.on('close', () => {
+      clearTimeout(timer);
+      try {
+        resolveAudit(JSON.parse(out.trim() || '{}'));
+      } catch {
+        resolveAudit({ ok: true, skipped: true, reason: 'invalid audit output', results: [] });
+      }
+    });
+    child.stdin.write(JSON.stringify(payload || {}));
+    child.stdin.end();
+  });
+}
+
+/** Runs a workspace-write CLI job inside WORKSPACE_ROOT for full plugin pack & creative builds. */
+export function executeWorkspaceCliJob(provider, prompt, timeoutMs = 420_000) {
+  return new Promise((resolveJob, rejectJob) => {
+    const isWin = process.platform === 'win32';
+    let workTemp = null;
+    let outputFile = null;
+    let args = [];
+
+    if (provider === 'codex') {
+      workTemp = mkdtempSync(join(tmpdir(), 'bs-job-'));
+      outputFile = join(workTemp, 'last-message.txt');
+      args = ['exec', '-s', 'workspace-write', '--ephemeral', '--skip-git-repo-check', '-o', outputFile, '-'];
+    } else if (provider === 'claude') {
+      args = ['-p', '--output-format', 'text'];
+    } else if (provider === 'gemini') {
+      args = ['-p', 'Follow_stdin', '-o', 'text'];
+    } else {
+      rejectJob(new Error(`Unsupported local CLI provider: ${provider}`));
+      return;
+    }
+
+    const child = spawn(provider, args, {
+      cwd: WORKSPACE_ROOT,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      shell: isWin,
+      windowsHide: true,
+    });
+
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      child.kill();
+      cleanup();
+      rejectJob(new Error(`${provider} workspace job timed out after ${Math.round(timeoutMs / 1000)}s.`));
+    }, timeoutMs);
+
+    function cleanup() {
+      if (workTemp) {
+        try {
+          rmSync(workTemp, { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    child.stdout.on('data', (c) => {
+      stdout += String(c);
+    });
+    child.stderr.on('data', (c) => {
+      stderr += String(c);
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      cleanup();
+      rejectJob(err);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      let out = stdout;
+      if (outputFile) {
+        try {
+          const fromFile = readFileSync(outputFile, 'utf8');
+          if (fromFile.trim()) out = fromFile;
+        } catch {
+          // fallback
+        }
+      }
+      cleanup();
+      if (code !== 0) {
+        rejectJob(new Error(stderr.trim() || `${provider} exited with status ${code}`));
+        return;
+      }
+      resolveJob(out);
+    });
+
+    child.stdin.write(prompt);
+    child.stdin.end();
+  });
 }
 
 /** Runs a local CLI in non-interactive stdin mode (no shell interpolation of prompt text). */

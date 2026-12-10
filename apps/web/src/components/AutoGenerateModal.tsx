@@ -1,9 +1,6 @@
 import { useState } from 'react';
-import { Cloud, Sparkles, Terminal, X } from 'lucide-react';
+import { Cloud, Layers, Sparkles, Terminal, X } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
-import { HELP_TEXT } from '../help/helpText';
-import { InfoTip } from './ui/InfoTip';
-import { Field } from './ui/StudioControls';
 
 export default function AutoGenerateModal({
   onClose,
@@ -16,7 +13,6 @@ export default function AutoGenerateModal({
     visibleBrands,
     activeBrand,
     cliBridgeOnline,
-    showHelpIcons,
     autoGenerateCampaign,
     showToast,
     setActiveTab,
@@ -26,9 +22,11 @@ export default function AutoGenerateModal({
   const [topicPrompt, setTopicPrompt] = useState('');
   const [postCount, setPostCount] = useState(3);
   const [includeArticle, setIncludeArticle] = useState(defaultIncludeArticle);
-  const [engineMode, setEngineMode] = useState<'cloud' | 'cli_bridge'>(
+  const [referencePhotosDir, setReferencePhotosDir] = useState('');
+  const [engineMode, setEngineMode] = useState<'cloud' | 'cli_bridge' | 'plugin_pack'>(
     targetBrand?.googleWorkspace?.cloudAiConfigured || !cliBridgeOnline ? 'cloud' : 'cli_bridge',
   );
+  const [stepMsg, setStepMsg] = useState('');
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState('');
 
@@ -38,12 +36,15 @@ export default function AutoGenerateModal({
     e.preventDefault();
     setBusy(true);
     setErrMsg('');
+    setStepMsg('');
     try {
       const res = await autoGenerateCampaign(targetBrand.id, {
         topicPrompt,
         postCount,
         includeArticle,
         mode: engineMode,
+        referencePhotosDir,
+        onProgress: (msg) => setStepMsg(msg),
       });
       showToast({
         message: `Generated ${res.postsCount} pending post(s) and ${res.articlesCount} article(s) via ${res.engine}.`,
@@ -66,7 +67,7 @@ export default function AutoGenerateModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-3xl border border-stone-200 bg-white p-6 shadow-2xl space-y-5 text-sm"
+        className="w-full max-w-xl rounded-3xl border border-stone-200 bg-white p-6 shadow-2xl space-y-5 text-sm"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-2">
@@ -78,7 +79,7 @@ export default function AutoGenerateModal({
               Auto-Generate Posts &amp; Article — {targetBrand.name}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Pulls Ready rows from Google Sheets &amp; clips from Drive (if connected), applies Rulebook checks, and queues for Manager approval.
+              Pulls Ready rows from Google Sheets &amp; clips from Drive, or runs CLI Bridge + Brand Studio Plugin + NERDIT hook/craft checks before Manager approval.
             </p>
           </div>
           <button
@@ -92,50 +93,41 @@ export default function AutoGenerateModal({
         </div>
 
         <form onSubmit={handleRun} className="space-y-4">
-          <Field
-            label="Campaign Topic / Brief (or leave blank to read from Google Sheets Briefs & Drive)"
-            helpId="autoGen.topic"
-            showHelpIcons={showHelpIcons}
-          >
+          <label className="block text-xs font-bold text-slate-700">
+            Campaign Topic / Brief (or leave blank to read from Google Sheets Briefs &amp; Drive)
             <input
               value={topicPrompt}
               onChange={(e) => setTopicPrompt(e.target.value)}
               placeholder={`e.g. Festive Kurtis Edit or ${targetBrand.name} Admission Highlights`}
-              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
+              className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
             />
-          </Field>
+          </label>
 
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Social Posts & Reels Count" helpId="autoGen.count" showHelpIcons={showHelpIcons}>
+            <label className="block text-xs font-bold text-slate-700">
+              Social Posts &amp; Reels Count
               <input
                 type="number"
                 min={1}
                 max={10}
-                placeholder={HELP_TEXT['autoGen.count'].placeholder}
                 value={postCount}
                 onChange={(e) => setPostCount(Number(e.target.value))}
-                className="w-full rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
+                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
               />
-            </Field>
-            <label className="flex items-center justify-between gap-2.5 self-end rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs font-bold text-slate-800">
-              <span className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={includeArticle}
-                  onChange={(e) => setIncludeArticle(e.target.checked)}
-                />
-                <span>Also generate SEO Article</span>
-              </span>
-              <InfoTip helpId="autoGen.includeArticle" label="Also write SEO article" visible={showHelpIcons} />
+            </label>
+            <label className="flex items-center gap-2.5 self-end rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs font-bold text-slate-800">
+              <input
+                type="checkbox"
+                checked={includeArticle}
+                onChange={(e) => setIncludeArticle(e.target.checked)}
+              />
+              Also generate SEO Article
             </label>
           </div>
 
           <div className="space-y-2">
-            <div className="flex items-center gap-1">
-              <p className="text-xs font-bold text-slate-700">Generation Engine</p>
-              <InfoTip helpId="autoGen.engine" label="AI drafting engine" visible={showHelpIcons} />
-            </div>
-            <div className="grid gap-2 sm:grid-cols-2 text-xs">
+            <p className="text-xs font-bold text-slate-700">Generation Engine</p>
+            <div className="grid gap-2 sm:grid-cols-3 text-xs">
               <button
                 type="button"
                 onClick={() => setEngineMode('cloud')}
@@ -159,10 +151,41 @@ export default function AutoGenerateModal({
                 }`}
               >
                 <Terminal className="h-4 w-4 shrink-0" />
-                <span>Local CLI Bridge {cliBridgeOnline ? '(Online)' : '(Offline)'}</span>
+                <span>CLI Bridge + NERDIT Craft {cliBridgeOnline ? '' : '(Offline)'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={!cliBridgeOnline}
+                onClick={() => setEngineMode('plugin_pack')}
+                className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left font-bold disabled:opacity-40 ${
+                  engineMode === 'plugin_pack'
+                    ? 'border-indigo-700 bg-indigo-50 text-indigo-950'
+                    : 'border-stone-200 bg-white text-slate-700'
+                }`}
+              >
+                <Layers className="h-4 w-4 shrink-0" />
+                <span>Full Plugin Pack (Canva + Reels)</span>
               </button>
             </div>
           </div>
+
+          {engineMode === 'plugin_pack' && (
+            <label className="block text-xs font-bold text-slate-700">
+              Reference Photos Folder on PC (optional, for real product photography)
+              <input
+                value={referencePhotosDir}
+                onChange={(e) => setReferencePhotosDir(e.target.value)}
+                placeholder="C:\\Users\\siddh\\Downloads\\shaurya_creation"
+                className="mt-1.5 w-full rounded-xl border border-stone-300 px-3.5 py-2 text-xs font-normal"
+              />
+            </label>
+          )}
+
+          {stepMsg && (
+            <p className="rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-2.5 text-xs font-semibold text-teal-900">
+              {stepMsg}
+            </p>
+          )}
 
           {errMsg && (
             <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800">

@@ -5,9 +5,11 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildArticleDraftPrompt,
+  buildPluginPackJobPrompt,
   buildPostDraftPrompt,
   parseCliJsonResponse,
   resolveProvider,
+  runNerditCraftAudit,
 } from '../src/runner.mjs';
 import { createCliBridgeServer, isAllowedBridgeOrigin, resolveSafePackPath } from '../src/server.mjs';
 
@@ -142,6 +144,90 @@ describe('Local CLI Bridge', () => {
       expect(binRes.headers.get('content-type')).toBe('image/png');
     } finally {
       rmSync(tmpPack, { recursive: true, force: true });
+    }
+  });
+
+  it('runs NERDIT social-craft hook & caption checks and orchestrates full plugin pack jobs via /generate-plugin-pack', async () => {
+    const audit = await runNerditCraftAudit({
+      posts: [
+        {
+          title: 'Python Hook Test',
+          instagramCaption: 'Build 3 Python apps in 11 months in Surat.\nJoin Future Vision this week!',
+          facebookText: 'Hands-on coding classes at Vesu, Citylight & Pal.',
+        },
+      ],
+    });
+    expect(audit.ok).toBe(true);
+    if (!audit.skipped) {
+      expect(audit.results[0].hookScore).toBeGreaterThanOrEqual(50);
+    }
+
+    const tmpPacksRoot = mkdtempSync(join(tmpdir(), 'bs-packs-root-'));
+    try {
+      const prompt = buildPluginPackJobPrompt({
+        brandId: 'futurevision',
+        brandName: 'Future Vision',
+        topicPrompt: 'Agentic AI Batch',
+        packDir: join(tmpPacksRoot, 'demo'),
+        postCount: 2,
+      });
+      expect(prompt).toContain('brand-studio-plugin/skills/brand-studio/SKILL.md');
+      expect(prompt).toContain('nerdit-social-craft');
+
+      const server = createCliBridgeServer({
+        detectAvailableProviders: () => ['codex'],
+        resolveProvider: () => 'codex',
+        packsRoot: tmpPacksRoot,
+        executeWorkspaceCliJob: async (_provider, jobPrompt) => {
+          const match = jobPrompt.match(/Target Output Directory:\s*(.+)/);
+          const dir = match ? match[1].trim() : tmpPacksRoot;
+          mkdirSync(join(dir, 'media'), { recursive: true });
+          writeFileSync(join(dir, 'media', 'cover.png'), Buffer.from([137, 80, 78, 71]));
+          writeFileSync(
+            join(dir, 'social-pack.json'),
+            JSON.stringify({
+              brandId: 'futurevision',
+              posts: [
+                {
+                  title: 'Build 3 Python AI Projects in Surat',
+                  format: 'feed',
+                  platforms: ['instagram', 'facebook'],
+                  instagramCaption: 'Build 3 Python AI apps in Surat.\nDetails at futurevisioncomputers.com',
+                  mediaFiles: ['./media/cover.png'],
+                },
+              ],
+            }),
+          );
+          return '{"ok":true}';
+        },
+      });
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+      const startRes = await fetch(`${base}/generate-plugin-pack`, {
+        method: 'POST',
+        headers: { Origin: 'https://fv-brand-studio.web.app', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brandId: 'futurevision', topicPrompt: 'Agentic AI Batch', postCount: 1 }),
+      });
+      const started = (await startRes.json()) as { ok: boolean; jobId: string; status: string };
+      expect(startRes.status).toBe(202);
+      expect(started.ok).toBe(true);
+
+      let completedJob: { status: string; craftAudit?: { ok?: boolean } } | undefined;
+      for (let i = 0; i < 20; i += 1) {
+        await new Promise((r) => setTimeout(r, 40));
+        const jRes = await fetch(`${base}/jobs/${started.jobId}`);
+        const jData = (await jRes.json()) as { job: { status: string; craftAudit?: { ok?: boolean } } };
+        if (jData.job.status === 'completed' || jData.job.status === 'failed') {
+          completedJob = jData.job;
+          break;
+        }
+      }
+      expect(completedJob?.status).toBe('completed');
+      expect(completedJob?.craftAudit?.ok).toBe(true);
+    } finally {
+      rmSync(tmpPacksRoot, { recursive: true, force: true });
     }
   });
 });

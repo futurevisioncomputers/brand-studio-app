@@ -340,6 +340,7 @@ export default function ComposerPage() {
         instagramCaption?: string;
         facebookText?: string;
         linkedinText?: string;
+        craftAudit?: { summary?: { minHookScore?: number | null; totalIssues?: number } };
         error?: string;
       };
       if (!res.ok || !data.ok) {
@@ -348,7 +349,13 @@ export default function ComposerPage() {
         if (data.instagramCaption) setInstagramCaption(data.instagramCaption);
         if (data.facebookText) setFacebookText(data.facebookText);
         if (data.linkedinText) setLinkedinText(data.linkedinText);
-        setCliStatusMsg(`Captions drafted via local ${data.provider || 'AI'} helper.`);
+        const hookScore = data.craftAudit?.summary?.minHookScore;
+        const issuesCount = data.craftAudit?.summary?.totalIssues ?? 0;
+        const craftNote =
+          typeof hookScore === 'number'
+            ? ` · NERDIT Hook Score: ${hookScore}${issuesCount > 0 ? ` (${issuesCount} craft tip)` : ' (Pass)'}`
+            : '';
+        setCliStatusMsg(`Captions drafted via local ${data.provider || 'AI'} helper${craftNote}.`);
       }
     } catch (err) {
       setCliStatusMsg(err instanceof Error ? err.message : 'Failed to reach AI helper.');

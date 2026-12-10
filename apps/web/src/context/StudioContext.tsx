@@ -17,6 +17,8 @@ import {
   detectLeadKeywords,
   filterByUserBrands,
   getRoleForBrand,
+  normalizePackMediaPath,
+  parsePluginSocialPack,
   shopifyProductToDraft,
   shouldRouteToManualQueue,
   toIstIsoString,
@@ -339,7 +341,14 @@ interface StudioContextValue {
   }>;
   autoGenerateCampaign: (
     brandId: string,
-    input: { topicPrompt?: string; postCount?: number; includeArticle?: boolean; mode?: 'cloud' | 'cli_bridge' },
+    input: {
+      topicPrompt?: string;
+      postCount?: number;
+      includeArticle?: boolean;
+      mode?: 'cloud' | 'cli_bridge' | 'plugin_pack';
+      referencePhotosDir?: string;
+      onProgress?: (step: string) => void;
+    },
   ) => Promise<{ engine: string; postsCount: number; articlesCount: number }>;
   upsertUser: (user: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string }) => Promise<{ passwordSetupLink?: string }>;
   generateMemberInviteLink: (email: string) => Promise<string>;
@@ -1411,12 +1420,128 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   async function autoGenerateCampaign(
     brandId: string,
-    input: { topicPrompt?: string; postCount?: number; includeArticle?: boolean; mode?: 'cloud' | 'cli_bridge' },
+    input: {
+      topicPrompt?: string;
+      postCount?: number;
+      includeArticle?: boolean;
+      mode?: 'cloud' | 'cli_bridge' | 'plugin_pack';
+      referencePhotosDir?: string;
+      onProgress?: (step: string) => void;
+    },
   ): Promise<{ engine: string; postsCount: number; articlesCount: number }> {
     const brand = brands.find((b) => b.id === brandId);
     if (!brand) throw new Error('Brand not found.');
     const count = Math.min(Math.max(Number(input.postCount) || 3, 1), 10);
     const includeArticle = input.includeArticle !== false;
+
+    if (input.mode === 'plugin_pack') {
+      if (!cliBridgeOnline || !cliBridgeUrl) {
+        throw new Error('Local CLI Bridge is offline. Start npm run cli-bridge first.');
+      }
+      const base = cliBridgeUrl.replace(/\/$/, '');
+      input.onProgress?.('Starting Brand Studio Plugin + Canva + NERDIT craft job via CLI Bridge…');
+      const startRes = await fetch(`${base}/generate-plugin-pack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: cliBridgePreferredProvider === 'auto' ? undefined : cliBridgePreferredProvider,
+          brandId: brand.id,
+          brandName: brand.name,
+          industry: brand.industryLabel,
+          website: brand.website,
+          cta: brand.cta,
+          topicPrompt: input.topicPrompt || '',
+          postCount: count,
+          referencePhotosDir: input.referencePhotosDir?.trim() || '',
+          reelAudioMode: brand.creative.rulebook.reels.audioMode,
+          bannedPhrases: brand.creative.bannedPhrases,
+          maxHashtags: brand.creative.rulebook.posts.maxHashtags,
+        }),
+      });
+      const startData = (await startRes.json()) as {
+        ok?: boolean;
+        jobId?: string;
+        packDir?: string;
+        provider?: string;
+        error?: string;
+      };
+      if (!startRes.ok || !startData.ok || !startData.jobId) {
+        throw new Error(startData.error || 'Failed to launch plugin pack job.');
+      }
+
+      let finishedPackDir = startData.packDir || '';
+      const startedAt = Date.now();
+      while (Date.now() - startedAt < 450_000) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const jobRes = await fetch(`${base}/jobs/${encodeURIComponent(startData.jobId)}`);
+        const jobData = (await jobRes.json()) as {
+          ok?: boolean;
+          job?: { status: string; step?: string; packDir?: string; error?: string };
+        };
+        if (!jobData.job) break;
+        if (jobData.job.step) input.onProgress?.(jobData.job.step);
+        if (jobData.job.status === 'failed') {
+          throw new Error(jobData.job.error || 'Plugin pack generation failed.');
+        }
+        if (jobData.job.status === 'completed') {
+          finishedPackDir = jobData.job.packDir || finishedPackDir;
+          break;
+        }
+      }
+
+      input.onProgress?.('Loading generated Canva/FFmpeg assets from CLI Bridge…');
+      const loadRes = await fetch(`${base}/load-pack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ packDir: finishedPackDir }),
+      });
+      const loadData = (await loadRes.json()) as {
+        ok?: boolean;
+        pack?: unknown;
+        files?: { key: string; relPath: string; contentType: string }[];
+        error?: string;
+      };
+      if (!loadRes.ok || !loadData.ok || !loadData.pack) {
+        throw new Error(loadData.error || 'Could not load generated social-pack.json.');
+      }
+
+      const fileMap = new Map<string, File>();
+      for (const fMeta of loadData.files ?? []) {
+        const binRes = await fetch(`${base}/load-pack-file`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ packDir: finishedPackDir, file: fMeta.relPath }),
+        });
+        if (!binRes.ok) continue;
+        const blob = await binRes.blob();
+        const filename = fMeta.key.split('/').pop() || 'asset';
+        const fileObj = new File([blob], filename, { type: fMeta.contentType });
+        fileMap.set(fMeta.key, fileObj);
+        fileMap.set(filename, fileObj);
+      }
+
+      const brandPosts = posts.filter((p) => p.brandId === brand.id);
+      const parsedPack = parsePluginSocialPack(loadData.pack, brand.id, brand, brandPosts);
+      let importedCount = 0;
+      for (const entry of parsedPack.entries) {
+        const mediaUrls: string[] = [];
+        for (const rel of entry.mediaFiles) {
+          const cleanRel = normalizePackMediaPath(rel);
+          const matched = fileMap.get(cleanRel) ?? fileMap.get(cleanRel.split('/').pop() || '');
+          if (matched) {
+            mediaUrls.push(await uploadMedia(brand.id, matched));
+          }
+        }
+        createPost({
+          ...entry.draft,
+          brandId: brand.id,
+          status: 'pending',
+          mediaUrls,
+        });
+        importedCount += 1;
+      }
+      return { engine: `plugin_pack:${startData.provider || 'local'}`, postsCount: importedCount, articlesCount: 0 };
+    }
 
     if (input.mode === 'cli_bridge') {
       if (!cliBridgeOnline || !cliBridgeUrl) {

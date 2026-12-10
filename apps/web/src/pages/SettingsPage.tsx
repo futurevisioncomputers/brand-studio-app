@@ -137,7 +137,7 @@ export default function SettingsPage() {
     { id: 'rules', label: 'Brand style & rules', icon: BookOpenCheck, visible: canEditBrand },
     { id: 'accounts', label: 'Connected accounts', icon: Link2, visible: canManageConns },
     { id: 'website', label: 'Website for articles', icon: Globe, visible: canManageConns },
-    { id: 'google', label: 'Google Drive & Sheets', icon: Table2, visible: canManageConns },
+    { id: 'google', label: 'Google Sheets & Drive', icon: Table2, visible: canManageConns },
     { id: 'shopify', label: 'Shopify', icon: ShoppingBag, visible: canManageConns && hasShopify },
     { id: 'emails', label: 'Report emails', icon: Mail, visible: canManageConns },
     { id: 'team', label: 'Team', icon: Users, visible: canManageUsers },

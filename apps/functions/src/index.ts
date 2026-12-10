@@ -729,6 +729,44 @@ export const runScheduledSocialPosts = onSchedule(
           const b = { id: bd.id, ...(bd.data() as Omit<BrandProfile, 'id'>) };
           if (!b.googleWorkspace?.connected) continue;
           try {
+            if (b.googleWorkspace.autoGenerateFromBriefs && b.googleWorkspace.spreadsheetId) {
+              const secret = await loadGoogleWorkspaceSecret(b.id);
+              if (secret && (secret.accessToken || secret.refreshToken)) {
+                const token = await resolveGoogleWorkspaceAccessToken(secret, {
+                  onSecretRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(b.id, patch),
+                });
+                await ensureSpreadsheetTabs(token, b.googleWorkspace.spreadsheetId, fetch, secret);
+                const readyBriefs = await readReadyBriefsFromSheet(token, b.googleWorkspace.spreadsheetId, fetch);
+                if (readyBriefs.length > 0) {
+                  const existingSnap = await db().collection('socialPosts').where('brandId', '==', b.id).get();
+                  const existingPosts = existingSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
+                  const driveFiles = b.googleWorkspace.driveFolderId
+                    ? await listDriveMediaFiles(token, b.googleWorkspace.driveFolderId, fetch, secret)
+                    : [];
+                  const gen = await generateAutomatedCampaignContent({
+                    brand: b,
+                    existingPosts,
+                    topicPrompt: readyBriefs[0].topic,
+                    postCount: readyBriefs.length,
+                    includeArticle: true,
+                    createdBy: 'scheduler-nightly',
+                    driveFiles,
+                    sheetBriefs: readyBriefs,
+                    geminiApiKey: secret.geminiApiKey,
+                  });
+                  const batch = db().batch();
+                  for (const p of gen.posts) batch.set(db().doc(`socialPosts/${p.id}`), p);
+                  for (const a of gen.articles) batch.set(db().doc(`articles/${a.id}`), a);
+                  await batch.commit();
+                  await markBriefRowsGenerated(
+                    token,
+                    b.googleWorkspace.spreadsheetId,
+                    readyBriefs.slice(0, gen.posts.length).map((r) => r.rowNumber),
+                    fetch,
+                  );
+                }
+              }
+            }
             if (b.googleWorkspace.autoBackupMediaToDrive && b.googleWorkspace.driveFolderId) {
               await runGoogleDriveBackupForBrand(b);
             }

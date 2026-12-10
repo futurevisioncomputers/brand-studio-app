@@ -1,15 +1,19 @@
-import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+  APP_ROOT,
   buildArticleDraftPrompt,
   buildAutoCampaignPrompt,
+  buildPluginPackJobPrompt,
   buildPostDraftPrompt,
   detectAvailableProviders,
   executeLocalCliPrompt,
+  executeWorkspaceCliJob,
   parseCliJsonResponse,
   resolveProvider,
+  runNerditCraftAudit,
 } from './runner.mjs';
 
 const DEFAULT_PORT = Number(process.env.PORT || 4319);
@@ -110,6 +114,10 @@ export function createCliBridgeServer(deps = {}) {
   const getProviders = deps.detectAvailableProviders ?? detectAvailableProviders;
   const pickProvider = deps.resolveProvider ?? resolveProvider;
   const runCli = deps.executeLocalCliPrompt ?? executeLocalCliPrompt;
+  const runWorkspaceJob = deps.executeWorkspaceCliJob ?? executeWorkspaceCliJob;
+  const auditCraft = deps.runNerditCraftAudit ?? runNerditCraftAudit;
+  const packsRoot = deps.packsRoot ?? resolve(APP_ROOT, 'packs');
+  const jobs = new Map();
 
   return createServer(async (req, res) => {
     applyBridgeCors(req, res);
@@ -162,23 +170,33 @@ export function createCliBridgeServer(deps = {}) {
         const parsed = parseCliJsonResponse(raw);
 
         if (url.pathname === '/draft-post') {
+          const instagramCaption = String(parsed.instagramCaption || '');
+          const facebookText = String(parsed.facebookText || '');
+          const linkedinText = String(parsed.linkedinText || '');
+          const craftAudit = await auditCraft({
+            posts: [{ title: body.title, format: body.format, instagramCaption, facebookText, linkedinText }],
+          });
           sendJson(res, 200, {
             ok: true,
             provider,
-            instagramCaption: String(parsed.instagramCaption || ''),
-            facebookText: String(parsed.facebookText || ''),
-            linkedinText: String(parsed.linkedinText || ''),
+            instagramCaption,
+            facebookText,
+            linkedinText,
+            craftAudit,
           });
           return;
         }
 
+        const markdown = String(parsed.markdown || '');
+        const craftAudit = await auditCraft({ articleMarkdown: markdown });
         sendJson(res, 200, {
           ok: true,
           provider,
-          markdown: String(parsed.markdown || ''),
+          markdown,
           secondaryKeywords: Array.isArray(parsed.secondaryKeywords)
             ? parsed.secondaryKeywords.map((x) => String(x)).filter(Boolean)
             : [],
+          craftAudit,
         });
         return;
       } catch (err) {
@@ -206,11 +224,18 @@ export function createCliBridgeServer(deps = {}) {
         const prompt = buildAutoCampaignPrompt(body);
         const raw = await runCli(provider, prompt, 180_000);
         const parsed = parseCliJsonResponse(raw);
+        const posts = Array.isArray(parsed.posts) ? parsed.posts : [];
+        const article = parsed.article && typeof parsed.article === 'object' ? parsed.article : null;
+        const craftAudit = await auditCraft({
+          posts,
+          articleMarkdown: article?.markdown || '',
+        });
         sendJson(res, 200, {
           ok: true,
           provider,
-          posts: Array.isArray(parsed.posts) ? parsed.posts : [],
-          article: parsed.article && typeof parsed.article === 'object' ? parsed.article : null,
+          posts,
+          article,
+          craftAudit,
         });
         return;
       } catch (err) {
@@ -220,6 +245,103 @@ export function createCliBridgeServer(deps = {}) {
         });
         return;
       }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/check-craft') {
+      try {
+        const body = await readJsonBody(req);
+        const audit = await auditCraft(body);
+        sendJson(res, 200, audit);
+        return;
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : 'Craft check failed.' });
+        return;
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/generate-plugin-pack') {
+      try {
+        const body = await readJsonBody(req);
+        const availableProviders = getProviders();
+        const requested = typeof body.provider === 'string' ? body.provider : process.env.CLI_PROVIDER;
+        const provider = pickProvider(requested, availableProviders);
+        if (!provider) {
+          sendJson(res, 503, {
+            ok: false,
+            error: 'No matching local AI CLI is installed on PATH (codex, claude, or gemini).',
+          });
+          return;
+        }
+        const brandSlug = String(body.brandId || 'brand')
+          .toLowerCase()
+          .replace(/[^a-z0-9-]+/g, '-');
+        const jobId = `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const packDir = resolve(packsRoot, `${brandSlug}-${jobId}`);
+        mkdirSync(packDir, { recursive: true });
+
+        const jobRecord = {
+          id: jobId,
+          status: 'running',
+          provider,
+          brandId: brandSlug,
+          packDir,
+          step: 'Running Brand Studio Plugin + NERDIT Social Craft via CLI...',
+          createdAt: new Date().toISOString(),
+        };
+        jobs.set(jobId, jobRecord);
+
+        const prompt = buildPluginPackJobPrompt({ ...body, packDir });
+        void runWorkspaceJob(provider, prompt)
+          .then(async () => {
+            const manifestPath = resolve(packDir, 'social-pack.json');
+            if (!existsSync(manifestPath)) {
+              jobs.set(jobId, {
+                ...jobRecord,
+                status: 'failed',
+                error: 'Plugin job finished without creating social-pack.json inside packDir.',
+                finishedAt: new Date().toISOString(),
+              });
+              return;
+            }
+            const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+            const craftAudit = await auditCraft({ posts: Array.isArray(manifest.posts) ? manifest.posts : [] });
+            jobs.set(jobId, {
+              ...jobRecord,
+              status: 'completed',
+              step: 'Pack ready — importing creatives for Manager approval',
+              craftAudit,
+              finishedAt: new Date().toISOString(),
+            });
+          })
+          .catch((err) => {
+            jobs.set(jobId, {
+              ...jobRecord,
+              status: 'failed',
+              error: err instanceof Error ? err.message : 'Plugin pack job failed.',
+              finishedAt: new Date().toISOString(),
+            });
+          });
+
+        sendJson(res, 202, { ok: true, jobId, packDir, provider, status: 'running' });
+        return;
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to start plugin pack job.',
+        });
+        return;
+      }
+    }
+
+    if (req.method === 'GET' && url.pathname.startsWith('/jobs/')) {
+      const jobId = decodeURIComponent(url.pathname.slice('/jobs/'.length)).trim();
+      const job = jobs.get(jobId);
+      if (!job) {
+        sendJson(res, 404, { ok: false, error: 'Job not found.' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, job });
+      return;
     }
 
     if (req.method === 'POST' && url.pathname === '/load-pack') {

@@ -563,7 +563,7 @@ describe('Brand Studio Graphical App', () => {
     render(<App />);
     const nav = getSidebarNav();
     fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
-    fireEvent.click(screen.getByRole('tab', { name: /^Google Drive & Sheets$/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Google Sheets & Drive$/i }));
 
     fireEvent.change(screen.getByPlaceholderText(/docs\.google\.com\/spreadsheets/i), {
       target: { value: 'https://docs.google.com/spreadsheets/d/1SheetDemoABC/edit' },
