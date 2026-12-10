@@ -30,6 +30,14 @@ export interface PreviewPostData {
   youtubeTitle?: string;
   youtubeText?: string;
   googleBusinessText?: string;
+  threadsText?: string;
+  blueskyText?: string;
+  firstComment?: string;
+  searchKeyword?: string;
+  collaborators?: string[];
+  isTrialReel?: boolean;
+  documentUrl?: string;
+  documentTitle?: string;
   mediaUrls: string[];
   mediaMeta?: MediaMeta;
   trackedLinkCode?: string;
@@ -54,6 +62,10 @@ function getPlatformPreviewText(post: PreviewPostData, platform: SocialPlatform)
       };
     case 'google_business':
       return { body: post.googleBusinessText || post.facebookText || post.instagramCaption || post.title };
+    case 'threads':
+      return { body: post.threadsText || post.linkedinText || post.instagramCaption || post.title };
+    case 'bluesky':
+      return { body: post.blueskyText || post.linkedinText || post.instagramCaption || post.title };
     case 'instagram':
     default:
       return { body: post.instagramCaption || post.facebookText || post.title };
@@ -344,12 +356,37 @@ export function SocialFeedMockup({
         </div>
 
         <div className="space-y-2 border-t border-stone-100 px-4 py-3 text-xs text-slate-800">
+          {post.documentUrl && activePlatform === 'linkedin' && (
+            <div className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] font-bold text-sky-900">
+              LinkedIn PDF Carousel attached: {post.documentTitle || 'document.pdf'}
+            </div>
+          )}
           {copy.headline && <p className="font-extrabold text-slate-900">{copy.headline}</p>}
           <p className="whitespace-pre-line leading-relaxed">{copy.body || 'Post caption appears here.'}</p>
+          {post.firstComment && (
+            <div className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-[11px] text-slate-700">
+              <span className="font-bold text-slate-900">First comment:</span> {post.firstComment}
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
             {post.trackedLinkCode && (
               <span className="inline-flex items-center gap-1 rounded-md bg-teal-50 px-2 py-0.5 font-bold text-teal-800">
                 <Link2 className="h-3 w-3" /> /l/{post.trackedLinkCode}
+              </span>
+            )}
+            {post.isTrialReel && post.format === 'reel' && (
+              <span className="rounded-md bg-violet-50 px-2 py-0.5 font-bold text-violet-900">
+                Trial Reel (Non-followers)
+              </span>
+            )}
+            {post.collaborators && post.collaborators.length > 0 && (
+              <span className="rounded-md bg-pink-50 px-2 py-0.5 font-bold text-pink-900">
+                Collab: {post.collaborators.map((c) => `@${c.replace(/^@+/, '')}`).join(', ')}
+              </span>
+            )}
+            {post.searchKeyword && (
+              <span className="rounded-md bg-amber-50 px-2 py-0.5 font-bold text-amber-900">
+                SEO: {post.searchKeyword}
               </span>
             )}
             {brand?.branches && <span className="font-semibold text-slate-500">{brand.branches}</span>}

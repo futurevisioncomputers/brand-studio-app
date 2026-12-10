@@ -47,6 +47,18 @@ const PLATFORM_GUIDE_STEPS: Record<
     linkUrl: 'https://business.google.com/',
     idPlaceholder: 'accounts/... or location IDs',
   },
+  threads: {
+    idHelp: 'Copy your numeric Threads User ID from Meta Developer / Threads API app.',
+    linkLabel: 'Open Threads API Docs',
+    linkUrl: 'https://developers.facebook.com/docs/threads/',
+    idPlaceholder: 'Numeric Threads User ID',
+  },
+  bluesky: {
+    idHelp: 'Enter your Bluesky handle (e.g. nerdit.bsky.social) and paste an App Password from Bluesky Settings → Privacy & Security → App Passwords.',
+    linkLabel: 'Open Bluesky App Passwords',
+    linkUrl: 'https://bsky.app/settings/app-passwords',
+    idPlaceholder: 'Handle (e.g. nerdit.bsky.social)',
+  },
 };
 
 export default function SocialAccountsPage() {

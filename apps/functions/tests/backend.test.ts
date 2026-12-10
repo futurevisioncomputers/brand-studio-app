@@ -10,6 +10,12 @@ import {
 } from '@brand-studio/shared';
 import { publishArticleViaConnector } from '../src/articleConnectors';
 import { maskSyndicationSummary, pingIndexNow, syndicateArticleToTarget } from '../src/articleSyndication';
+import { matchCommentDmRule, processInstagramCommentAutomationsForBrand } from '../src/commentAutomation';
+import {
+  publishToBluesky,
+  publishToInstagram,
+  publishToLinkedIn,
+} from '../src/livePublisher';
 import {
   computePostStatus,
   isPostStuckInPosting,
@@ -1371,5 +1377,147 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     const ping = await pingIndexNow('https://nerdit.in/blog/python-roadmap-2026', 'abcd1234abcd1234', mockFetch);
     expect(ping.ok).toBe(true);
     expect(calls).toContain('https://api.indexnow.org/indexnow');
+  });
+
+  it('matches Comment-to-DM rules, sends 1 private IG reply within 7d, logs Enquiry, and publishes Collabs/Trial/PDF/Bluesky', async () => {
+    const fv = {
+      ...SEED_BRANDS.find((b) => b.id === 'futurevision')!,
+      commentAutomationRules: [
+        {
+          id: 'dm-1',
+          keyword: 'PYTHON',
+          replyDmText: 'Here is our full Python syllabus & batch timings: {{link}}',
+          trackedLinkCode: 'fv-py-ig',
+          active: true,
+        },
+      ],
+    };
+    const matched = matchCommentDmRule('Please send me PYTHON syllabus!', fv.commentAutomationRules);
+    expect(matched?.id).toBe('dm-1');
+
+    const sentPayloads: Array<{ recipient?: { comment_id?: string }; message?: { text?: string } }> = [];
+    const loggedEnquiries: string[] = [];
+    const nowMs = Date.parse('2026-12-10T12:00:00Z');
+    const dmOutcome = await processInstagramCommentAutomationsForBrand(
+      fv,
+      { accessToken: 'IGQWRP_TEST_TOKEN_123456', accountId: '17841400', updatedAt: '2026-12-10T00:00:00Z' },
+      {
+        hasProcessedComment: async (id) => id === 'c-dup',
+        recordProcessedAndEnquiry: async (_comment, _rule, _dmText, enquiry) => {
+          loggedEnquiries.push(enquiry.id);
+        },
+        nowMs,
+        fetchImpl: (async (url: string, init?: RequestInit) => {
+          if (url.includes('/media?')) {
+            return new Response(
+              JSON.stringify({
+                data: [
+                  {
+                    id: 'm-1',
+                    comments: {
+                      data: [
+                        { id: 'c-new', text: 'PYTHON details please', username: 'rahul_surat', timestamp: '2026-12-10T10:00:00Z' },
+                        { id: 'c-dup', text: 'PYTHON', username: 'dup_user', timestamp: '2026-12-10T10:05:00Z' },
+                        { id: 'c-old', text: 'PYTHON', username: 'old_user', timestamp: '2026-11-20T10:00:00Z' },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.includes('/messages')) {
+            sentPayloads.push(JSON.parse(String(init?.body || '{}')));
+            return new Response(JSON.stringify({ message_id: 'mid-1' }), { status: 200 });
+          }
+          return new Response('{}', { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    expect(dmOutcome.sentDms).toBe(1);
+    expect(dmOutcome.skippedDuplicate).toBe(1);
+    expect(dmOutcome.skippedExpired).toBe(1);
+    expect(sentPayloads[0]?.recipient?.comment_id).toBe('c-new');
+    expect(sentPayloads[0]?.message?.text).toContain('https://fv-brand-studio.web.app/l/fv-py-ig');
+    expect(loggedEnquiries).toEqual(['enq-igc-c-new']);
+
+    // Verify Instagram Alt Text + Collaborators + Trial Reel + First Comment
+    const igCalls: Array<{ url: string; body: string }> = [];
+    const igMock = (async (url: string, init?: RequestInit) => {
+      igCalls.push({ url, body: String(init?.body || '') });
+      if (url.endsWith('/media')) return new Response(JSON.stringify({ id: 'cont-1' }), { status: 200 });
+      if (url.includes('fields=status_code')) return new Response(JSON.stringify({ status_code: 'FINISHED' }), { status: 200 });
+      if (url.endsWith('/media_publish')) return new Response(JSON.stringify({ id: 'ig-live-99' }), { status: 200 });
+      if (url.includes('fields=permalink')) return new Response(JSON.stringify({ permalink: 'https://instagram.com/p/abc/' }), { status: 200 });
+      if (url.endsWith('/comments')) return new Response(JSON.stringify({ id: 'cmt-1' }), { status: 200 });
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    const igRes = await publishToInstagram(
+      {
+        ...SEED_POSTS[0],
+        format: 'reel',
+        mediaUrls: ['https://cdn.test/reel.mp4'],
+        collaborators: ['@nerdit.in'],
+        isTrialReel: true,
+        firstComment: 'Full syllabus here: https://fv-brand-studio.web.app/l/fv-py-ig',
+      },
+      { accessToken: 'IGQWRP_TEST_TOKEN', accountId: '17841400', updatedAt: '2026-12-10T00:00:00Z' },
+      { fetch: igMock, sleep: async () => {} },
+    );
+    expect(igRes.postId).toBe('ig-live-99');
+    expect(igRes.firstCommentId).toBe('cmt-1');
+    expect(igCalls[0].body).toContain('collaborators=');
+    expect(igCalls[0].body).toContain('trial_params=');
+
+    // Verify LinkedIn PDF Carousel + First Comment
+    const liRes = await publishToLinkedIn(
+      {
+        ...SEED_POSTS[0],
+        documentUrl: 'https://cdn.test/carousel.pdf',
+        documentTitle: 'AI Career Deck',
+        firstComment: 'Download deck & course details here.',
+      },
+      { accessToken: 'li-tok', accountId: 'urn:li:person:abc', updatedAt: '2026-12-10T00:00:00Z' },
+      {
+        fetch: (async (url: string) => {
+          if (url === 'https://cdn.test/carousel.pdf') return new Response(new Uint8Array([37, 80, 68, 70]), { status: 200 });
+          if (url.includes('/rest/documents?action=initializeUpload')) {
+            return new Response(JSON.stringify({ value: { uploadUrl: 'https://li.upload/doc', document: 'urn:li:document:77' } }), { status: 200 });
+          }
+          if (url === 'https://li.upload/doc') return new Response('', { status: 201 });
+          if (url === 'https://api.linkedin.com/rest/posts') {
+            return new Response('', { status: 201, headers: { 'x-restli-id': 'urn:li:share:555' } });
+          }
+          if (url.includes('/comments')) return new Response(JSON.stringify({ id: 'li-cmt-1' }), { status: 201 });
+          return new Response('{}', { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    expect(liRes.postId).toBe('urn:li:share:555');
+
+    // Verify Bluesky AT Protocol post with link facet
+    const bskyRecords: Array<{ record?: { facets?: unknown[] } }> = [];
+    const bskyRes = await publishToBluesky(
+      {
+        ...SEED_POSTS[0],
+        mediaUrls: [],
+        blueskyText: 'Read our new AI guide: https://nerdit.in/blog/ai',
+      },
+      { accessToken: 'app-pass-1234', accountId: 'nerdit.bsky.social', updatedAt: '2026-12-10T00:00:00Z' },
+      {
+        fetch: (async (url: string, init?: RequestInit) => {
+          if (url.endsWith('createSession')) return new Response(JSON.stringify({ accessJwt: 'jwt-1', did: 'did:plc:abc' }), { status: 200 });
+          if (url.endsWith('createRecord')) {
+            bskyRecords.push(JSON.parse(String(init?.body || '{}')));
+            return new Response(JSON.stringify({ uri: 'at://did:plc:abc/app.bsky.feed.post/3kpost1' }), { status: 200 });
+          }
+          return new Response('{}', { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    expect(bskyRes.postUrl).toBe('https://bsky.app/profile/did%3Aplc%3Aabc/post/3kpost1');
+    expect(bskyRecords[0]?.record?.facets?.length).toBe(1);
   });
 });

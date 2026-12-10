@@ -34,6 +34,16 @@ export const PLATFORM_DISPLAY_META: Record<
     badgeClass: 'border-emerald-200 bg-emerald-50 text-emerald-900',
     iconBgClass: 'text-emerald-700',
   },
+  threads: {
+    label: 'Threads',
+    badgeClass: 'border-neutral-300 bg-neutral-100 text-neutral-900',
+    iconBgClass: 'text-neutral-900',
+  },
+  bluesky: {
+    label: 'Bluesky',
+    badgeClass: 'border-sky-300 bg-sky-50 text-sky-900',
+    iconBgClass: 'text-sky-500',
+  },
 };
 
 /** Renders recognizable brand vector icons for each supported social platform. */
@@ -83,6 +93,19 @@ export function SocialPlatformIcon({
           <path d="M3 9l1.5-5h15L21 9" />
           <path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0" />
           <path d="M5 12v8h14v-8" />
+        </svg>
+      );
+    case 'threads':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
+          <path d="M19 12a7 7 0 1 0-3 5.7" />
+          <path d="M15 11.5c0-2-1.2-3.5-3.2-3.5s-3.3 1.4-3.3 3.5c0 2 1.4 3.5 3.4 3.5 1.9 0 3.1-1.3 3.1-3.5 0 2.7 1.3 4 2.7 4 1.3 0 2.3-1.1 2.3-3.5" />
+        </svg>
+      );
+    case 'bluesky':
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+          <path d="M12 10.8c-1.1-2.2-4-6-6.9-7.4C3.3 2.5 2 3.1 2 5.4c0 1.9.7 5.1 1.5 6.3 1.1 1.7 3 2.3 4.9 2.1-2.3.4-4.2 1.6-2.4 4.5 1.8 2.9 4.5 1.4 6-1.4 1.5 2.8 4.2 4.3 6 1.4 1.8-2.9-.1-4.1-2.4-4.5 1.9.2 3.8-.4 4.9-2.1.8-1.2 1.5-4.4 1.5-6.3 0-2.3-1.3-2.9-3.1-2-2.9 1.4-5.8 5.2-6.9 7.4Z" />
         </svg>
       );
   }

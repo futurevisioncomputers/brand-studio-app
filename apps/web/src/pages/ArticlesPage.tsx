@@ -284,21 +284,31 @@ export default function ArticlesPage() {
     const baseLink = art.canonicalUrl || `${(b.website || 'https://futurevisioncomputers.com').replace(/\/$/, '')}/blog/${art.slug}`;
     const tracked = buildUtmUrl(baseLink, { brandSlug: b.slug, postId: art.id, platform: 'linkedin' });
     const summary = buildArticleSyndicationKit(art, b, 'linkedin').summary;
+    const pinEnabled = Boolean(art.coverImageUrl && b.autoQueueArticlePinterest !== false);
     createPost({
       brandId: b.id,
       title: `Article Teaser: ${art.title}`,
       format: 'feed',
       status: 'pending',
-      platforms: ['linkedin', 'facebook', 'instagram'],
+      platforms: pinEnabled ? ['linkedin', 'facebook', 'instagram', 'pinterest'] : ['linkedin', 'facebook', 'instagram'],
       url: tracked,
-      instagramCaption: `${art.title}\n\n${summary}\n\nRead full guide via link in bio: ${tracked}`,
+      searchKeyword: art.targetKeyword,
+      ...(art.coverImageUrl ? { imageAltTexts: [`${art.title} — ${art.targetKeyword}`] } : {}),
+      instagramCaption: `${art.title}\n\n${summary}\n\nRead full guide via link in bio.`,
       facebookText: `${art.title}\n\n${summary}\n\nRead full guide: ${tracked}`,
-      linkedinText: `${art.title}\n\n${summary}\n\nFull breakdown on ${b.name}: ${tracked}`,
+      linkedinText: `${art.title}\n\n${summary}\n\nFull breakdown on ${b.name}:`,
+      ...(pinEnabled
+        ? {
+            pinterestTitle: art.title.slice(0, 100),
+            pinterestText: `${art.title} (${art.targetKeyword}). ${summary}`,
+          }
+        : {}),
+      firstComment: `Full article & resources: ${tracked}`,
       mediaUrls: art.coverImageUrl ? [art.coverImageUrl] : [],
       rulebookVersion: b.creative.rulebook.version,
       isAiGeneratedImage: false,
     });
-    showToast({ message: `Added social teaser post for "${art.title}" to Approvals queue.` });
+    showToast({ message: `Added social teaser${pinEnabled ? ' + Pinterest Pin' : ''} for "${art.title}" to Approvals.` });
   }
 
   return (

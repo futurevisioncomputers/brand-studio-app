@@ -22,6 +22,9 @@ export const SOCIAL_LIMITS = {
   youtubeTitle: 100,
   youtubeTextBytes: 5000,
   googleBusinessText: 1500,
+  threadsText: 500,
+  blueskyText: 300,
+  firstComment: 1000,
 } as const;
 
 export function daysLeft(iso?: string, now: Date = new Date()): number | null {
@@ -44,6 +47,7 @@ export function canPostFormatToPlatform(
   }
   if (platform === 'youtube') return format === 'reel';
   if (platform === 'google_business') return format !== 'reel';
+  if (platform === 'threads' || platform === 'bluesky') return format !== 'story';
   return true;
 }
 
@@ -162,6 +166,43 @@ export function evaluateSocialPostRules(
   if ((post.youtubeTitle ?? '').length > SOCIAL_LIMITS.youtubeTitle) {
     hardErrors.push(`YouTube title exceeds ${SOCIAL_LIMITS.youtubeTitle} characters.`);
   }
+  const th = (post.threadsText ?? '').trim();
+  if (th.length > SOCIAL_LIMITS.threadsText) {
+    hardErrors.push(`Threads copy exceeds ${SOCIAL_LIMITS.threadsText} characters (${th.length}).`);
+  }
+  const bsky = (post.blueskyText ?? '').trim();
+  if (bsky.length > SOCIAL_LIMITS.blueskyText) {
+    hardErrors.push(`Bluesky copy exceeds ${SOCIAL_LIMITS.blueskyText} graphemes (${bsky.length}).`);
+  }
+  const firstCmt = (post.firstComment ?? '').trim();
+  if (firstCmt.length > SOCIAL_LIMITS.firstComment) {
+    hardErrors.push(`First comment exceeds ${SOCIAL_LIMITS.firstComment} characters.`);
+  }
+  const collabs = (post.collaborators ?? []).map((c) => c.trim().replace(/^@+/, '')).filter(Boolean);
+  if (collabs.length > 3) {
+    hardErrors.push('Instagram allows at most 3 partner collaborator accounts per post.');
+  }
+
+  // Zero-cost SEO focus keyword placement checks (Instagram caption/line 1, alt text, Pinterest, Google Business)
+  const kw = (post.searchKeyword ?? '').trim().toLowerCase();
+  if (kw) {
+    const altJoined = (post.imageAltTexts ?? []).join(' ').toLowerCase();
+    if ((post.platforms ?? []).includes('instagram') && ig && !ig.toLowerCase().includes(kw)) {
+      softWarnings.push(`Search keyword "${post.searchKeyword}" is missing from Instagram caption.`);
+    }
+    if ((post.mediaUrls?.length ?? 0) > 0 && !altJoined.includes(kw)) {
+      softWarnings.push(`Search keyword "${post.searchKeyword}" is missing from picture description (alt text).`);
+    }
+    if ((post.platforms ?? []).includes('pinterest')) {
+      const pinCopy = `${post.pinterestTitle ?? ''} ${post.pinterestText ?? ''}`.toLowerCase();
+      if (!pinCopy.includes(kw)) {
+        softWarnings.push(`Search keyword "${post.searchKeyword}" is missing from Pinterest text.`);
+      }
+    }
+    if ((post.platforms ?? []).includes('google_business') && !(post.googleBusinessText ?? '').toLowerCase().includes(kw)) {
+      softWarnings.push(`Search keyword "${post.searchKeyword}" is missing from Google Business text.`);
+    }
+  }
 
   if (brand) {
     const rb = brand.creative.rulebook;
@@ -191,7 +232,11 @@ export function evaluateSocialPostRules(
                 ? fb
                 : p === 'google_business'
                   ? (post.googleBusinessText ?? fb)
-                  : '';
+                  : p === 'threads'
+                    ? (post.threadsText ?? ig)
+                    : p === 'bluesky'
+                      ? (post.blueskyText ?? ig)
+                      : '';
         if (txt.length > pRule.maxCaptionChars) {
           hardErrors.push(`${p} copy exceeds brand limit (${pRule.maxCaptionChars} chars).`);
         }
@@ -207,6 +252,9 @@ export function evaluateSocialPostRules(
       post.pinterestText,
       post.youtubeTitle,
       post.googleBusinessText,
+      post.threadsText,
+      post.blueskyText,
+      post.firstComment,
     ]
       .filter(Boolean)
       .join('\n');
@@ -368,6 +416,12 @@ export function resolvePlatformPostUrl(
       return `https://www.pinterest.com/pin/${encodeURIComponent(cleanId)}/`;
     case 'linkedin':
       return `https://www.linkedin.com/feed/update/${encodeURIComponent(cleanId)}/`;
+    case 'threads':
+      return `https://www.threads.net/post/${encodeURIComponent(cleanId)}`;
+    case 'bluesky': {
+      const atMatch = /^at:\/\/([^/]+)\/app\.bsky\.feed\.post\/([^/]+)$/.exec(cleanId);
+      return atMatch ? `https://bsky.app/profile/${encodeURIComponent(atMatch[1])}/post/${encodeURIComponent(atMatch[2])}` : undefined;
+    }
     case 'instagram':
     case 'google_business':
       return undefined;

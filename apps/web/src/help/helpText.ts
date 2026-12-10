@@ -1240,6 +1240,36 @@ export const HELP_TEXT = {
     what: 'Sends instant URL updates to Bing, Yandex, and AI search crawlers on publish.',
     when: 'Optional 32-character hex key hosted at yoursite/<key>.txt.',
   },
+  'composer.searchKeyword': {
+    title: 'Google & IG search keyword',
+    group: 'New post',
+    what: 'Checks one focus phrase across your opening line, alt text, Pinterest, and GBP.',
+    when: 'Add a local search term like computer classes in Surat.',
+  },
+  'composer.firstComment': {
+    title: 'Automated first comment CTA',
+    group: 'New post',
+    what: 'Drops your tracked link as a first comment so main captions stay reach-friendly.',
+    when: 'Paste a short URL or CTA for Instagram, Facebook, or LinkedIn.',
+  },
+  'composer.collaborators': {
+    title: 'Instagram Collab partners',
+    group: 'New post',
+    what: 'Lists up to 3 partner IG accounts so your post appears on all profiles.',
+    when: 'Pair Future Vision with NerdIT or Akruti with Shaurya Creation.',
+  },
+  'composer.documentPdf': {
+    title: 'LinkedIn PDF document carousel',
+    group: 'New post',
+    what: 'Uploads a multi-slide 4:5 PDF for native swiping on LinkedIn.',
+    when: 'Use on LinkedIn posts for higher dwell time and saves.',
+  },
+  'brand.commentDm': {
+    title: 'Comment-to-DM keyword rules',
+    group: 'Settings',
+    what: 'Automatically DMs tracked links when followers comment a trigger word within 7 days.',
+    when: 'Create rules like PYTHON or FEES inside Settings; polled every 15 minutes.',
+  },
 } as const satisfies Record<string, HelpEntry>;
 
 export type HelpId = keyof typeof HELP_TEXT;

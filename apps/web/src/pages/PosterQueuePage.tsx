@@ -85,6 +85,16 @@ export default function PosterQueuePage() {
                         <span className="rounded-full bg-purple-100 px-3 py-0.5 text-xs font-bold uppercase text-purple-900">
                           {post.format === 'feed' ? 'Picture' : post.format}
                         </span>
+                        {post.isTrialReel && (
+                          <span className="rounded-full bg-violet-100 px-3 py-0.5 text-xs font-bold text-violet-900">
+                            Post as Trial Reel in IG
+                          </span>
+                        )}
+                        {post.collaborators && post.collaborators.length > 0 && (
+                          <span className="rounded-full bg-pink-100 px-3 py-0.5 text-xs font-bold text-pink-900">
+                            Invite Collab: {post.collaborators.map((c) => `@${c.replace(/^@+/, '')}`).join(', ')}
+                          </span>
+                        )}
                       </div>
                       <h2 className="text-lg font-extrabold text-slate-900">{post.title}</h2>
                       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">

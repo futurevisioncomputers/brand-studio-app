@@ -191,6 +191,7 @@ export interface InsightsAggregationResult {
   bestTimeSlot: string | null;
   recommendationNote: string;
   topPosts: ReportTopPost[];
+  topPostsByRewards: ReportTopPost[];
 }
 
 /**
@@ -213,6 +214,8 @@ export function aggregatePostInsights(
     let postReach = 0;
     let postEngagement = 0;
     let postViews = 0;
+    let postSaves = 0;
+    let postShares = 0;
     let hasMetrics = false;
 
     for (const res of Object.values(post.results ?? {})) {
@@ -220,6 +223,8 @@ export function aggregatePostInsights(
       if (!m) continue;
       hasMetrics = true;
       postReach += m.reach ?? 0;
+      postSaves += m.saves ?? 0;
+      postShares += m.shares ?? 0;
       postEngagement += (m.likes ?? 0) + (m.comments ?? 0) + (m.shares ?? 0) + (m.saves ?? 0);
       postViews += m.views ?? 0;
     }
@@ -230,6 +235,17 @@ export function aggregatePostInsights(
     totalEngagement += postEngagement;
     totalViews += postViews;
 
+    const savesPer100Reach = postReach > 0 ? Math.round((postSaves / postReach) * 1000) / 10 : 0;
+    const sendsPer100Reach = postReach > 0 ? Math.round((postShares / postReach) * 1000) / 10 : 0;
+    const rewardScore =
+      postReach > 0
+        ? Math.round(((postSaves * 3 + postShares * 4) / postReach) * 1000) / 10
+        : postSaves * 3 + postShares * 4;
+    const hookLine = (post.instagramCaption || post.linkedinText || post.facebookText || post.title)
+      .split(/\r?\n/)[0]
+      ?.trim()
+      .slice(0, 125);
+
     const score = Math.round(postReach + postEngagement * 5 + postViews * 0.5);
     scoredPosts.push({
       postId: post.id,
@@ -238,6 +254,12 @@ export function aggregatePostInsights(
       score,
       reach: postReach,
       engagement: postEngagement,
+      saves: postSaves,
+      shares: postShares,
+      savesPer100Reach,
+      sendsPer100Reach,
+      rewardScore,
+      ...(hookLine ? { hookLine } : {}),
     });
 
     if (score > 0) {
@@ -276,6 +298,9 @@ export function aggregatePostInsights(
     }
   }
 
+  const topPostsByRewards = [...scoredPosts]
+    .sort((a, b) => (b.rewardScore ?? 0) - (a.rewardScore ?? 0))
+    .slice(0, 5);
   scoredPosts.sort((a, b) => b.score - a.score);
   const topPosts = scoredPosts.slice(0, 5);
 
@@ -292,6 +317,7 @@ export function aggregatePostInsights(
     bestTimeSlot,
     recommendationNote,
     topPosts,
+    topPostsByRewards,
   };
 }
 
@@ -475,6 +501,14 @@ export function buildRecycledPostDraft(
     ...(orig.youtubeTitle ? { youtubeTitle: orig.youtubeTitle } : {}),
     ...(orig.youtubeText ? { youtubeText: swapCode(orig.youtubeText) } : {}),
     ...(orig.googleBusinessText ? { googleBusinessText: swapCode(orig.googleBusinessText) } : {}),
+    ...(orig.threadsText ? { threadsText: swapCode(orig.threadsText) } : {}),
+    ...(orig.blueskyText ? { blueskyText: swapCode(orig.blueskyText) } : {}),
+    ...(orig.firstComment ? { firstComment: swapCode(orig.firstComment) } : {}),
+    ...(orig.searchKeyword ? { searchKeyword: orig.searchKeyword } : {}),
+    ...(orig.imageAltTexts?.length ? { imageAltTexts: [...orig.imageAltTexts] } : {}),
+    ...(orig.collaborators?.length ? { collaborators: [...orig.collaborators] } : {}),
+    ...(orig.documentUrl ? { documentUrl: orig.documentUrl } : {}),
+    ...(orig.documentTitle ? { documentTitle: orig.documentTitle } : {}),
     mediaUrls: [...orig.mediaUrls],
     ...(orig.coverUrl ? { coverUrl: orig.coverUrl } : {}),
     ...(orig.url ? { url: swapCode(orig.url) } : {}),

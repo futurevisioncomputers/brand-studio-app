@@ -534,4 +534,53 @@ describe('Phase 2 ROI & Growth Engine Helpers', () => {
     expect(blocks.some((b) => b.type === 'image' && b.alt === 'Agent Loop Diagram')).toBe(true);
     expect(markdownToSafeHtml(art.markdown)).toContain('<figcaption>Agent Loop Diagram</figcaption>');
   });
+
+  it('validates SEO search keyword placement, collaborators, Threads/Bluesky URLs & ranks posts by sends/saves per reach', () => {
+    const fv = SEED_BRANDS.find((b) => b.id === 'futurevision')!;
+    const evalSeo = evaluateSocialPostRules(
+      {
+        brandId: 'futurevision',
+        title: 'AI Batch',
+        platforms: ['instagram', 'pinterest'],
+        instagramCaption: 'Learn Agentic AI hands-on.',
+        mediaUrls: ['https://cdn.test/post.png'],
+        searchKeyword: 'computer classes in Surat',
+        imageAltTexts: ['Banner without keyword'],
+        collaborators: ['nerdit.in', 'partner2', 'partner3', 'partner4'],
+        blueskyText: 'x'.repeat(305),
+      },
+      fv,
+    );
+    expect(evalSeo.hardErrors.some((e) => e.includes('at most 3 partner collaborator'))).toBe(true);
+    expect(evalSeo.hardErrors.some((e) => e.includes('Bluesky copy exceeds'))).toBe(true);
+    expect(evalSeo.softWarnings.some((w) => w.includes('Instagram caption'))).toBe(true);
+    expect(evalSeo.softWarnings.some((w) => w.includes('alt text'))).toBe(true);
+    expect(evalSeo.softWarnings.some((w) => w.includes('Pinterest text'))).toBe(true);
+
+    expect(resolvePlatformPostUrl('bluesky', 'at://did:plc:xyz123/app.bsky.feed.post/3kabc')).toBe(
+      'https://bsky.app/profile/did%3Aplc%3Axyz123/post/3kabc',
+    );
+    expect(resolvePlatformPostUrl('threads', '180012345')).toBe('https://www.threads.net/post/180012345');
+
+    const metricsAgg = aggregatePostInsights([
+      {
+        ...SEED_POSTS[0],
+        id: 'p-likes',
+        title: 'High Reach Low Saves',
+        instagramCaption: 'Generic headline',
+        results: { instagram: { status: 'posted', at: '2026-12-09T10:00:00Z', insights: { reach: 5000, likes: 300, saves: 5, shares: 2 } } },
+      },
+      {
+        ...SEED_POSTS[0],
+        id: 'p-rewards',
+        title: 'High Sends & Saves Post',
+        instagramCaption: 'Save this Python roadmap before 2027\nMore tips below.',
+        results: { instagram: { status: 'posted', at: '2026-12-09T10:00:00Z', insights: { reach: 1000, likes: 40, saves: 60, shares: 40 } } },
+      },
+    ]);
+    expect(metricsAgg.topPostsByRewards[0].postId).toBe('p-rewards');
+    expect(metricsAgg.topPostsByRewards[0].savesPer100Reach).toBe(6);
+    expect(metricsAgg.topPostsByRewards[0].sendsPer100Reach).toBe(4);
+    expect(metricsAgg.topPostsByRewards[0].hookLine).toBe('Save this Python roadmap before 2027');
+  });
 });

@@ -5,6 +5,7 @@ import {
   type BrandCreativeProfile,
   type BrandRulebook,
   type ChecklistItem,
+  type CommentDmRule,
   type DayOfWeek,
   type PlatformRulebook,
   type SocialPlatform,
@@ -263,6 +264,12 @@ export default function BrandSettingsPage() {
   const [minGapHours, setMinGapHours] = useState(6);
 
   const [platformRules, setPlatformRules] = useState<Partial<Record<SocialPlatform, PlatformRulebook>>>({});
+  const [defaultFirstComment, setDefaultFirstComment] = useState('');
+  const [autoPinArticle, setAutoPinArticle] = useState(true);
+  const [dmRules, setDmRules] = useState<CommentDmRule[]>([]);
+  const [newDmKw, setNewDmKw] = useState('');
+  const [newDmText, setNewDmText] = useState('');
+  const [newDmCode, setNewDmCode] = useState('');
   const [savedVersion, setSavedVersion] = useState<number | null>(null);
 
   useEffect(() => {
@@ -301,6 +308,9 @@ export default function BrandSettingsPage() {
     setClosedDays(rb.schedule.closedDays);
     setMinGapHours(rb.schedule.minGapHours);
     setPlatformRules(rb.platforms ?? {});
+    setDefaultFirstComment(brand.defaultFirstCommentTemplate ?? '');
+    setAutoPinArticle(brand.autoQueueArticlePinterest !== false);
+    setDmRules(brand.commentAutomationRules ?? []);
     setSavedVersion(null);
   }, [brand]);
 
@@ -385,6 +395,9 @@ export default function BrandSettingsPage() {
         type: cmsType,
         endpointUrl: cmsUrl.trim() || undefined,
       },
+      defaultFirstCommentTemplate: defaultFirstComment.trim() || undefined,
+      autoQueueArticlePinterest: autoPinArticle,
+      commentAutomationRules: dmRules,
     });
     setSavedVersion(nextVersion);
     showToast({ message: `Saved ${brand.name} brand rules (v${nextVersion}).` });
@@ -916,6 +929,111 @@ export default function BrandSettingsPage() {
             options={CMS_TYPE_CARDS}
             columns={3}
           />
+
+          {/* Traffic Growth: First Comment + Comment-to-DM Keyword Automation */}
+          <div className="space-y-4 rounded-2xl border border-stone-200 bg-stone-50 p-5">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900">Comment-to-DM Keyword Automation &amp; First Comment</h3>
+              <p className="mt-0.5 text-xs text-slate-600">
+                Runs inside your existing 15-minute scheduler (zero extra cron jobs; Instagram allows 1 private reply per comment within 7 days).
+              </p>
+            </div>
+
+            <Field label="Default First Comment Template (optional)" helpId="composer.firstComment" showHelpIcons={showHelpIcons}>
+              <input
+                placeholder="e.g. Full batch guide & registration link: https://fv-brand-studio.web.app/l/..."
+                value={defaultFirstComment}
+                onChange={(e) => setDefaultFirstComment(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs"
+              />
+            </Field>
+
+            <label className="flex items-center gap-2 text-xs font-bold text-slate-800">
+              <input
+                type="checkbox"
+                checked={autoPinArticle}
+                onChange={(e) => setAutoPinArticle(e.target.checked)}
+                className="h-4 w-4 accent-teal-700"
+              />
+              Auto-include Pinterest Pin in article teaser drafts when a cover image is attached
+            </label>
+
+            <Field label="Keyword → Private DM Rules (Comment PYTHON, FEES, PRICE…)" helpId="brand.commentDm" showHelpIcons={showHelpIcons}>
+              <div className="space-y-2.5">
+                {dmRules.map((rule) => (
+                  <div
+                    key={rule.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <span className="rounded bg-teal-100 px-2 py-0.5 font-extrabold text-teal-900">
+                        {rule.keyword}
+                      </span>
+                      <span className="ml-2 text-slate-700">{rule.replyDmText}</span>
+                      {rule.trackedLinkCode && (
+                        <span className="ml-2 text-[11px] font-bold text-sky-800">/l/{rule.trackedLinkCode}</span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDmRules((prev) => prev.filter((r) => r.id !== rule.id))}
+                      className="rounded-lg border border-stone-200 px-2 py-1 font-bold text-rose-700 hover:bg-rose-50"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+
+                <div className="grid gap-2 sm:grid-cols-3">
+                  <input
+                    aria-label="New comment DM keyword"
+                    placeholder="Keyword (e.g. PYTHON)"
+                    value={newDmKw}
+                    onChange={(e) => setNewDmKw(e.target.value)}
+                    className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                  />
+                  <input
+                    aria-label="Private DM message text"
+                    placeholder="DM text (use {{link}} for tracked URL)"
+                    value={newDmText}
+                    onChange={(e) => setNewDmText(e.target.value)}
+                    className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs sm:col-span-2"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    aria-label="Tracked link code for DM"
+                    placeholder="Optional short link code (e.g. fv-py-ig)"
+                    value={newDmCode}
+                    onChange={(e) => setNewDmCode(e.target.value)}
+                    className="min-w-48 flex-1 rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!newDmKw.trim() || !newDmText.trim()) return;
+                      setDmRules((prev) => [
+                        ...prev,
+                        {
+                          id: `dm-${Date.now().toString(36)}`,
+                          keyword: newDmKw.trim().toUpperCase(),
+                          replyDmText: newDmText.trim(),
+                          ...(newDmCode.trim() ? { trackedLinkCode: newDmCode.trim() } : {}),
+                          active: true,
+                        },
+                      ]);
+                      setNewDmKw('');
+                      setNewDmText('');
+                      setNewDmCode('');
+                    }}
+                    className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                  >
+                    + Add DM keyword
+                  </button>
+                </div>
+              </div>
+            </Field>
+          </div>
         </div>
       )}
     </form>

@@ -69,7 +69,8 @@ async function resolvePostMedia(post: SocialPost, deps: PublisherDeps): Promise<
   const signer = deps.signMediaUrl ?? signStorageUrlIfNeeded;
   const mediaUrls = await Promise.all((post.mediaUrls ?? []).map((u) => signer(u)));
   const coverUrl = post.coverUrl ? await signer(post.coverUrl) : undefined;
-  return { ...post, mediaUrls, coverUrl };
+  const documentUrl = post.documentUrl ? await signer(post.documentUrl) : undefined;
+  return { ...post, mediaUrls, coverUrl, ...(documentUrl ? { documentUrl } : {}) };
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -157,24 +158,84 @@ async function downloadBuffer(url: string, f: FetchLike): Promise<Uint8Array> {
   return new Uint8Array(await res.arrayBuffer());
 }
 
-/** Publishes to Instagram (Feed photo, Carousel, Reel, or Story) via Meta Graph API. */
+function normalizeCollabs(collaborators?: readonly string[]): string[] {
+  return (collaborators ?? [])
+    .map((h) => String(h || '').trim().replace(/^@+/, ''))
+    .filter(Boolean)
+    .slice(0, 3);
+}
+
+/** Posts an optional first comment (best-effort) right after publishing so outbound links stay out of captions. */
+async function postFirstCommentBestEffort(
+  platform: 'instagram' | 'facebook' | 'linkedin',
+  postId: string,
+  firstComment: string | undefined,
+  secret: SecretPayload,
+  f: FetchLike,
+): Promise<{ firstCommentId?: string; firstCommentWarning?: string }> {
+  const msg = firstComment?.trim();
+  if (!msg || !postId || postId === 'posted') return {};
+  try {
+    if (platform === 'instagram') {
+      const api = instagramApiBase(secret.accessToken);
+      const res = await f(`${api}/${encodeURIComponent(postId)}/comments`, {
+        method: 'POST',
+        body: new URLSearchParams({ message: msg, access_token: secret.accessToken }),
+      });
+      const body = await readJson(res);
+      if (!res.ok) return { firstCommentWarning: `IG first comment skipped (${res.status}): ${String(body.message || res.statusText)}` };
+      return body.id ? { firstCommentId: String(body.id) } : {};
+    }
+    if (platform === 'facebook') {
+      const res = await f(`${FACEBOOK_GRAPH}/${encodeURIComponent(postId)}/comments`, {
+        method: 'POST',
+        body: new URLSearchParams({ message: msg, access_token: secret.accessToken }),
+      });
+      const body = await readJson(res);
+      if (!res.ok) return { firstCommentWarning: `FB first comment skipped (${res.status}): ${String(body.message || res.statusText)}` };
+      return body.id ? { firstCommentId: String(body.id) } : {};
+    }
+    const author = secret.accountId.startsWith('urn:li:') ? secret.accountId : `urn:li:person:${secret.accountId}`;
+    const res = await f(`https://api.linkedin.com/rest/socialActions/${encodeURIComponent(postId)}/comments`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${secret.accessToken}`,
+        'LinkedIn-Version': LINKEDIN_VERSION,
+        'X-Restli-Protocol-Version': '2.0.0',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ actor: author, object: postId, message: { text: msg } }),
+    });
+    const body = await readJson(res);
+    if (!res.ok) return { firstCommentWarning: `LinkedIn first comment skipped (${res.status})` };
+    return body.id ? { firstCommentId: String(body.id) } : {};
+  } catch (err) {
+    return { firstCommentWarning: err instanceof Error ? err.message : 'First comment skipped' };
+  }
+}
+
+/** Publishes to Instagram (Feed photo, Carousel, Reel/Trial Reel, or Story + Alt Text, Collabs & First Comment). */
 export async function publishToInstagram(
   post: SocialPost,
   secret: SecretPayload,
   deps: PublisherDeps = {},
-): Promise<{ postId: string; postUrl?: string }> {
+): Promise<{ postId: string; postUrl?: string; firstCommentId?: string; firstCommentWarning?: string }> {
   const f = deps.fetch ?? fetch;
   const sleep = deps.sleep ?? defaultSleep;
   const api = instagramApiBase(secret.accessToken);
   const igUser = encodeURIComponent(secret.accountId);
   const caption = post.instagramCaption || post.facebookText || post.title;
   const mediaUrls = post.mediaUrls ?? [];
+  const collabs = post.format !== 'story' ? normalizeCollabs(post.collaborators) : [];
 
   if (mediaUrls.length === 0) {
     throw new Error('Instagram requires at least one public image or video URL in mediaUrls.');
   }
 
-  async function waitAndPublish(containerId: string, video: boolean): Promise<{ postId: string; postUrl?: string }> {
+  async function waitAndPublish(
+    containerId: string,
+    video: boolean,
+  ): Promise<{ postId: string; postUrl?: string; firstCommentId?: string; firstCommentWarning?: string }> {
     let finished = false;
     for (let i = 0; i < (video ? 30 : 10); i++) {
       const st = await f(`${api}/${containerId}?fields=status_code&access_token=${encodeURIComponent(secret.accessToken)}`);
@@ -199,17 +260,22 @@ export async function publishToInstagram(
     if (!pub.ok || !pubBody.id) throw apiError('Instagram', pub, pubBody, secret);
     const postId = String(pubBody.id);
     const postUrl = await fetchInstagramPermalink(api, postId, secret.accessToken, f);
-    return { postId, ...(postUrl ? { postUrl } : {}) };
+    const firstCommentOutcome =
+      post.format !== 'story' ? await postFirstCommentBestEffort('instagram', postId, post.firstComment, secret, f) : {};
+    return { postId, ...(postUrl ? { postUrl } : {}), ...firstCommentOutcome };
   }
 
   if (post.format === 'carousel' && mediaUrls.length >= 2) {
     const children: string[] = [];
-    for (const url of mediaUrls) {
+    for (let idx = 0; idx < mediaUrls.length; idx += 1) {
+      const url = mediaUrls[idx];
+      const alt = post.imageAltTexts?.[idx]?.trim();
       const childRes = await f(`${api}/${igUser}/media`, {
         method: 'POST',
         body: new URLSearchParams({
           image_url: url,
           is_carousel_item: 'true',
+          ...(alt ? { alt_text: alt.slice(0, 1000) } : {}),
           access_token: secret.accessToken,
         }),
       });
@@ -223,6 +289,7 @@ export async function publishToInstagram(
         media_type: 'CAROUSEL',
         children: children.join(','),
         caption,
+        ...(collabs.length > 0 ? { collaborators: JSON.stringify(collabs) } : {}),
         access_token: secret.accessToken,
       }),
     });
@@ -232,6 +299,7 @@ export async function publishToInstagram(
   }
 
   const primaryUrl = mediaUrls[0];
+  const primaryAlt = post.imageAltTexts?.[0]?.trim();
   const isVideo = post.format === 'reel' || isVideoUrl(primaryUrl, post);
   const params: Record<string, string> =
     post.format === 'story'
@@ -247,11 +315,17 @@ export async function publishToInstagram(
             caption,
             share_to_feed: 'true',
             ...(post.coverUrl ? { cover_url: post.coverUrl } : {}),
+            ...(collabs.length > 0 ? { collaborators: JSON.stringify(collabs) } : {}),
+            ...(post.isTrialReel && post.format === 'reel'
+              ? { trial_params: JSON.stringify({ graduation_strategy: 'SS_PERFORMANCE' }) }
+              : {}),
             access_token: secret.accessToken,
           }
         : {
             image_url: primaryUrl,
             caption,
+            ...(primaryAlt ? { alt_text: primaryAlt.slice(0, 1000) } : {}),
+            ...(collabs.length > 0 ? { collaborators: JSON.stringify(collabs) } : {}),
             access_token: secret.accessToken,
           };
 
@@ -331,7 +405,9 @@ export async function publishToFacebook(
     const res = await f(`${FACEBOOK_GRAPH}/${page}/feed`, { method: 'POST', body: params });
     const body = await readJson(res);
     if (!res.ok || !body.id) throw apiError('Facebook', res, body, secret);
-    return withResolvedUrl('facebook', String(body.id), post.format);
+    const fbId = String(body.id);
+    const commentOut = await postFirstCommentBestEffort('facebook', fbId, post.firstComment, secret, f);
+    return { ...withResolvedUrl('facebook', fbId, post.format), ...commentOut };
   }
 
   const primary = mediaUrls[0];
@@ -344,7 +420,9 @@ export async function publishToFacebook(
     const res = await f(`${FACEBOOK_GRAPH}/${page}/feed`, { method: 'POST', body: params });
     const body = await readJson(res);
     if (!res.ok || !body.id) throw apiError('Facebook', res, body, secret);
-    return withResolvedUrl('facebook', String(body.id), post.format);
+    const fbId = String(body.id);
+    const commentOut = await postFirstCommentBestEffort('facebook', fbId, post.firstComment, secret, f);
+    return { ...withResolvedUrl('facebook', fbId, post.format), ...commentOut };
   }
 
   const isReel = post.format === 'reel' && isVideoUrl(primary, post);
@@ -391,7 +469,9 @@ export async function publishToFacebook(
       });
   const body = await readJson(res);
   if (!res.ok || !(body.post_id || body.id)) throw apiError('Facebook', res, body, secret);
-  return withResolvedUrl('facebook', String(body.post_id || body.id), post.format);
+  const fbId = String(body.post_id || body.id);
+  const commentOut = await postFirstCommentBestEffort('facebook', fbId, post.firstComment, secret, f);
+  return { ...withResolvedUrl('facebook', fbId, post.format), ...commentOut };
 }
 
 /** Publishes to LinkedIn Posts API (single image, multi-image carousel, or text/article post). */
@@ -439,21 +519,52 @@ export async function publishToLinkedIn(
     return { image: value.image, version: used };
   }
 
+  async function uploadDocument(url: string, fixedVersion?: string): Promise<{ docUrn: string; version: string }> {
+    const bytes = await downloadBuffer(url, f);
+    let used = fixedVersion ?? LINKEDIN_VERSION;
+    let initRes!: Response;
+    let initBody: Record<string, unknown> = {};
+    for (const v of fixedVersion ? [fixedVersion] : linkedInVersions()) {
+      used = v;
+      initRes = await f('https://api.linkedin.com/rest/documents?action=initializeUpload', {
+        method: 'POST',
+        headers: headers(used),
+        body: JSON.stringify({ initializeUploadRequest: { owner: author } }),
+      });
+      initBody = await readJson(initRes);
+      if (initRes.status !== 426) break;
+    }
+    const value = initBody.value as { uploadUrl?: string; document?: string } | undefined;
+    if (!initRes.ok || !value?.uploadUrl || !value.document) throw apiError('LinkedIn', initRes, initBody, secret);
+
+    const put = await f(value.uploadUrl, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${secret.accessToken}`, 'Content-Type': 'application/pdf' },
+      body: bytes as unknown as BodyInit,
+    });
+    if (!put.ok) throw new Error(`LinkedIn PDF document upload ${put.status}: ${put.statusText}`);
+    return { docUrn: value.document, version: used };
+  }
+
   let version = LINKEDIN_VERSION;
   let content: Record<string, unknown> | undefined;
-  const imageUrls = (post.mediaUrls ?? []).filter((u) => !isVideoUrl(u, post));
-  if (imageUrls.length >= 2) {
+  const imageUrls = (post.mediaUrls ?? []).filter((u) => !isVideoUrl(u, post) && !/\.pdf(\?|$)/i.test(u));
+  if (post.documentUrl) {
+    const uploadedDoc = await uploadDocument(post.documentUrl);
+    version = uploadedDoc.version;
+    content = { media: { title: (post.documentTitle || post.title).slice(0, 200), id: uploadedDoc.docUrn } };
+  } else if (imageUrls.length >= 2) {
     const first = await uploadImage(imageUrls[0]);
     version = first.version;
     const ids = [first.image];
     for (const u of imageUrls.slice(1, 20)) {
       ids.push((await uploadImage(u, version)).image);
     }
-    content = { multiImage: { images: ids.map((id) => ({ id, altText: '' })) } };
+    content = { multiImage: { images: ids.map((id, idx) => ({ id, altText: (post.imageAltTexts?.[idx] || '').slice(0, 300) })) } };
   } else if (imageUrls.length === 1) {
     const uploaded = await uploadImage(imageUrls[0]);
     version = uploaded.version;
-    content = { media: { title: post.title.slice(0, 200), id: uploaded.image } };
+    content = { media: { title: (post.imageAltTexts?.[0] || post.title).slice(0, 200), id: uploaded.image } };
   }
 
   let postRes!: Response;
@@ -474,7 +585,9 @@ export async function publishToLinkedIn(
     if (postRes.status !== 426) break;
   }
   if (postRes.status !== 201) throw apiError('LinkedIn', postRes, await readJson(postRes), secret);
-  return withResolvedUrl('linkedin', postRes.headers.get('x-restli-id') || 'posted', post.format);
+  const liId = postRes.headers.get('x-restli-id') || 'posted';
+  const commentOut = await postFirstCommentBestEffort('linkedin', liId, post.firstComment, secret, f);
+  return { ...withResolvedUrl('linkedin', liId, post.format), ...commentOut };
 }
 
 /** Publishes a Pin (image, carousel, or video) via Pinterest v5 API (`standard` or `trial` sandbox). */
@@ -553,7 +666,7 @@ export async function publishToPinterest(
       board_id: boardId,
       title,
       description,
-      alt_text: title,
+      alt_text: (post.imageAltTexts?.[0] || title).slice(0, 500),
       ...(link ? { link } : {}),
       media_source: mediaSource,
     }),
@@ -720,7 +833,127 @@ export async function publishToGoogleBusiness(
   return { postId: createdIds.join(',') };
 }
 
-/** Creates a live multi-platform PublishAdapter wired to Meta, LinkedIn, Pinterest, YouTube, and Google Business Profile. */
+/** Publishes to Meta Threads Graph API v1.0 (text, image, carousel, or video). */
+export async function publishToThreads(
+  post: SocialPost,
+  secret: SecretPayload,
+  deps: PublisherDeps = {},
+): Promise<{ postId: string; postUrl?: string }> {
+  const f = deps.fetch ?? fetch;
+  const userId = encodeURIComponent(secret.accountId);
+  const text = (post.threadsText || post.linkedinText || post.instagramCaption || post.title).slice(0, 500);
+  const primary = post.mediaUrls?.[0];
+  const isVid = primary ? isVideoUrl(primary, post) : false;
+
+  const params = new URLSearchParams({
+    media_type: primary ? (isVid ? 'VIDEO' : 'IMAGE') : 'TEXT',
+    text,
+    ...(primary ? (isVid ? { video_url: primary } : { image_url: primary }) : {}),
+    access_token: secret.accessToken,
+  });
+  const createRes = await f(`https://graph.threads.net/v1.0/${userId}/threads`, { method: 'POST', body: params });
+  const createBody = await readJson(createRes);
+  if (!createRes.ok || !createBody.id) throw apiError('Threads', createRes, createBody, secret);
+
+  const pubRes = await f(`https://graph.threads.net/v1.0/${userId}/threads_publish`, {
+    method: 'POST',
+    body: new URLSearchParams({ creation_id: String(createBody.id), access_token: secret.accessToken }),
+  });
+  const pubBody = await readJson(pubRes);
+  if (!pubRes.ok || !pubBody.id) throw apiError('Threads', pubRes, pubBody, secret);
+  return withResolvedUrl('threads', String(pubBody.id), post.format);
+}
+
+/** Builds UTF-8 byte-offset link facets for AT Protocol (`app.bsky.richtext.facet#link`). */
+function extractBlueskyLinkFacets(text: string): Array<{
+  index: { byteStart: number; byteEnd: number };
+  features: Array<{ $type: string; uri: string }>;
+}> {
+  const facets: Array<{ index: { byteStart: number; byteEnd: number }; features: Array<{ $type: string; uri: string }> }> = [];
+  const urlRe = /https?:\/\/[^\s<>()]+/g;
+  let match: RegExpExecArray | null;
+  while ((match = urlRe.exec(text)) !== null) {
+    const uri = match[0].replace(/[.,!?;:]+$/, '');
+    const byteStart = Buffer.byteLength(text.slice(0, match.index), 'utf8');
+    const byteEnd = byteStart + Buffer.byteLength(uri, 'utf8');
+    facets.push({
+      index: { byteStart, byteEnd },
+      features: [{ $type: 'app.bsky.richtext.facet#link', uri }],
+    });
+  }
+  return facets;
+}
+
+/** Publishes natively to Bluesky via AT Protocol (`com.atproto.server.createSession` + `createRecord`, zero app review). */
+export async function publishToBluesky(
+  post: SocialPost,
+  secret: SecretPayload,
+  deps: PublisherDeps = {},
+): Promise<{ postId: string; postUrl?: string }> {
+  const f = deps.fetch ?? fetch;
+  const sessionRes = await f('https://bsky.social/xrpc/com.atproto.server.createSession', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identifier: secret.accountId, password: secret.accessToken }),
+  });
+  const sessionBody = await readJson(sessionRes);
+  const accessJwt = typeof sessionBody.accessJwt === 'string' ? sessionBody.accessJwt : '';
+  const did = typeof sessionBody.did === 'string' ? sessionBody.did : '';
+  if (!sessionRes.ok || !accessJwt || !did) throw apiError('Bluesky', sessionRes, sessionBody, secret);
+
+  const text = (post.blueskyText || post.linkedinText || post.instagramCaption || post.title).slice(0, 300);
+  const facets = extractBlueskyLinkFacets(text);
+  const imageUrls = (post.mediaUrls ?? []).filter((u) => !isVideoUrl(u, post)).slice(0, 4);
+
+  let embed: Record<string, unknown> | undefined;
+  if (imageUrls.length > 0) {
+    const uploadedImages: Array<{ alt: string; image: unknown }> = [];
+    for (let i = 0; i < imageUrls.length; i += 1) {
+      const bytes = await downloadBuffer(imageUrls[i], f);
+      const blobRes = await f('https://bsky.social/xrpc/com.atproto.repo.uploadBlob', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessJwt}`, 'Content-Type': 'image/jpeg' },
+        body: bytes as unknown as BodyInit,
+      });
+      const blobBody = await readJson(blobRes);
+      if (blobRes.ok && blobBody.blob) {
+        uploadedImages.push({
+          alt: (post.imageAltTexts?.[i] || post.title).slice(0, 300),
+          image: blobBody.blob,
+        });
+      }
+    }
+    if (uploadedImages.length > 0) {
+      embed = { $type: 'app.bsky.embed.images', images: uploadedImages };
+    }
+  } else if (post.url) {
+    embed = {
+      $type: 'app.bsky.embed.external',
+      external: { uri: post.url, title: post.title.slice(0, 120), description: text.slice(0, 200) },
+    };
+  }
+
+  const recordRes = await f('https://bsky.social/xrpc/com.atproto.repo.createRecord', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessJwt}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      repo: did,
+      collection: 'app.bsky.feed.post',
+      record: {
+        $type: 'app.bsky.feed.post',
+        text,
+        ...(facets.length > 0 ? { facets } : {}),
+        ...(embed ? { embed } : {}),
+        createdAt: new Date().toISOString(),
+      },
+    }),
+  });
+  const recordBody = await readJson(recordRes);
+  if (!recordRes.ok || typeof recordBody.uri !== 'string') throw apiError('Bluesky', recordRes, recordBody, secret);
+  return withResolvedUrl('bluesky', recordBody.uri, post.format);
+}
+
+/** Creates a live multi-platform PublishAdapter wired to Meta, LinkedIn, Pinterest, YouTube, GBP, Threads & Bluesky. */
 export function createLivePublishAdapter(deps: PublisherDeps = {}): PublishAdapter {
   return {
     async publish(
@@ -745,6 +978,10 @@ export function createLivePublishAdapter(deps: PublisherDeps = {}): PublishAdapt
           return publishToYouTube(resolvedPost, secret, callDeps);
         case 'google_business':
           return publishToGoogleBusiness(brand, resolvedPost, secret, callDeps);
+        case 'threads':
+          return publishToThreads(resolvedPost, secret, callDeps);
+        case 'bluesky':
+          return publishToBluesky(resolvedPost, secret, callDeps);
       }
     },
   };

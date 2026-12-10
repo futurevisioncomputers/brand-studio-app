@@ -86,6 +86,7 @@ import {
   type ReportEmailSecret,
 } from './insights';
 import { livePublishAdapter } from './livePublisher';
+import { processInstagramCommentAutomationsForBrand } from './commentAutomation';
 import {
   dailyClickDocId,
   evaluateRateLimitBucket,
@@ -573,15 +574,26 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
         const promoRef = db().doc(`socialPosts/${candidatePromoId}`);
         const existingPromo = await promoRef.get();
         if (!existingPromo.exists) {
+          const pinEnabled = Boolean(article.coverImageUrl && brand.autoQueueArticlePinterest !== false);
+          const promoPlatforms: SocialPlatform[] = pinEnabled ? ['linkedin', 'facebook', 'pinterest'] : ['linkedin', 'facebook'];
           const promo: Omit<SocialPost, 'id'> = {
             brandId: brand.id,
             title: `Article: ${article.title}`,
             format: 'feed',
             status: 'pending',
-            platforms: ['linkedin', 'facebook'],
+            platforms: promoPlatforms,
+            searchKeyword: article.targetKeyword,
+            ...(article.coverImageUrl ? { imageAltTexts: [`${article.title} — ${article.targetKeyword}`] } : {}),
             instagramCaption: `${article.title}\n\nRead full guide: ${result.canonicalUrl}`,
             facebookText: `${article.title}\n\nRead full guide at ${result.canonicalUrl}`,
             linkedinText: `${article.title} — practical guide on ${brand.name}.\n\n${result.canonicalUrl}`,
+            ...(pinEnabled
+              ? {
+                  pinterestTitle: article.title.slice(0, 100),
+                  pinterestText: `${article.title} (${article.targetKeyword}). Read the complete guide at ${result.canonicalUrl}`,
+                }
+              : {}),
+            firstComment: `Full guide with examples: ${result.canonicalUrl}`,
             mediaUrls: article.coverImageUrl ? [article.coverImageUrl] : [],
             url: result.canonicalUrl,
             rulebookVersion: brand.creative.rulebook.version,
@@ -870,6 +882,42 @@ export const runScheduledSocialPosts = onSchedule(
         deadlineMs: startMs + SCHEDULER_BUDGET_MS,
       },
     );
+
+    // 2.5 Comment-to-DM Keyword Automation (runs inside existing 15-min scheduler; zero extra scheduled jobs)
+    if (Date.now() < startMs + SCHEDULER_BUDGET_MS) {
+      const dmBrandsSnap = await db().collection('brands').where('active', '==', true).get();
+      for (const bd of dmBrandsSnap.docs) {
+        if (Date.now() >= startMs + SCHEDULER_BUDGET_MS) break;
+        const b = { id: bd.id, ...(bd.data() as Omit<BrandProfile, 'id'>) };
+        const hasRules = (b.commentAutomationRules ?? []).some((r) => r.active && r.keyword.trim() && r.replyDmText.trim());
+        if (!hasRules || b.publishingPaused) continue;
+        const igSecret = await loadSecretOnce(b.id, 'instagram');
+        if (!igSecret?.accessToken || !igSecret?.accountId) continue;
+        try {
+          await processInstagramCommentAutomationsForBrand(b, igSecret, {
+            hasProcessedComment: async (commentId) => {
+              const snap = await db().doc(`brands/${b.id}/dmLog/${commentId}`).get();
+              return snap.exists;
+            },
+            recordProcessedAndEnquiry: async (comment, rule, dmText, enquiry) => {
+              const batch = db().batch();
+              batch.set(db().doc(`brands/${b.id}/dmLog/${comment.id}`), {
+                commentId: comment.id,
+                mediaId: comment.mediaId,
+                ruleId: rule.id,
+                keyword: rule.keyword,
+                dmText,
+                sentAt: new Date().toISOString(),
+              });
+              batch.set(db().doc(`enquiries/${enquiry.id}`), enquiry);
+              await batch.commit();
+            },
+          });
+        } catch (err) {
+          console.warn(`Comment-to-DM poll failed for ${b.id}:`, err instanceof Error ? err.message : err);
+        }
+      }
+    }
 
     // 3. One-job periodic tasks (once-a-day insights sync & isolated per-brand monthly reports)
     // Only run if sufficient time budget remains before the 540s function limit.

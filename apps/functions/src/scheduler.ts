@@ -8,7 +8,7 @@ export interface PublishAdapter {
     platform: SocialPlatform,
     secret: SecretPayload,
     onSecretRefresh?: (patch: Partial<SecretPayload>) => Promise<void>,
-  ): Promise<{ postId: string; postUrl?: string }>;
+  ): Promise<{ postId: string; postUrl?: string; firstCommentId?: string; firstCommentWarning?: string }>;
 }
 
 export interface ProcessDueOptions {
@@ -119,6 +119,8 @@ export async function processDuePosts(
             status: 'posted',
             postId: res.postId,
             ...(res.postUrl ? { postUrl: res.postUrl } : {}),
+            ...(res.firstCommentId ? { firstCommentId: res.firstCommentId } : {}),
+            ...(res.firstCommentWarning ? { firstCommentWarning: res.firstCommentWarning } : {}),
             at: new Date().toISOString(),
           };
         } catch (err) {

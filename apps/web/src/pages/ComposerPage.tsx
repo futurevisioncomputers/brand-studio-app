@@ -106,7 +106,7 @@ export default function ComposerPage() {
   const prevEditingIdRef = useRef<string | null>(null);
 
   const [step, setStep] = useState<WizardStep>(1);
-  const [captionTab, setCaptionTab] = useState<'instagram' | 'facebook' | 'linkedin'>('instagram');
+  const [captionTab, setCaptionTab] = useState<'instagram' | 'facebook' | 'linkedin' | 'threads' | 'bluesky'>('instagram');
   const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
   const [attemptedNext, setAttemptedNext] = useState(false);
   const [titleTouched, setTitleTouched] = useState(false);
@@ -117,6 +117,16 @@ export default function ComposerPage() {
   const [instagramCaption, setInstagramCaption] = useState('');
   const [facebookText, setFacebookText] = useState('');
   const [linkedinText, setLinkedinText] = useState('');
+  const [threadsText, setThreadsText] = useState('');
+  const [blueskyText, setBlueskyText] = useState('');
+  const [firstComment, setFirstComment] = useState('');
+  const [searchKeyword, setSearchKeyword] = useState('');
+  const [imageAltText, setImageAltText] = useState('');
+  const [collaboratorsInput, setCollaboratorsInput] = useState('');
+  const [isTrialReel, setIsTrialReel] = useState(false);
+  const [documentFile, setDocumentFile] = useState<File | null>(null);
+  const [documentUrl, setDocumentUrl] = useState('');
+  const [documentTitle, setDocumentTitle] = useState('');
   const [scheduledAt, setScheduledAt] = useState('');
   const [isFestivalSlot, setIsFestivalSlot] = useState(false);
   const [isAiGeneratedImage, setIsAiGeneratedImage] = useState(false);
@@ -152,6 +162,16 @@ export default function ComposerPage() {
     setInstagramCaption('');
     setFacebookText('');
     setLinkedinText('');
+    setThreadsText('');
+    setBlueskyText('');
+    setFirstComment('');
+    setSearchKeyword('');
+    setImageAltText('');
+    setCollaboratorsInput('');
+    setIsTrialReel(false);
+    setDocumentFile(null);
+    setDocumentUrl('');
+    setDocumentTitle('');
     setScheduledAt('');
     setIsFestivalSlot(false);
     setIsAiGeneratedImage(false);
@@ -177,6 +197,16 @@ export default function ComposerPage() {
       setInstagramCaption(editingPost.instagramCaption ?? '');
       setFacebookText(editingPost.facebookText ?? '');
       setLinkedinText(editingPost.linkedinText ?? '');
+      setThreadsText(editingPost.threadsText ?? '');
+      setBlueskyText(editingPost.blueskyText ?? '');
+      setFirstComment(editingPost.firstComment ?? '');
+      setSearchKeyword(editingPost.searchKeyword ?? '');
+      setImageAltText(editingPost.imageAltTexts?.[0] ?? '');
+      setCollaboratorsInput((editingPost.collaborators ?? []).join(', '));
+      setIsTrialReel(Boolean(editingPost.isTrialReel));
+      setDocumentFile(null);
+      setDocumentUrl(editingPost.documentUrl ?? '');
+      setDocumentTitle(editingPost.documentTitle ?? '');
       setScheduledAt(toIstDatetimeLocalValue(editingPost.scheduledAt));
       setIsFestivalSlot(Boolean(editingPost.isFestivalSlot));
       setIsAiGeneratedImage(Boolean(editingPost.isAiGeneratedImage));
@@ -253,6 +283,17 @@ export default function ComposerPage() {
         instagramCaption,
         facebookText,
         linkedinText,
+        threadsText: threadsText.trim() || undefined,
+        blueskyText: blueskyText.trim() || undefined,
+        firstComment: firstComment.trim() || undefined,
+        searchKeyword: searchKeyword.trim() || undefined,
+        imageAltTexts: imageAltText.trim() ? [imageAltText.trim()] : undefined,
+        collaborators: collaboratorsInput
+          .split(/[,\s]+/)
+          .map((c) => c.trim().replace(/^@+/, ''))
+          .filter(Boolean)
+          .slice(0, 3),
+        isTrialReel,
         scheduledAt: toIstIsoString(scheduledAt),
         isFestivalSlot,
         isAiGeneratedImage,
@@ -278,6 +319,13 @@ export default function ComposerPage() {
     instagramCaption,
     facebookText,
     linkedinText,
+    threadsText,
+    blueskyText,
+    firstComment,
+    searchKeyword,
+    imageAltText,
+    collaboratorsInput,
+    isTrialReel,
     scheduledAt,
     isFestivalSlot,
     isAiGeneratedImage,
@@ -382,6 +430,25 @@ export default function ComposerPage() {
       }
       setUploadingMedia(false);
     }
+    let resolvedDocUrl = documentUrl.trim() || undefined;
+    let resolvedDocTitle = documentTitle.trim() || undefined;
+    if (documentFile) {
+      setUploadingMedia(true);
+      try {
+        resolvedDocUrl = await uploadMedia(targetBrand.id, documentFile);
+        resolvedDocTitle = resolvedDocTitle || documentFile.name.replace(/\.pdf$/i, '');
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : 'PDF upload failed.');
+        setUploadingMedia(false);
+        return;
+      }
+      setUploadingMedia(false);
+    }
+    const cleanCollabs = collaboratorsInput
+      .split(/[,\s]+/)
+      .map((c) => c.trim().replace(/^@+/, ''))
+      .filter(Boolean)
+      .slice(0, 3);
     const nextScheduledAt = toIstIsoString(scheduledAt);
     if (editingPost) {
       const needsManual = shouldRouteToManualQueue({ format, requiresManualPost }, targetBrand);
@@ -409,6 +476,14 @@ export default function ComposerPage() {
         instagramCaption,
         facebookText,
         linkedinText,
+        ...(threadsText.trim() ? { threadsText: threadsText.trim() } : { threadsText: '' }),
+        ...(blueskyText.trim() ? { blueskyText: blueskyText.trim() } : { blueskyText: '' }),
+        ...(firstComment.trim() ? { firstComment: firstComment.trim() } : { firstComment: '' }),
+        ...(searchKeyword.trim() ? { searchKeyword: searchKeyword.trim() } : { searchKeyword: '' }),
+        ...(imageAltText.trim() ? { imageAltTexts: [imageAltText.trim()] } : { imageAltTexts: [] }),
+        collaborators: cleanCollabs,
+        isTrialReel: format === 'reel' ? isTrialReel : false,
+        ...(resolvedDocUrl ? { documentUrl: resolvedDocUrl, documentTitle: resolvedDocTitle } : {}),
         mediaUrls: uploadedUrls,
         isAiGeneratedImage,
         ...(nextScheduledAt ? { scheduledAt: nextScheduledAt } : {}),
@@ -434,6 +509,14 @@ export default function ComposerPage() {
       instagramCaption,
       facebookText,
       linkedinText,
+      ...(threadsText.trim() ? { threadsText: threadsText.trim() } : {}),
+      ...(blueskyText.trim() ? { blueskyText: blueskyText.trim() } : {}),
+      ...(firstComment.trim() ? { firstComment: firstComment.trim() } : {}),
+      ...(searchKeyword.trim() ? { searchKeyword: searchKeyword.trim() } : {}),
+      ...(imageAltText.trim() ? { imageAltTexts: [imageAltText.trim()] } : {}),
+      ...(cleanCollabs.length > 0 ? { collaborators: cleanCollabs } : {}),
+      ...(format === 'reel' && isTrialReel ? { isTrialReel: true } : {}),
+      ...(resolvedDocUrl ? { documentUrl: resolvedDocUrl, documentTitle: resolvedDocTitle } : {}),
       mediaUrls: uploadedUrls,
       isAiGeneratedImage,
       scheduledAt: nextScheduledAt,
@@ -719,8 +802,8 @@ export default function ComposerPage() {
                   <p className="rounded-xl bg-teal-50 px-3.5 py-2 text-xs font-semibold text-teal-900">{cliStatusMsg}</p>
                 )}
 
-                <div className="flex gap-2 border-b border-stone-200 pb-2 text-xs">
-                  {(['instagram', 'facebook', 'linkedin'] as const).map((tab) => (
+                <div className="flex flex-wrap gap-2 border-b border-stone-200 pb-2 text-xs">
+                  {(['instagram', 'facebook', 'linkedin', 'threads', 'bluesky'] as const).map((tab) => (
                     <button
                       key={tab}
                       type="button"
@@ -771,22 +854,144 @@ export default function ComposerPage() {
                 )}
 
                 {captionTab === 'linkedin' && (
+                  <div className="space-y-3">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1 text-xs font-semibold text-slate-600">
+                        <span>LinkedIn caption (optional override)</span>
+                        <InfoTip helpId="composer.linkedinCaption" label="LinkedIn text override" visible={showHelpIcons} />
+                      </div>
+                      <textarea
+                        aria-label="LinkedIn Text"
+                        rows={4}
+                        value={linkedinText}
+                        onChange={(e) => setLinkedinText(e.target.value)}
+                        placeholder={HELP_TEXT['composer.linkedinCaption'].placeholder}
+                        className="w-full rounded-2xl border border-stone-300 p-3.5 leading-relaxed"
+                      />
+                    </div>
+                    <Field label="LinkedIn PDF Document Carousel (optional 4:5 PDF)" helpId="composer.documentPdf" showHelpIcons={showHelpIcons}>
+                      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-stone-200 bg-stone-50 p-3 text-xs">
+                        <input
+                          type="file"
+                          accept="application/pdf"
+                          aria-label="Upload LinkedIn PDF Carousel"
+                          onChange={(e) => setDocumentFile(e.target.files?.[0] ?? null)}
+                          className="min-w-44 flex-1 text-xs text-slate-700"
+                        />
+                        {(documentFile || documentUrl) && (
+                          <span className="rounded-lg bg-sky-100 px-2.5 py-1 font-bold text-sky-900">
+                            PDF: {documentFile?.name || documentTitle || 'Attached'}
+                          </span>
+                        )}
+                      </div>
+                    </Field>
+                  </div>
+                )}
+
+                {captionTab === 'threads' && (
                   <div className="space-y-1.5">
-                    <div className="flex items-center gap-1 text-xs font-semibold text-slate-600">
-                      <span>LinkedIn caption (optional override)</span>
-                      <InfoTip helpId="composer.linkedinCaption" label="LinkedIn text override" visible={showHelpIcons} />
+                    <div className="flex items-center justify-between text-xs text-slate-500">
+                      <span className="font-semibold text-slate-600">Threads post copy (max {SOCIAL_LIMITS.threadsText} chars)</span>
+                      <span>{threadsText.length}/{SOCIAL_LIMITS.threadsText}</span>
                     </div>
                     <textarea
-                      aria-label="LinkedIn Text"
-                      rows={4}
-                      value={linkedinText}
-                      onChange={(e) => setLinkedinText(e.target.value)}
-                      placeholder={HELP_TEXT['composer.linkedinCaption'].placeholder}
+                      aria-label="Threads Text"
+                      rows={3}
+                      value={threadsText}
+                      onChange={(e) => setThreadsText(e.target.value)}
+                      placeholder="Short tip or discussion hook for Threads…"
+                      className="w-full rounded-2xl border border-stone-300 p-3.5 leading-relaxed"
+                    />
+                  </div>
+                )}
+
+                {captionTab === 'bluesky' && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs text-slate-500">
+                      <span className="font-semibold text-slate-600">Bluesky copy (max {SOCIAL_LIMITS.blueskyText} graphemes)</span>
+                      <span>{blueskyText.length}/{SOCIAL_LIMITS.blueskyText}</span>
+                    </div>
+                    <textarea
+                      aria-label="Bluesky Text"
+                      rows={3}
+                      value={blueskyText}
+                      onChange={(e) => setBlueskyText(e.target.value)}
+                      placeholder="Concise post + clickable link for Bluesky…"
                       className="w-full rounded-2xl border border-stone-300 p-3.5 leading-relaxed"
                     />
                   </div>
                 )}
               </div>
+
+              {/* Zero-Cost Google/IG SEO + First-Comment + Collab + Trial Reel */}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Google & IG Search Keyword (optional)" helpId="composer.searchKeyword" showHelpIcons={showHelpIcons}>
+                  <input
+                    aria-label="Search Keyword"
+                    placeholder="e.g. computer classes in Surat"
+                    value={searchKeyword}
+                    onChange={(e) => setSearchKeyword(e.target.value)}
+                    className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-xs"
+                  />
+                </Field>
+                <Field label="Picture Alt Text (for Google & accessibility)" helpId="composer.searchKeyword" showHelpIcons={showHelpIcons}>
+                  <input
+                    aria-label="Picture Alt Text"
+                    placeholder="Describe the image + keyword"
+                    value={imageAltText}
+                    onChange={(e) => setImageAltText(e.target.value)}
+                    className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-xs"
+                  />
+                </Field>
+              </div>
+
+              {platforms.includes('instagram') && (
+                <div className="space-y-3 rounded-2xl border border-stone-200 bg-stone-50 p-4">
+                  <Field label="Instagram Partner Collaborators (up to 3 @handles)" helpId="composer.collaborators" showHelpIcons={showHelpIcons}>
+                    <input
+                      aria-label="Instagram Collaborators"
+                      placeholder="e.g. nerdit.in, futurevisioncomputers"
+                      value={collaboratorsInput}
+                      onChange={(e) => setCollaboratorsInput(e.target.value)}
+                      className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs"
+                    />
+                  </Field>
+                  {format === 'reel' && (
+                    <label className="flex items-center gap-2 text-xs font-bold text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={isTrialReel}
+                        onChange={(e) => setIsTrialReel(e.target.checked)}
+                        className="h-4 w-4 accent-teal-700"
+                      />
+                      Trial Reel (test with non-followers first before main grid)
+                    </label>
+                  )}
+                </div>
+              )}
+
+              <Field label="First Comment Link / CTA (keeps caption links off-post)" helpId="composer.firstComment" showHelpIcons={showHelpIcons}>
+                <div className="space-y-2">
+                  <input
+                    aria-label="First Comment"
+                    placeholder={targetBrand.defaultFirstCommentTemplate || 'e.g. Full batch syllabus & timings: https://fv-brand-studio.web.app/l/...'}
+                    value={firstComment}
+                    onChange={(e) => setFirstComment(e.target.value)}
+                    className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-xs"
+                  />
+                  {trackedLinkCode && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFirstComment(`Open the link here: https://fv-brand-studio.web.app/l/${trackedLinkCode}`)
+                      }
+                      className="rounded-lg border border-stone-300 bg-stone-50 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-stone-100"
+                    >
+                      + Drop tracked link /l/{trackedLinkCode} into First Comment
+                    </button>
+                  )}
+                </div>
+              </Field>
 
               <Field label="Tracked link / WhatsApp CTA" helpId="composer.trackedLink" showHelpIcons={showHelpIcons}>
                 <select
@@ -1026,6 +1231,18 @@ export default function ComposerPage() {
                 instagramCaption,
                 facebookText,
                 linkedinText,
+                threadsText,
+                blueskyText,
+                firstComment,
+                searchKeyword,
+                collaborators: collaboratorsInput
+                  .split(/[,\s]+/)
+                  .map((c) => c.trim().replace(/^@+/, ''))
+                  .filter(Boolean)
+                  .slice(0, 3),
+                isTrialReel,
+                documentUrl: documentFile ? documentFile.name : documentUrl,
+                documentTitle: documentFile?.name || documentTitle,
                 mediaUrls: mediaPreviewUrl ? [mediaPreviewUrl] : existingMediaUrls,
                 mediaMeta,
                 trackedLinkCode,
@@ -1052,6 +1269,18 @@ export default function ComposerPage() {
             instagramCaption,
             facebookText,
             linkedinText,
+            threadsText,
+            blueskyText,
+            firstComment,
+            searchKeyword,
+            collaborators: collaboratorsInput
+              .split(/[,\s]+/)
+              .map((c) => c.trim().replace(/^@+/, ''))
+              .filter(Boolean)
+              .slice(0, 3),
+            isTrialReel,
+            documentUrl: documentFile ? documentFile.name : documentUrl,
+            documentTitle: documentFile?.name || documentTitle,
             mediaUrls: mediaPreviewUrl ? [mediaPreviewUrl] : existingMediaUrls,
             mediaMeta,
             trackedLinkCode,

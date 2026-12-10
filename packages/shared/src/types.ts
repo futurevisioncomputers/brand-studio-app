@@ -16,7 +16,15 @@ export interface UserProfile {
   createdAt: string;
 }
 
-export type SocialPlatform = 'instagram' | 'linkedin' | 'facebook' | 'pinterest' | 'youtube' | 'google_business';
+export type SocialPlatform =
+  | 'instagram'
+  | 'linkedin'
+  | 'facebook'
+  | 'pinterest'
+  | 'youtube'
+  | 'google_business'
+  | 'threads'
+  | 'bluesky';
 export const SOCIAL_PLATFORMS: SocialPlatform[] = [
   'instagram',
   'linkedin',
@@ -24,7 +32,18 @@ export const SOCIAL_PLATFORMS: SocialPlatform[] = [
   'pinterest',
   'youtube',
   'google_business',
+  'threads',
+  'bluesky',
 ];
+
+export interface CommentDmRule {
+  id: string;
+  keyword: string;
+  replyDmText: string;
+  trackedLinkCode?: string;
+  commentReplyText?: string;
+  active: boolean;
+}
 
 export type DayOfWeek = 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat' | 'Sun';
 export const DAYS_OF_WEEK: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -236,6 +255,12 @@ export interface BrandProfile {
   syndicationTargets?: Partial<Record<ArticleSyndicationTarget, SyndicationTargetSummary>>;
   /** Optional IndexNow key used to notify Bing/Yandex/AI engines instantly on article publish. */
   indexNowKey?: string;
+  /** Default template dropped as first comment when moving tracked links out of main captions. */
+  defaultFirstCommentTemplate?: string;
+  /** Auto-include Pinterest Pin in teaser drafts created on article website publish. */
+  autoQueueArticlePinterest?: boolean;
+  /** Keyword -> DM automation rules evaluated inside the 15-min scheduler for IG comments. */
+  commentAutomationRules?: CommentDmRule[];
   reportRecipients?: string[];
   googleWorkspace?: GoogleWorkspaceConfig;
   /** When true, both 15-min auto-scheduler and Publish Now refuse to post for this brand. */
@@ -291,6 +316,8 @@ export interface PlatformResult {
   status: 'started' | 'posted' | 'failed';
   postId?: string;
   postUrl?: string;
+  firstCommentId?: string;
+  firstCommentWarning?: string;
   error?: string;
   at: string;
   insights?: PostInsightsMetrics;
@@ -332,6 +359,22 @@ export interface SocialPost {
   youtubeTitle?: string;
   youtubeText?: string;
   googleBusinessText?: string;
+  threadsText?: string;
+  blueskyText?: string;
+  /** Optional comment dropped automatically after IG/FB/LinkedIn publish (keeps links out of caption). */
+  firstComment?: string;
+  /** Optional SEO focus keyword checked across line 1, alt text, Pinterest & GBP copy. */
+  searchKeyword?: string;
+  /** Accessible / SEO alt descriptions paired with mediaUrls. */
+  imageAltTexts?: string[];
+  /** Up to 3 Instagram collaborator handles (@partner) invited on publish/manual checklist. */
+  collaborators?: string[];
+  /** Marks Reel as non-follower-first Trial Reel (API trial params or Poster checklist cue). */
+  isTrialReel?: boolean;
+  promotedFromTrialAt?: string;
+  /** Optional multi-slide PDF URL & title for LinkedIn PDF Document Carousels. */
+  documentUrl?: string;
+  documentTitle?: string;
   mediaUrls: string[];
   coverUrl?: string;
   driveFileId?: string;
@@ -439,6 +482,12 @@ export interface ReportTopPost {
   score: number;
   reach: number;
   engagement: number;
+  saves?: number;
+  shares?: number;
+  sendsPer100Reach?: number;
+  savesPer100Reach?: number;
+  rewardScore?: number;
+  hookLine?: string;
 }
 
 export interface ReportSnapshot {

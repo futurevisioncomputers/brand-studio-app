@@ -70,6 +70,11 @@ service cloud.firestore {
         allow read: if canAccessBrand(brandId);
         allow write: if false;
       }
+
+      // Comment-to-DM dedupe log (Admin-SDK only inside the 15-min scheduler).
+      match /dmLog/{commentId} {
+        allow read, write: if false;
+      }
     }
 
     match /socialOAuth/{state} {

@@ -50,6 +50,7 @@ export default function ReportsPage() {
 
   const brand = activeBrand ?? visibleBrands[0];
   const [selectedMonth, setSelectedMonth] = useState(() => istMonthKeyOffset(0));
+  const [rankBy, setRankBy] = useState<'rewards' | 'reach'>('rewards');
   const [busyAction, setBusyAction] = useState<'sync' | 'snapshot' | 'sheets' | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -459,43 +460,93 @@ export default function ReportsPage() {
 
       {insights.topPosts.length > 0 && (
         <div className="rounded-3xl border border-stone-200 bg-white p-6">
-          <h2 className="text-base font-extrabold text-slate-900">Top performing posts</h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-extrabold text-slate-900">
+                {rankBy === 'rewards'
+                  ? 'Top performing posts (Platform Rewards: Saves & Sends / Reach)'
+                  : 'Top performing posts (Reach & Engagement)'}
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Platforms reward saves and DM shares per person reached — reuse winning opening lines below.
+              </p>
+            </div>
+            <div className="inline-flex rounded-xl border border-stone-200 bg-stone-50 p-1 text-xs font-bold print:hidden">
+              <button
+                type="button"
+                onClick={() => setRankBy('rewards')}
+                className={`rounded-lg px-3 py-1.5 transition ${rankBy === 'rewards' ? 'bg-slate-900 text-white' : 'text-slate-600'}`}
+              >
+                Saves &amp; Sends / Reach
+              </button>
+              <button
+                type="button"
+                onClick={() => setRankBy('reach')}
+                className={`rounded-lg px-3 py-1.5 transition ${rankBy === 'reach' ? 'bg-slate-900 text-white' : 'text-slate-600'}`}
+              >
+                Total Reach
+              </button>
+            </div>
+          </div>
           <div className="mt-4 overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-stone-200 text-slate-500">
-                  <th className="py-2.5 pr-3 font-bold">Post</th>
+                  <th className="py-2.5 pr-3 font-bold">Post &amp; Opening Hook</th>
                   <th className="py-2.5 pr-3 font-bold">Format</th>
                   <th className="py-2.5 pr-3 font-bold">Reach</th>
-                  <th className="py-2.5 pr-3 font-bold">Engagement</th>
-                  <th className="py-2.5 pr-3 font-bold">Score</th>
-                  {canManageSettings && <th className="py-2.5 font-bold print:hidden">Recycle</th>}
+                  <th className="py-2.5 pr-3 font-bold">Saves / 100</th>
+                  <th className="py-2.5 pr-3 font-bold">Sends / 100</th>
+                  <th className="py-2.5 pr-3 font-bold">{rankBy === 'rewards' ? 'Reward Score' : 'Reach Score'}</th>
+                  {canManageSettings && <th className="py-2.5 font-bold print:hidden">Actions</th>}
                 </tr>
               </thead>
               <tbody>
-                {insights.topPosts.map((tp) => {
+                {(rankBy === 'rewards' ? insights.topPostsByRewards : insights.topPosts).map((tp) => {
                   const fullPost = brandPosts.find((p) => p.id === tp.postId);
                   const recycleEval = fullPost ? scorePostForRecycling(fullPost, totalClicks, brandEnquiries.length) : null;
                   return (
                     <tr key={tp.postId} className="border-b border-stone-100">
-                      <td className="py-3 pr-3 font-semibold text-slate-900">{tp.title}</td>
+                      <td className="py-3 pr-3">
+                        <p className="font-semibold text-slate-900">{tp.title}</p>
+                        {tp.hookLine && (
+                          <p className="mt-0.5 text-[11px] text-slate-500">Hook: “{tp.hookLine}”</p>
+                        )}
+                      </td>
                       <td className="py-3 pr-3 capitalize text-slate-600">{tp.format}</td>
                       <td className="py-3 pr-3 text-slate-800">{tp.reach.toLocaleString()}</td>
-                      <td className="py-3 pr-3 text-slate-800">{tp.engagement.toLocaleString()}</td>
-                      <td className="py-3 pr-3 font-extrabold text-teal-700">{tp.score.toLocaleString()}</td>
+                      <td className="py-3 pr-3 font-semibold text-slate-800">{tp.savesPer100Reach ?? 0}%</td>
+                      <td className="py-3 pr-3 font-semibold text-teal-800">{tp.sendsPer100Reach ?? 0}%</td>
+                      <td className="py-3 pr-3 font-extrabold text-teal-700">
+                        {rankBy === 'rewards' ? (tp.rewardScore ?? 0).toFixed(1) : tp.score.toLocaleString()}
+                      </td>
                       {canManageSettings && (
                         <td className="py-3 print:hidden">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              recycleWinnerPost(tp.postId);
-                              showToast({ message: `Cloned "${tp.title}" as a fresh draft.` });
-                            }}
-                            title={recycleEval ? `Age: ${recycleEval.ageDays}d (60d+ ideal)` : 'Clone as fresh draft'}
-                            className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-3 py-1.5 font-bold text-slate-800 hover:bg-stone-50"
-                          >
-                            <Repeat2 className="h-3.5 w-3.5" /> Re-use post
-                          </button>
+                          <div className="flex flex-wrap gap-1.5">
+                            {tp.hookLine && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(tp.hookLine!).catch(() => {});
+                                  showToast({ message: 'Copied winning opening hook to clipboard.' });
+                                }}
+                                className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 font-bold text-slate-700 hover:bg-stone-50"
+                              >
+                                Copy hook
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                recycleWinnerPost(tp.postId);
+                                showToast({ message: `Cloned "${tp.title}" as a fresh draft.` });
+                              }}
+                              title={recycleEval ? `Age: ${recycleEval.ageDays}d (60d+ ideal)` : 'Clone as fresh draft'}
+                              className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 font-bold text-slate-800 hover:bg-stone-50"
+                            >
+                              <Repeat2 className="h-3.5 w-3.5 text-teal-700" /> Reuse
+                            </button>
+                          </div>
                         </td>
                       )}
                     </tr>

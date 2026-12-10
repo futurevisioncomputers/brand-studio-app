@@ -658,7 +658,7 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getAllByText(/✓ Posted/i).length).toBeGreaterThan(0);
 
     fireEvent.click(screen.getAllByRole('button', { name: /Create social teaser/i })[0]);
-    expect(await screen.findByText(/Added social teaser post/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Added social teaser/i)).toBeInTheDocument();
 
     // Edit & images: attach 16:9 cover image + body illustration diagram and preview both website & cross-post teaser
     fireEvent.click(screen.getAllByRole('button', { name: /Edit & images/i })[0]);
@@ -682,5 +682,30 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: /Cross-post teaser/i }));
     expect(within(dialog).getByText(/Cross-post teaser sent to WordPress/i)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: /Close preview/i }));
+  });
+
+  it('supports Comment-to-DM rules in Brand Settings, SEO keyword + First Comment + Collabs in Composer, and Reward Rankings', () => {
+    render(<App />);
+    const nav = getSidebarNav();
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'futurevision' } });
+
+    // 1. Add Comment-to-DM keyword rule in Settings -> 5. Safety & CMS
+    fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /5\. Safety/i }));
+    fireEvent.change(screen.getByLabelText(/New comment DM keyword/i), { target: { value: 'PYTHON' } });
+    fireEvent.change(screen.getByLabelText(/Private DM message text/i), { target: { value: 'Here is our syllabus: {{link}}' } });
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add DM keyword/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Save brand rules$/i }));
+    expect(screen.getByText('PYTHON')).toBeInTheDocument();
+
+    // 2. Composer SEO keyword, Collaborators, First comment CTA
+    fireEvent.click(within(nav).getByRole('button', { name: /^New post$/i }));
+    fireEvent.change(screen.getByPlaceholderText(/Bridal Katan Silk Drop/i), { target: { value: 'Surat Python Growth Post' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }));
+    fireEvent.change(screen.getByLabelText(/^Search Keyword$/i), { target: { value: 'computer classes in Surat' } });
+    fireEvent.change(screen.getByLabelText(/^Instagram Collaborators$/i), { target: { value: 'nerdit.in' } });
+    fireEvent.change(screen.getByLabelText(/^First Comment$/i), { target: { value: 'Syllabus here: https://fv-brand-studio.web.app/l/fv-py-ig' } });
+    expect(screen.getByText(/Collab: @nerdit\.in/i)).toBeInTheDocument();
+    expect(screen.getByText(/SEO: computer classes in Surat/i)).toBeInTheDocument();
   });
 });
