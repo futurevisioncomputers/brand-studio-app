@@ -1,6 +1,7 @@
 import {
   evaluateBrandArticleFacts,
   evaluateSocialPostRules,
+  injectRelatedCoursesMarkdown,
   isVideoMediaUrl,
   istDayAndTime,
   sanitizeBannedText,
@@ -1121,11 +1122,17 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
       input.nvidiaApiKey,
       f,
     );
+    const enrichedMarkdown = injectRelatedCoursesMarkdown(
+      checkedBody.markdown,
+      input.brand.id,
+      `${artTitle} ${keyword}`,
+      5,
+    );
     const researchSources = input.brand.website
       ? [{ url: input.brand.website, quote: `${input.brand.name} official reference` }]
       : [];
     const factCheck = evaluateBrandArticleFacts(
-      { title: artTitle, markdown: checkedBody.markdown, researchSources },
+      { title: artTitle, markdown: enrichedMarkdown, researchSources },
       input.brand,
     );
     generatedArticles.push({
@@ -1137,7 +1144,7 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
       targetKeyword: keyword,
       secondaryKeywords: Array.isArray(aiArt?.secondaryKeywords) ? aiArt.secondaryKeywords.slice(0, 6) : [input.brand.name, input.brand.industryLabel],
       researchSources,
-      markdown: checkedBody.markdown,
+      markdown: enrichedMarkdown,
       ...(checkedBody.needsWriting
         ? { needsWriting: true, needsWritingReason: checkedBody.needsWritingReason }
         : {}),

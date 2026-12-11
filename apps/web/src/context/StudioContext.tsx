@@ -19,6 +19,7 @@ import {
   detectLeadKeywords,
   filterByUserBrands,
   getRoleForBrand,
+  injectRelatedCoursesMarkdown,
   normalizePackMediaPath,
   parsePluginSocialPack,
   shopifyProductToDraft,
@@ -438,6 +439,20 @@ interface StudioContextValue {
       onProgress?: (step: string) => void;
     },
   ) => Promise<{ engine: string; postsCount: number; designRequestsCount?: number; articlesCount: number }>;
+  draftArticleWithCliVisuals: (
+    brandId: string,
+    input: {
+      title: string;
+      kind?: string;
+      targetKeyword?: string;
+      queueCanvaCover?: boolean;
+    },
+  ) => Promise<{
+    provider: string;
+    markdown: string;
+    secondaryKeywords: string[];
+    uploadedGraphsCount: number;
+  }>;
   processDesignRequestWithPc: (requestId: string, onProgress?: (step: string) => void) => Promise<{ title: string }>;
   dismissDesignRequest: (requestId: string) => Promise<void>;
   upsertUser: (user: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string }) => Promise<{ passwordSetupLink?: string }>;
@@ -2129,16 +2144,66 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return { uploadedCount: brandPosts.length, skippedCount: posts.filter((p) => p.brandId === brandId).length - brandPosts.length, errors: [] };
   }
 
+  async function uploadCliVisualFilesToArticleMarkdown(
+    brand: BrandProfile,
+    packDir: string | undefined,
+    rawMarkdown: string,
+    visualFiles: Array<{ file?: string; relPath?: string; caption?: string; anchorHeading?: string }> | undefined,
+    topicHint: string,
+  ): Promise<{ markdown: string; uploadedCount: number }> {
+    let md = String(rawMarkdown || '').trim();
+    let uploadedCount = 0;
+    const base = cliBridgeUrl.replace(/\/$/, '');
+    if (packDir && Array.isArray(visualFiles) && visualFiles.length > 0) {
+      for (const vf of visualFiles) {
+        const relPath = vf.relPath || (vf.file ? `./diagrams/${vf.file}` : '');
+        if (!relPath) continue;
+        try {
+          const binRes = await fetch(`${base}/load-pack-file`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ packDir, file: relPath }),
+          });
+          if (!binRes.ok) continue;
+          const blob = await binRes.blob();
+          const fname = relPath.split('/').pop() || `chart-${uploadedCount + 1}.png`;
+          const fileObj = new File([blob], fname, { type: 'image/png' });
+          const url = await uploadMedia(brand.id, fileObj);
+          const caption = vf.caption?.trim() || `${topicHint} diagram`;
+          const imgMd = `\n![${caption}](${url})\n`;
+          const anchor = vf.anchorHeading?.trim();
+          if (anchor && md.includes(anchor)) {
+            md = md.replace(anchor, `${anchor}\n${imgMd}`);
+          } else {
+            const firstH2 = md.match(/^##\s+.+$/m);
+            if (firstH2 && typeof firstH2.index === 'number') {
+              const insertAt = firstH2.index + firstH2[0].length;
+              md = `${md.slice(0, insertAt)}\n${imgMd}${md.slice(insertAt)}`;
+            } else {
+              md = `${md}\n${imgMd}`;
+            }
+          }
+          uploadedCount += 1;
+        } catch {
+          // Non-fatal: continue injecting remaining graphs/markdown cleanly.
+        }
+      }
+    }
+    md = injectRelatedCoursesMarkdown(md, brand.id, topicHint, 5);
+    return { markdown: md, uploadedCount };
+  }
+
   async function runLocalPluginPackJob(opts: {
     brand: BrandProfile;
     topicPrompt: string;
     postCount: number;
+    includeArticle?: boolean;
     referencePhotosDir?: string;
     scheduledAtOverride?: string;
     captionsOverride?: DesignRequest['captions'];
     audioCueOverride?: string;
     onProgress?: (step: string) => void;
-  }): Promise<{ provider: string; postsCount: number; firstTitle?: string }> {
+  }): Promise<{ provider: string; postsCount: number; articlesCount: number; firstTitle?: string }> {
     const { brand } = opts;
     if (!cliBridgeOnline || !cliBridgeUrl) {
       throw new Error('Local CLI Bridge is offline. Start npm run cli-bridge first.');
@@ -2157,6 +2222,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         cta: brand.cta,
         topicPrompt: opts.topicPrompt,
         postCount: opts.postCount,
+        includeArticle: Boolean(opts.includeArticle),
         referencePhotosDir: opts.referencePhotosDir?.trim() || '',
         reelAudioMode: brand.creative.rulebook.reels.audioMode,
         bannedPhrases: brand.creative.bannedPhrases,
@@ -2252,7 +2318,51 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       });
       importedCount += 1;
     }
-    return { provider: startData.provider || 'local', postsCount: importedCount, firstTitle };
+
+    let articlesCount = 0;
+    const rawPack = loadData.pack as {
+      article?: {
+        title?: string;
+        kind?: string;
+        targetKeyword?: string;
+        secondaryKeywords?: string[];
+        coverFile?: string;
+        visualFiles?: Array<{ file?: string; relPath?: string; caption?: string; anchorHeading?: string }>;
+        markdown?: string;
+      };
+    };
+    if (rawPack?.article?.title && rawPack?.article?.markdown) {
+      let coverUrl: string | undefined;
+      if (rawPack.article.coverFile) {
+        const cleanCover = normalizePackMediaPath(rawPack.article.coverFile);
+        const coverFileObj = fileMap.get(cleanCover) ?? fileMap.get(cleanCover.split('/').pop() || '');
+        if (coverFileObj) {
+          coverUrl = await uploadMedia(brand.id, coverFileObj);
+        }
+      }
+      const { markdown: enrichedMd } = await uploadCliVisualFilesToArticleMarkdown(
+        brand,
+        finishedPackDir,
+        rawPack.article.markdown,
+        rawPack.article.visualFiles,
+        `${rawPack.article.title} ${rawPack.article.targetKeyword || ''}`,
+      );
+      createArticle({
+        brandId: brand.id,
+        title: rawPack.article.title.trim(),
+        slug: toSlug(rawPack.article.title),
+        kind: rawPack.article.kind || 'career roadmap',
+        targetKeyword: rawPack.article.targetKeyword || rawPack.article.title,
+        secondaryKeywords: rawPack.article.secondaryKeywords ?? [],
+        ...(coverUrl ? { coverImageUrl: coverUrl } : {}),
+        researchSources: brand.website ? [{ url: brand.website, quote: `${brand.name} reference` }] : [],
+        markdown: enrichedMd,
+        status: 'proposed',
+        rulebookVersion: brand.creative.rulebook.version,
+      });
+      articlesCount = 1;
+    }
+    return { provider: startData.provider || 'local', postsCount: importedCount, articlesCount, firstTitle };
   }
 
   async function processDesignRequestWithPc(requestId: string, onProgress?: (step: string) => void): Promise<{ title: string }> {
@@ -2317,10 +2427,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         brand,
         topicPrompt: input.topicPrompt || '',
         postCount: count,
+        includeArticle,
         referencePhotosDir: input.referencePhotosDir,
         onProgress: input.onProgress,
       });
-      return { engine: `plugin_pack:${packRes.provider}`, postsCount: packRes.postsCount, articlesCount: 0 };
+      return {
+        engine: `plugin_pack:${packRes.provider}`,
+        postsCount: packRes.postsCount,
+        articlesCount: packRes.articlesCount,
+      };
     }
 
     if (input.mode === 'cli_bridge') {
@@ -2349,6 +2464,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const data = (await res.json()) as {
         ok?: boolean;
         provider?: string;
+        packDir?: string;
+        visualFiles?: Array<{ file?: string; relPath?: string; caption?: string; anchorHeading?: string }>;
         posts?: {
           title?: string;
           format?: SocialFormat;
@@ -2410,6 +2527,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       }
       let artCount = 0;
       if (includeArticle && data.article?.title && data.article?.markdown) {
+        const { markdown: enrichedMarkdown } = await uploadCliVisualFilesToArticleMarkdown(
+          brand,
+          data.packDir,
+          data.article.markdown,
+          data.visualFiles,
+          `${data.article.title} ${data.article.targetKeyword || ''}`,
+        );
         createArticle({
           brandId: brand.id,
           title: data.article.title.trim(),
@@ -2418,7 +2542,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           targetKeyword: data.article.targetKeyword || data.article.title,
           secondaryKeywords: data.article.secondaryKeywords ?? [],
           researchSources: brand.website ? [{ url: brand.website, quote: `${brand.name} reference` }] : [],
-          markdown: data.article.markdown,
+          markdown: enrichedMarkdown,
           status: 'proposed',
           rulebookVersion: brand.creative.rulebook.version,
         });
@@ -2505,6 +2629,83 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       artCount = 1;
     }
     return { engine: 'rulebook_demo', postsCount: count, articlesCount: artCount };
+  }
+
+  async function draftArticleWithCliVisuals(
+    brandId: string,
+    input: { title: string; kind?: string; targetKeyword?: string; queueCanvaCover?: boolean },
+  ) {
+    const brand = brands.find((b) => b.id === brandId);
+    if (!brand) throw new Error('Brand not found.');
+    if (!cliBridgeOnline || !cliBridgeUrl) {
+      throw new Error('Local CLI Bridge is offline. Start npm run cli-bridge on your PC first.');
+    }
+    const base = cliBridgeUrl.replace(/\/$/, '');
+    const res = await fetch(`${base}/draft-article`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: cliBridgePreferredProvider === 'auto' ? undefined : cliBridgePreferredProvider,
+        brandId: brand.id,
+        brandName: brand.name,
+        industry: brand.industryLabel,
+        website: brand.website,
+        title: input.title,
+        kind: input.kind || 'career roadmap',
+        targetKeyword: input.targetKeyword || input.title,
+        minWords: brand.creative.rulebook.articles.minWords,
+        maxWords: brand.creative.rulebook.articles.maxWords,
+      }),
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      provider?: string;
+      packDir?: string;
+      markdown?: string;
+      secondaryKeywords?: string[];
+      visualFiles?: Array<{ file?: string; relPath?: string; caption?: string; anchorHeading?: string }>;
+      error?: string;
+    };
+    if (!res.ok || !data.ok || !data.markdown) {
+      throw new Error(data.error || 'CLI Bridge failed to draft article.');
+    }
+    const { markdown, uploadedCount } = await uploadCliVisualFilesToArticleMarkdown(
+      brand,
+      data.packDir,
+      data.markdown,
+      data.visualFiles,
+      `${input.title} ${input.targetKeyword || ''}`,
+    );
+    if (input.queueCanvaCover) {
+      const nowIso = new Date().toISOString();
+      const reqItem: DesignRequest = {
+        id: `dr-artcov-${Date.now().toString(36)}`,
+        brandId: brand.id,
+        topic: `16:9 Canva Blog Cover: ${input.title}`,
+        format: 'feed',
+        targetKeyword: input.targetKeyword || input.title,
+        captions: {
+          instagramCaption: `${input.title} — Read on ${brand.website || 'our blog'}.`,
+          facebookText: `${input.title} — ${brand.name}`,
+          linkedinText: `${input.title} — ${brand.name}`,
+        },
+        status: 'waiting_for_pc',
+        source: 'auto_generate',
+        createdBy: currentUser.uid,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      if (isFirebaseConfigured) {
+        await cloudCreateDesignRequest(reqItem);
+      }
+      setDesignRequests((prev) => [reqItem, ...prev]);
+    }
+    return {
+      provider: data.provider || 'local',
+      markdown,
+      secondaryKeywords: data.secondaryKeywords ?? [],
+      uploadedGraphsCount: uploadedCount,
+    };
   }
 
   async function upsertUser(
@@ -2665,6 +2866,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         backupBrandMediaToGoogleDrive,
         designRequests,
         autoGenerateCampaign,
+        draftArticleWithCliVisuals,
         processDesignRequestWithPc,
         dismissDesignRequest,
         upsertUser,

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildArticleDraftPrompt,
+  buildFallbackArticleDiagrams,
   buildPluginPackJobPrompt,
   buildPostDraftPrompt,
   parseClaudeStreamLine,
@@ -330,6 +331,19 @@ describe('Local CLI Bridge', () => {
       expect(badCrosspost.status).toBe(400);
       const badJson = (await badCrosspost.json()) as { ok: boolean; error?: string };
       expect(badJson.ok).toBe(false);
+
+      const fallbackDiagrams = buildFallbackArticleDiagrams({
+        brandId: 'nerdit',
+        brandName: 'NERDIT',
+        title: 'AI Learning Guide',
+        markdown: '# AI Learning Guide\n\n## Pick One Goal\n\nStep 1\n\n## Build With AI\n\nStep 2',
+      });
+      expect(fallbackDiagrams).toHaveLength(2);
+      expect(fallbackDiagrams[0].svg).toContain('<svg');
+      expect(fallbackDiagrams[1].svg).toContain('<svg');
+      expect(buildPluginPackJobPrompt({ brandId: 'nerdit', packDir: tmpPacksRoot, includeArticle: true })).toContain(
+        'article-cover.png',
+      );
     } finally {
       rmSync(tmpPacksRoot, { recursive: true, force: true });
     }

@@ -1,7 +1,9 @@
 import {
   escapeSyndicationHtml,
   extractArticleSummary,
+  injectRelatedCoursesMarkdown,
   markdownToSafeHtml,
+  pickRelatedCoursesForArticle,
   toSlug,
   type BrandArticle,
   type BrandProfile,
@@ -65,13 +67,19 @@ export async function publishToNerditImport(
 
   const slug = article.slug || toSlug(article.title);
   const courseCandidate = toSlug(article.secondaryKeywords?.[0] || article.targetKeyword || 'python-fundamentals') || 'python-fundamentals';
+  const enrichedMarkdown = injectRelatedCoursesMarkdown(
+    article.markdown,
+    brand.id,
+    `${article.title} ${article.targetKeyword}`,
+    5,
+  );
   const payload = {
     action: 'import-pack',
     article: {
       slug,
       title: article.title,
-      description: extractArticleSummary(article),
-      markdown: article.markdown,
+      description: extractArticleSummary({ title: article.title, markdown: enrichedMarkdown }),
+      markdown: enrichedMarkdown,
       ...(article.coverImageUrl ? { coverImage: article.coverImageUrl } : {}),
       tags: [article.targetKeyword, ...article.secondaryKeywords].filter(Boolean).slice(0, 8),
       category: 'How-to',
@@ -222,6 +230,15 @@ function buildHomeFutureVisionPostHtml(
   opts: { datePrefix: string; slug: string; imagePath: string },
 ): string {
   const { category, courses, ctaHref, ctaCourseLabel } = resolveFutureVisionCategoryAndCourses(article);
+  const pickedRelated = pickRelatedCoursesForArticle('futurevision', `${article.title} ${article.targetKeyword}`, 5);
+  const mergedCourseSlugs = Array.from(
+    new Set([
+      ...courses.split(',').map((s) => s.trim()).filter(Boolean),
+      ...pickedRelated.map((c) => c.slug),
+    ]),
+  )
+    .slice(0, 5)
+    .join(', ');
   const wordCount = article.markdown.trim() ? article.markdown.trim().split(/\s+/).length : 300;
   const readtime = String(Math.max(4, Math.min(18, Math.round(wordCount / 180))));
   const summaryRaw = sanitizeFrontmatterLine(extractArticleSummary(article));
@@ -239,7 +256,7 @@ function buildHomeFutureVisionPostHtml(
     `updated: ${opts.datePrefix}`,
     `readtime: ${readtime}`,
     `image: ${opts.imagePath}`,
-    `courses: ${courses}`,
+    `courses: ${mergedCourseSlugs || courses}`,
     ...(article.researchSources ?? [])
       .filter((s) => s?.url && /^https?:\/\//i.test(s.url))
       .slice(0, 6)
@@ -247,7 +264,13 @@ function buildHomeFutureVisionPostHtml(
     '---',
   ];
 
-  let bodyHtml = markdownToSafeHtml(article.markdown)
+  const preparedMarkdown = injectRelatedCoursesMarkdown(
+    article.markdown,
+    'futurevision',
+    `${article.title} ${article.targetKeyword}`,
+    5,
+  );
+  let bodyHtml = markdownToSafeHtml(preparedMarkdown)
     .replace(/<h1>[\s\S]*?<\/h1>\s*/i, '')
     .trim();
 

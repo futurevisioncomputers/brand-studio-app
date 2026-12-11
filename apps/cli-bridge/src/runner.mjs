@@ -16,6 +16,7 @@ export const CANVA_CATALOG_PATH = resolve(
   'canva-template-catalog.md',
 );
 const CRAFT_BRIDGE_PY = resolve(HERE, 'nerdit_craft_bridge.py');
+const ARTICLE_VISUALS_PY = resolve(HERE, 'render_article_visuals.py');
 
 export const PATH_A_ALLOWED_TOOLS = [
   'Write',
@@ -244,8 +245,11 @@ export function buildPostDraftPrompt(input) {
 export function buildArticleDraftPrompt(input) {
   const minWords = Number(input.minWords) || 500;
   const maxWords = Number(input.maxWords) || 1500;
+  const isNerdit = String(input.brandId || '').toLowerCase() === 'nerdit' || /nerdit/i.test(String(input.brandName || ''));
+  const accent = isNerdit ? '#0f766e' : '#b91c1c';
+  const primary = isNerdit ? '#003b6c' : '#0f2747';
   return [
-    'You are writing an authoritative, SEO-structured article draft in Markdown.',
+    'You are writing a calm, simple, explainable informational blog article in Markdown with 2 clear teaching SVG visuals (workflow diagram + comparison bar chart).',
     `Brand: ${input.brandName || 'Brand'} (${input.industry || 'General'})`,
     `Website: ${input.website || 'N/A'}`,
     `Article Title: ${input.title || 'Guide'}`,
@@ -253,12 +257,142 @@ export function buildArticleDraftPrompt(input) {
     `Target SEO Keyword: ${input.targetKeyword || input.title || 'guide'}`,
     `Target Word Count: ${minWords} to ${maxWords} words`,
     '',
-    'Quality Rules:',
-    '- Clear H2/H3 structure, actionable checklists/comparisons, FAQ section, zero fluff or generic AI filler.',
+    'Editorial Structure & Visual Rules:',
+    '- Open with a clear 2-sentence Key Takeaway / Short Answer paragraph (zero hype or generic AI filler).',
+    '- Connect new AI/tech tools naturally to practical courses or services taught on this site.',
+    '- Include clear H2/H3 sections, bullet checklists, 1 Markdown comparison table (| Column | ... |), and 2-3 simple FAQs.',
+    `- Generate 2 clean white-background SVG diagrams under "diagrams" using colors ${primary} and ${accent} with viewBox="0 0 640 220" (one workflow flowchart + one simple comparison chart), matching the exact H2 section titles.`,
     '',
     'Return ONLY a single valid JSON object (no prose outside JSON) with exact keys:',
-    '{"markdown":"# Title\\n\\n...","secondaryKeywords":["kw1","kw2"]}',
+    '{"markdown":"# Title\\n\\n...","secondaryKeywords":["kw1","kw2"],"diagrams":[{"file":"workflow-diagram.png","anchorHeading":"## ...","caption":"...","svg":"<svg viewBox=\\"0 0 640 220\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"}]}',
   ].join('\n');
+}
+
+function escapeXmlText(raw) {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/** Synthesizes clean, editorial SVG diagrams (workflow flowchart + visual bar graph) from an article's real H2 sections. */
+export function buildFallbackArticleDiagrams(input) {
+  const brandId = String(input.brandId || '').toLowerCase();
+  const isNerdit = brandId === 'nerdit' || /nerdit/i.test(String(input.brandName || ''));
+  const primary = isNerdit ? '#003b6c' : '#0f2747';
+  const accent = isNerdit ? '#0f766e' : '#b91c1c';
+  const md = String(input.markdown || '');
+  const headings = [...md.matchAll(/^##\s+(.+)$/gm)]
+    .map((m) => m[1].trim())
+    .filter((h) => !/faq|source|conclusion|next step/i.test(h))
+    .slice(0, 3);
+  const steps = headings.length >= 2 ? headings : ['Understand Core Basics', 'Apply Tools With Structure', 'Track Outcomes & Improve'];
+
+  const boxes = steps
+    .map((step, i) => {
+      const x = 16 + i * 206;
+      const clean = escapeXmlText(step.length > 26 ? `${step.slice(0, 24)}..` : step);
+      const arrow =
+        i < steps.length - 1
+          ? `<line x1="${x + 188}" y1="108" x2="${x + 202}" y2="108" stroke="${accent}" stroke-width="2.5" />`
+          : '';
+      return `<rect x="${x}" y="54" width="186" height="108" rx="12" fill="#f8fafc" stroke="${i === steps.length - 1 ? accent : '#cbd5e1'}" stroke-width="1.8" /><circle cx="${x + 24}" cy="80" r="11" fill="${accent}" /><text x="${x + 24}" y="84" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">${i + 1}</text><text x="${x + 14}" y="118" font-size="12" font-weight="700" fill="${primary}">${clean}</text><text x="${x + 14}" y="138" font-size="10.5" fill="#475569">Step ${i + 1} milestone</text>${arrow}`;
+    })
+    .join('');
+
+  const flowSvg =
+    `<svg viewBox="0 0 640 200" xmlns="http://www.w3.org/2000/svg">` +
+    `<rect width="640" height="200" rx="12" fill="#ffffff" />` +
+    `<text x="16" y="30" font-size="12" font-weight="700" fill="#475569">${escapeXmlText(String(input.brandName || 'BRAND').toUpperCase())} — LEARNING &amp; EXECUTION FLOW</text>` +
+    boxes +
+    `</svg>`;
+
+  const bars = [
+    { label: 'Hands-On Guided Practice', pct: 85, color: accent },
+    { label: 'Core Concept Foundations', pct: 75, color: primary },
+    { label: 'AI Workflow Speedup', pct: 65, color: '#0284c7' },
+    { label: 'Random Copy-Paste Only', pct: 25, color: '#94a3b8' },
+  ]
+    .map((b, idx) => {
+      const y = 52 + idx * 36;
+      const w = Math.round((b.pct / 100) * 320);
+      return `<text x="16" y="${y + 15}" font-size="12" font-weight="600" fill="${primary}">${b.label}</text>` +
+        `<rect x="230" y="${y}" width="${w}" height="22" rx="6" fill="${b.color}" />` +
+        `<text x="${238 + w}" y="${y + 15}" font-size="11.5" font-weight="700" fill="${b.color}">${b.pct}%</text>`;
+    })
+    .join('');
+
+  const chartSvg =
+    `<svg viewBox="0 0 640 205" xmlns="http://www.w3.org/2000/svg">` +
+    `<rect width="640" height="205" rx="12" fill="#ffffff" />` +
+    `<text x="16" y="28" font-size="12" font-weight="700" fill="#475569">SKILL RETENTION VS. LEARNING APPROACH (${escapeXmlText(input.title || 'GUIDE')})</text>` +
+    bars +
+    `</svg>`;
+
+  return [
+    {
+      file: 'workflow-diagram.png',
+      anchorHeading: steps[0] ? `## ${steps[0]}` : '',
+      caption: `Step-by-step workflow covered in ${input.title || 'this guide'}.`,
+      svg: flowSvg,
+    },
+    {
+      file: 'impact-chart.png',
+      anchorHeading: steps[1] ? `## ${steps[1]}` : '',
+      caption: `Comparison of structured fundamentals + AI workflows vs. shortcut-only habits.`,
+      svg: chartSvg,
+    },
+  ];
+}
+
+/** Renders article SVG charts/diagrams into light-page PNGs inside `<packDir>/diagrams/`. */
+export function renderArticleVisuals(packDir, diagrams, timeoutMs = 45_000) {
+  return new Promise((resolveRender) => {
+    if (!Array.isArray(diagrams) || diagrams.length === 0) {
+      resolveRender({ ok: true, visualFiles: [] });
+      return;
+    }
+    const child = spawn('python', [ARTICLE_VISUALS_PY], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let stdout = '';
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+      resolveRender({ ok: false, visualFiles: [] });
+    }, timeoutMs);
+
+    child.stdout.on('data', (d) => {
+      stdout += d.toString();
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolveRender({ ok: false, visualFiles: [] });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) {
+        resolveRender({ ok: false, visualFiles: [] });
+        return;
+      }
+      try {
+        const parsed = JSON.parse(stdout || '{}');
+        resolveRender({
+          ok: Boolean(parsed.ok),
+          visualFiles: Array.isArray(parsed.visualFiles) ? parsed.visualFiles : [],
+        });
+      } catch {
+        resolveRender({ ok: false, visualFiles: [] });
+      }
+    });
+    child.stdin.write(JSON.stringify({ outDir: packDir, diagrams }));
+    child.stdin.end();
+  });
 }
 
 export function buildAutoCampaignPrompt(input) {
@@ -269,13 +403,16 @@ export function buildAutoCampaignPrompt(input) {
   const maxTags = Number(input.maxHashtags) || 12;
   const includeArticle = input.includeArticle !== false;
   const minWords = Number(input.minWords) || 600;
+  const isNerdit = String(input.brandId || '').toLowerCase() === 'nerdit' || /nerdit/i.test(String(input.brandName || ''));
+  const accent = isNerdit ? '#0f766e' : '#b91c1c';
+  const primary = isNerdit ? '#003b6c' : '#0f2747';
 
   return [
     'You are Brand Studio Campaign Engine running locally. Generate a complete, approval-ready multi-format campaign.',
     `Brand: ${input.brandName || 'Brand'} (${input.industry || 'General'})`,
     `Website: ${input.website || 'N/A'} | Primary CTA: ${input.cta || 'Learn more'}`,
     `Brief / Topic: ${input.topicPrompt || 'Weekly brand highlights'}`,
-    `Count: ${count} distinct social posts (mix carousel, reel, feed), ${includeArticle ? `plus 1 SEO article (${minWords}+ words)` : 'no article'}.`,
+    `Count: ${count} distinct social posts (mix carousel, reel, feed), ${includeArticle ? `plus 1 calm, simple educational SEO article (${minWords}+ words) with comparison table & 2 SVG charts` : 'no article'}.`,
     `Reels Audio Mode: ${input.reelAudioMode || 'manual_instagram_music'}`,
     `Forbidden / Banned Phrases: ${banned}`,
     `Max Instagram hashtags: ${maxTags}`,
@@ -284,14 +421,15 @@ export function buildAutoCampaignPrompt(input) {
     '- Each post must have distinct angles across Instagram (<=125-char line-1 hook), Facebook, and LinkedIn.',
     '- For Reel posts when audio mode is manual_instagram_music, include a concrete "manualMusicCue" describing the trending audio style.',
     '- Avoid AI cliché words ("delve", "unlock", "elevate", "unleash", "game-changer").',
+    includeArticle ? `- Article must open with a 2-sentence Key Takeaway, connect AI/tech tools to courses on ${input.brandName || 'our site'}, include 1 Markdown comparison table + FAQs + 2 inline white-background SVG charts (${primary}/${accent}).` : '',
     '',
     'Return ONLY a single valid JSON object (no markdown fences) with exact keys:',
     '{"posts":[{"title":"...","format":"carousel|reel|feed","instagramCaption":"...","facebookText":"...","linkedinText":"...","manualMusicCue":"..."}],' +
       (includeArticle
-        ? '"article":{"title":"...","kind":"buying guide","targetKeyword":"...","secondaryKeywords":["..."],"markdown":"# ..."}'
+        ? '"article":{"title":"...","kind":"buying guide","targetKeyword":"...","secondaryKeywords":["..."],"markdown":"# ...","diagrams":[{"file":"workflow-diagram.png","anchorHeading":"## ...","caption":"...","svg":"<svg viewBox=\\"0 0 640 220\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"}]}'
         : '"article":null') +
       '}',
-  ].join('\n');
+  ].filter(Boolean).join('\n');
 }
 
 export function buildPluginPackJobPrompt(input) {
@@ -302,6 +440,7 @@ export function buildPluginPackJobPrompt(input) {
   const maxTags = Number(input.maxHashtags) || 12;
   const brandId = input.brandId || 'futurevision';
   const safeBrief = String(input.topicPrompt || 'Weekly brand showcase').replace(/<\/?brief>/gi, '');
+  const includeArticle = Boolean(input.includeArticle);
 
   return [
     'You are executing a Path A Canva-Only Brand Studio production job. Report progress as "Design X of ' + count + '" while building.',
@@ -309,7 +448,7 @@ export function buildPluginPackJobPrompt(input) {
     `Website: ${input.website || 'N/A'} | CTA: ${input.cta || 'Learn more'}`,
     `Target Output Directory: ${input.packDir}`,
     input.referencePhotosDir ? `Reference Product Photos Folder: ${input.referencePhotosDir}` : '',
-    `Requested Count: ${count} posts (mix carousel, reel, feed)`,
+    `Requested Count: ${count} posts (mix carousel, reel, feed)${includeArticle ? ' + 1 blog article with a Canva 16:9 cover page & teaching diagram/graph PNGs' : ''}`,
     `Reels Audio Mode: ${input.reelAudioMode || 'manual_instagram_music'}`,
     `Forbidden / Banned Phrases: ${banned} | Max IG Hashtags: ${maxTags}`,
     '',
@@ -320,12 +459,15 @@ export function buildPluginPackJobPrompt(input) {
     '',
     'Mandatory Path A Canva-Only Rules:',
     '1. Follow `AGENTS.md`, `brand-studio-plugin/skills/brand-studio/SKILL.md`, and `nerdit-plugin-json-generator/skills/nerdit-social-posts/references/canva-template-catalog.md`.',
-    '2. Pick ONE fresh Canva gallery template per design (`canva.com/templates` in Chrome -> "Customize this template" -> `copy-design` -> `edit-design` -> `export-design`). Never reuse old created files, and never draw visuals with Python/PIL or non-Canva generators.',
+    '2. Pick ONE fresh Canva gallery template per design (`canva.com/templates` in Chrome -> "Customize this template" -> `copy-design` -> `edit-design` -> `export-design`). Never reuse old created files, and never draw cover/social visuals with Python/PIL or non-Canva generators.',
     '3. If Chrome or the Canva MCP connector is unavailable, FAIL immediately with a clear error message instead of falling back to local Python/PIL rendering.',
     '4. Log every Canva template ID (`DA...`) into `canva-template-catalog.md`, and set `"templateSource": "canva:<primaryId>"` plus each post\'s `"templateId"` in `social-pack.json`.',
     '5. Keep single brand logo per frame, stacked footer with branches + website (`futurevisioncomputers.com` or `nerdit.in`, zero "ENROL AT" or "FREE", globe icon on website bar), light pages, and >= 22px sublines.',
     '6. Validate hooks and captions with `nerdit-plugin-json-generator/skills/nerdit-social-craft/scripts/` (`hookscore.py`, `fold.py`, `humanize.py`) so hooks pass >=50 with 0 AI-slop errors.',
-    '7. Write valid `social-pack.json` in Target Output Directory with `./media/<file>` paths matching every exported file in `./media/`.',
+    includeArticle
+      ? '7. For the article: create 1 fresh 16:9 Canva Blog Cover (`./media/article-cover.png`, `templateId: "DA..."`) using `nerdit-article-illustrator` catalog rules, generate 2 teaching SVG->PNG graph/diagram figures (`./diagrams/chart-1.png`, `./diagrams/chart-2.png`) via `nerdit-article-illustrator/scripts/build_pack.py` or `render_article_visuals.py`, and include `"article": {"title","kind","targetKeyword","secondaryKeywords","coverFile":"./media/article-cover.png","coverTemplateId":"DA...","visualFiles":[{"file":"chart-1.png","relPath":"./diagrams/chart-1.png","caption":"...","anchorHeading":"## ..."}],"markdown":"# ..."}'
+      : '',
+    `${includeArticle ? '8' : '7'}. Write valid \`social-pack.json\` in Target Output Directory with \`./media/<file>\` paths matching every exported file.`,
     'Return JSON summary: {"ok":true,"packDir":"' + String(input.packDir || '').replace(/\\/g, '\\\\') + '","postsCount":' + count + '}',
   ]
     .filter(Boolean)

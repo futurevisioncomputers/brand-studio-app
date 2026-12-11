@@ -5,6 +5,7 @@ import {
   buildUtmUrl,
   extractMarkdownImages,
   filterSupportedArticleTargets,
+  istDayAndTime,
   toIstDatetimeLocalValue,
   toIstIsoString,
   toSlug,
@@ -57,6 +58,7 @@ export default function ArticlesPage() {
     publishArticleToSite,
     syndicateArticle,
     generateDailyArticle,
+    draftArticleWithCliVisuals,
     triggerGithubCrosspost,
     createPost,
     uploadMedia,
@@ -94,28 +96,15 @@ export default function ArticlesPage() {
     setCliBusy(true);
     setCliMsg('');
     try {
-      const res = await fetch(`${cliBridgeUrl.replace(/\/$/, '')}/draft-article`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          provider: cliBridgePreferredProvider === 'auto' ? undefined : cliBridgePreferredProvider,
-          brandName: brand.name,
-          industry: brand.industryLabel,
-          website: brand.website,
-          title: title.trim() || 'Untitled Guide',
-          kind,
-          targetKeyword: targetKeyword.trim() || title.trim(),
-          minWords: brand.creative.rulebook.articles.minWords,
-          maxWords: brand.creative.rulebook.articles.maxWords,
-        }),
+      const res = await draftArticleWithCliVisuals(brand.id, {
+        title: title.trim() || 'Untitled Guide',
+        kind,
+        targetKeyword: targetKeyword.trim() || title.trim(),
       });
-      const data = (await res.json()) as { ok?: boolean; provider?: string; markdown?: string; error?: string };
-      if (!res.ok || !data.ok) {
-        setCliMsg(data.error || 'AI helper failed to draft article.');
-      } else {
-        if (data.markdown) setMarkdown(data.markdown);
-        setCliMsg(`Drafted via local ${data.provider || 'AI'} helper.`);
-      }
+      setMarkdown(res.markdown);
+      setCliMsg(
+        `Drafted via local ${res.provider} CLI (${res.uploadedGraphsCount} graph/diagram PNGs + 5 related courses embedded). Attach a 16:9 Canva cover below before publishing.`,
+      );
     } catch (err) {
       setCliMsg(err instanceof Error ? err.message : 'Failed to reach AI helper.');
     } finally {
@@ -343,6 +332,53 @@ export default function ArticlesPage() {
     }
   }
 
+  async function handleGenerateDailyCliArticle() {
+    if (!brand || !cliBridgeOnline) return;
+    setDailyBusy(true);
+    setPubErr(null);
+    try {
+      const topicPool =
+        brand.dailyArticleTopics && brand.dailyArticleTopics.length > 0
+          ? brand.dailyArticleTopics
+          : [
+              brand.id === 'nerdit'
+                ? 'How New AI Tools Help Students Learn Coding & Python Faster'
+                : 'New AI Tools Every Student & Working Professional in Surat Should Learn',
+            ];
+      const usedSlugs = new Set(scoped.map((a) => a.slug));
+      const topic = topicPool.find((t) => !usedSlugs.has(toSlug(t))) || topicPool[0];
+      const drafted = await draftArticleWithCliVisuals(brand.id, {
+        title: topic,
+        kind: 'career roadmap',
+        targetKeyword: topic,
+        queueCanvaCover: true,
+      });
+      const istHHmm = /^\d{2}:\d{2}$/.test(brand.dailyArticleTimeIst || '') ? brand.dailyArticleTimeIst! : '10:00';
+      const todayIst = istDayAndTime(new Date().toISOString())?.dateKey || new Date().toISOString().slice(0, 10);
+      const slotIso = toIstIsoString(`${todayIst}T${istHHmm}`) || new Date().toISOString();
+      createArticle({
+        brandId: brand.id,
+        title: topic,
+        slug: toSlug(topic),
+        kind: 'career roadmap',
+        targetKeyword: topic,
+        secondaryKeywords: drafted.secondaryKeywords,
+        researchSources: brand.website ? [{ url: brand.website, quote: `${brand.name} reference` }] : [],
+        markdown: drafted.markdown,
+        status: 'proposed',
+        scheduledPublishAt: slotIso,
+        rulebookVersion: brand.creative.rulebook.version,
+      });
+      showToast({
+        message: `Generated "${topic}" via local CLI (${drafted.uploadedGraphsCount} graph/diagram PNGs + 5 related courses) & queued a 16:9 Canva cover request.`,
+      });
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Local CLI article generation failed.');
+    } finally {
+      setDailyBusy(false);
+    }
+  }
+
   async function handleCrosspostScheduler(mode: 'github' | 'local') {
     if (!brand) return;
     setCrosspostBusy(mode);
@@ -446,6 +482,15 @@ export default function ArticlesPage() {
             >
               <CalendarClock className="h-3.5 w-3.5" />
               {dailyBusy ? 'Generating…' : "Generate Today's Scheduled Article"}
+            </button>
+            <button
+              type="button"
+              disabled={dailyBusy || !cliBridgeOnline}
+              onClick={() => void handleGenerateDailyCliArticle()}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-45"
+            >
+              <Terminal className="h-3.5 w-3.5" />
+              {dailyBusy ? 'Generating…' : cliBridgeOnline ? 'Generate Daily via CLI (+ Graphs)' : 'CLI Daily (Offline)'}
             </button>
             {can('publish_article', brand.id) && (
               <>

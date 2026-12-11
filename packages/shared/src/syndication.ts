@@ -294,6 +294,148 @@ export function extractArticleSummary(article: Pick<BrandArticle, 'markdown' | '
   return candidate.replace(/[*_`[\]()]/g, '').slice(0, 155);
 }
 
+export interface RelatedCourseItem {
+  title: string;
+  url: string;
+  slug: string;
+  note: string;
+  keywords: readonly string[];
+}
+
+export const BRAND_COURSE_CATALOG: Record<string, readonly RelatedCourseItem[]> = {
+  nerdit: [
+    {
+      title: 'Foundation Course in Generative AI',
+      url: 'https://nerdit.in/course/foundation-course-in-generative-ai-1778312954780/preview',
+      slug: 'foundation-course-in-generative-ai-1778312954780',
+      note: 'Prompt engineering, GenAI workflows, and practical study automation.',
+      keywords: ['ai', 'genai', 'generative', 'agent', 'prompt', 'llm', 'rag'],
+    },
+    {
+      title: 'Python OOP Programming',
+      url: 'https://nerdit.in/course/python-oop-programming-1778144523584/preview',
+      slug: 'python-oop-programming-1778144523584',
+      note: 'Object-oriented Python foundations for clean backend & AI scripts.',
+      keywords: ['python', 'oop', 'coding', 'backend', 'script', 'developer'],
+    },
+    {
+      title: 'Machine Learning Fundamentals',
+      url: 'https://nerdit.in/course/machine-learning-fundamentals-1792397644108/preview',
+      slug: 'machine-learning-fundamentals-1792397644108',
+      note: 'Core ML models, feature preparation, and evaluation from scratch.',
+      keywords: ['ml', 'machine learning', 'ai', 'data', 'model', 'science'],
+    },
+    {
+      title: 'Python Flask REST API Development',
+      url: 'https://nerdit.in/course/python-flask-rest-api-development-from-basics-to-real-world-projects-1793087299597/preview',
+      slug: 'python-flask-rest-api-development-from-basics-to-real-world-projects-1793087299597',
+      note: 'Build and test production REST APIs with real backend projects.',
+      keywords: ['flask', 'api', 'rest', 'python', 'web', 'backend', 'project'],
+    },
+    {
+      title: 'Data Modelling, ETL & Data Warehousing',
+      url: 'https://nerdit.in/course/data-modelling-etl-data-warehousing-for-analysts-1791872050976/preview',
+      slug: 'data-modelling-etl-data-warehousing-for-analysts-1791872050976',
+      note: 'Structured data pipelines, SQL tables, and warehouse analytics.',
+      keywords: ['data', 'sql', 'etl', 'analytics', 'warehouse', 'database'],
+    },
+    {
+      title: 'Digital Marketing for Business Growth',
+      url: 'https://nerdit.in/course/digital-marketing-for-business-growth-1779177659694/preview',
+      slug: 'digital-marketing-for-business-growth-1779177659694',
+      note: 'Search Ads, SEO, conversion tracking, and practical growth strategy.',
+      keywords: ['marketing', 'seo', 'ads', 'search', 'growth', 'digital', 'business'],
+    },
+  ],
+  futurevision: [
+    {
+      title: 'Advanced Certificate in Python & Agentic AI',
+      url: 'https://futurevisioncomputers.com/pythonagentic-ai/',
+      slug: 'pythonagentic-ai',
+      note: 'Python fundamentals, APIs, RAG, and multi-agent AI automation in Surat.',
+      keywords: ['python', 'agentic', 'ai', 'rag', 'llm', 'coding', 'automation'],
+    },
+    {
+      title: 'Advanced Data Analytics',
+      url: 'https://futurevisioncomputers.com/data-analytics/',
+      slug: 'data-analytics',
+      note: 'SQL, Python analytics, dashboards, and business decision reporting.',
+      keywords: ['data', 'analytics', 'sql', 'ai', 'science', 'reporting'],
+    },
+    {
+      title: 'Advanced Excel & Power BI',
+      url: 'https://futurevisioncomputers.com/excel-powerbi/',
+      slug: 'excel-powerbi',
+      note: 'Interactive KPI dashboards, Power Query automation, and MIS reporting.',
+      keywords: ['excel', 'power bi', 'dashboard', 'reporting', 'office', 'business'],
+    },
+    {
+      title: 'Digital Marketing with Strategies & Business Automation',
+      url: 'https://futurevisioncomputers.com/digital-marketing-seo/',
+      slug: 'digital-marketing-seo',
+      note: 'SEO, Google Search Ads, Meta Ads, GA4 tracking & WhatsApp automation.',
+      keywords: ['seo', 'ads', 'digital', 'marketing', 'growth', 'business', 'surat'],
+    },
+    {
+      title: 'Advanced Graphic Designing with Gen AI',
+      url: 'https://futurevisioncomputers.com/graphic-designing/',
+      slug: 'graphic-designing',
+      note: 'Photoshop, Illustrator, Canva & Generative AI workflows for real creatives.',
+      keywords: ['graphic', 'design', 'canva', 'photoshop', 'illustrator', 'ai', 'creative'],
+    },
+    {
+      title: 'Frontend Development, MERN & AI UI/UX',
+      url: 'https://futurevisioncomputers.com/frontend-development/',
+      slug: 'frontend-development',
+      note: 'Modern React, Tailwind, MERN full-stack & AI UI workflows.',
+      keywords: ['frontend', 'web', 'react', 'mern', 'ui', 'ux', 'javascript'],
+    },
+  ],
+};
+
+/** Selects up to `maxCount` (default 5) verified brand courses ordered by relevance to article topic/body. */
+export function pickRelatedCoursesForArticle(
+  brandId: string,
+  topicText: string,
+  maxCount = 5,
+): RelatedCourseItem[] {
+  const catalog = BRAND_COURSE_CATALOG[String(brandId || '').toLowerCase()];
+  if (!catalog || catalog.length === 0) return [];
+  const hay = String(topicText || '').toLowerCase();
+  const scored = catalog.map((course, idx) => {
+    const score = course.keywords.reduce((acc, kw) => (hay.includes(kw) ? acc + 2 : acc), 0);
+    return { course, score, idx };
+  });
+  scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx));
+  return scored.slice(0, Math.max(1, Math.min(5, maxCount))).map((s) => s.course);
+}
+
+/** Appends or inserts a clean Related Courses section (up to 5 courses) inside Markdown if not already present. */
+export function injectRelatedCoursesMarkdown(
+  markdown: string,
+  brandId: string,
+  topicText: string,
+  maxCount = 5,
+): string {
+  const md = String(markdown || '').trim();
+  if (!md || /##\s+Related Courses/i.test(md)) return md;
+  const picks = pickRelatedCoursesForArticle(brandId, `${topicText}\n${md}`, maxCount);
+  if (picks.length === 0) return md;
+
+  const heading = brandId === 'nerdit' ? '## Related Courses on NerdIT (Free to Start)' : '## Related Courses at Future Vision Computers (Up to 5 Tracks)';
+  const section = [
+    heading,
+    '',
+    ...picks.map((c) => `- **[${c.title}](${c.url})** — ${c.note}`),
+  ].join('\n');
+
+  const faqMatch = md.match(/\n(##\s+(?:Frequently Asked Questions|FAQ|Common Questions))/i);
+  if (faqMatch && typeof faqMatch.index === 'number') {
+    return `${md.slice(0, faqMatch.index).trim()}\n\n${section}\n${md.slice(faqMatch.index)}`;
+  }
+  return `${md}\n\n${section}`;
+}
+
 /** Extracts the clean opening section (~maxWords) for excerpt syndication (WordPress/Blogger/Tumblr/Telegraph). */
 export function extractArticleOpeningMarkdown(markdown: string, maxWords = 240): string {
   const blocks = String(markdown || '')

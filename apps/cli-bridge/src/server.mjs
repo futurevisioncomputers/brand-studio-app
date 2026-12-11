@@ -11,6 +11,7 @@ import {
   WORKSPACE_ROOT,
   buildArticleDraftPrompt,
   buildAutoCampaignPrompt,
+  buildFallbackArticleDiagrams,
   buildPluginPackJobPrompt,
   buildPostDraftPrompt,
   detectAvailableProviders,
@@ -18,6 +19,7 @@ import {
   executeWorkspaceCliJob,
   parseCliJsonResponse,
   recordUsedCanvaTemplates,
+  renderArticleVisuals,
   resolvePathAProvider,
   resolveProvider,
   runNerditCraftAudit,
@@ -227,14 +229,29 @@ export function createCliBridgeServer(deps = {}) {
         }
 
         const markdown = String(parsed.markdown || '');
+        const brandSlug = String(body.brandId || body.brandName || 'brand')
+          .toLowerCase()
+          .replace(/[^a-z0-9-]+/g, '-') || 'brand';
+        const articlePackDir = resolve(packsRoot, 'cli-articles', `${brandSlug}-${Date.now().toString(36)}`);
+        const rawDiagrams = Array.isArray(parsed.diagrams) && parsed.diagrams.length > 0
+          ? parsed.diagrams
+          : buildFallbackArticleDiagrams({
+              brandId: body.brandId,
+              brandName: body.brandName,
+              title: body.title,
+              markdown,
+            });
+        const rendered = await renderArticleVisuals(articlePackDir, rawDiagrams);
         const craftAudit = await auditCraft({ articleMarkdown: markdown });
         sendJson(res, 200, {
           ok: true,
           provider,
+          packDir: articlePackDir,
           markdown,
           secondaryKeywords: Array.isArray(parsed.secondaryKeywords)
             ? parsed.secondaryKeywords.map((x) => String(x)).filter(Boolean)
             : [],
+          visualFiles: rendered.visualFiles,
           craftAudit,
         });
         return;
@@ -265,6 +282,24 @@ export function createCliBridgeServer(deps = {}) {
         const parsed = parseCliJsonResponse(raw);
         const posts = Array.isArray(parsed.posts) ? parsed.posts : [];
         const article = parsed.article && typeof parsed.article === 'object' ? parsed.article : null;
+        let articlePackDir = '';
+        let visualFiles = [];
+        if (article?.markdown) {
+          const brandSlug = String(body.brandId || body.brandName || 'brand')
+            .toLowerCase()
+            .replace(/[^a-z0-9-]+/g, '-') || 'brand';
+          articlePackDir = resolve(packsRoot, 'cli-articles', `${brandSlug}-${Date.now().toString(36)}`);
+          const rawDiagrams = Array.isArray(article.diagrams) && article.diagrams.length > 0
+            ? article.diagrams
+            : buildFallbackArticleDiagrams({
+                brandId: body.brandId,
+                brandName: body.brandName,
+                title: article.title || body.topicPrompt,
+                markdown: article.markdown,
+              });
+          const rendered = await renderArticleVisuals(articlePackDir, rawDiagrams);
+          visualFiles = rendered.visualFiles;
+        }
         const craftAudit = await auditCraft({
           posts,
           articleMarkdown: article?.markdown || '',
@@ -274,6 +309,8 @@ export function createCliBridgeServer(deps = {}) {
           provider,
           posts,
           article,
+          packDir: articlePackDir || undefined,
+          visualFiles,
           craftAudit,
         });
         return;
@@ -430,6 +467,13 @@ export function createCliBridgeServer(deps = {}) {
           if (typeof p?.coverFile === 'string' && p.coverFile.trim()) {
             fileRefs.add(p.coverFile.trim());
           }
+        }
+        if (typeof pack?.article?.coverFile === 'string' && pack.article.coverFile.trim()) {
+          fileRefs.add(pack.article.coverFile.trim());
+        }
+        for (const vf of Array.isArray(pack?.article?.visualFiles) ? pack.article.visualFiles : []) {
+          const rel = typeof vf === 'string' ? vf : vf?.relPath || (vf?.file ? `./diagrams/${vf.file}` : '');
+          if (rel && rel.trim()) fileRefs.add(rel.trim());
         }
         const files = [];
         for (const rel of fileRefs) {

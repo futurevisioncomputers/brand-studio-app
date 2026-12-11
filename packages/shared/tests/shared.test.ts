@@ -19,8 +19,10 @@ import {
   evaluateBrandArticleFacts,
   filterSupportedArticleTargets,
   formatSafeCsv,
+  injectRelatedCoursesMarkdown,
   markdownToSafeHtml,
   parseArticleMarkdownBlocks,
+  pickRelatedCoursesForArticle,
   buildRecycledPostDraft,
   buildUtmUrl,
   projectPublicBioData,
@@ -752,5 +754,20 @@ describe('Phase 2 ROI & Growth Engine Helpers', () => {
     expect(paidSnap.wasteSuggestions[0].action).toBe('pause');
     expect(paidSnap.wasteSuggestions[1].action).toBe('tighten_targeting');
     expect(paidSnap.estimatedMonthlyWaste).toBe(3600);
+
+    const nerditPicks = pickRelatedCoursesForArticle('nerdit', 'New AI Tools and Python Machine Learning', 5);
+    expect(nerditPicks).toHaveLength(5);
+    expect(nerditPicks[0].url).toContain('https://nerdit.in/course/');
+
+    const fvPicks = pickRelatedCoursesForArticle('futurevision', 'Python Agentic AI and Power BI', 5);
+    expect(fvPicks).toHaveLength(5);
+    expect(fvPicks[0].url).toContain('https://futurevisioncomputers.com/');
+
+    const sampleMd = '# Guide\n\nIntro\n\n| Track | Outcome |\n| --- | --- |\n| Python | Agents |\n\n## FAQ\n\nQuestion?';
+    const enrichedMd = injectRelatedCoursesMarkdown(sampleMd, 'futurevision', 'Python Agentic AI', 5);
+    expect(enrichedMd).toContain('## Related Courses at Future Vision Computers');
+    expect(enrichedMd.indexOf('## Related Courses')).toBeLessThan(enrichedMd.indexOf('## FAQ'));
+    const safeHtml = markdownToSafeHtml(enrichedMd);
+    expect(safeHtml).toContain('<table><thead><tr><th>Track</th>');
   });
 });
