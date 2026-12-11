@@ -9,10 +9,10 @@ import type { FetchLike } from './livePublisher';
 export const NVIDIA_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 
 export const NVIDIA_ARTICLE_MODELS: readonly { model: string; label: string }[] = [
-  { model: 'moonshotai/kimi-k3.1-pro', label: 'Kimi K3.1 Pro' },
-  { model: 'z-ai/glm-5.3-flash', label: 'GLM 5.3 Flash' },
-  { model: 'minimaxai/minimax-m3.1-flash', label: 'MiniMax M3.1 Flash' },
   { model: 'nvidia/nemotron-3-ultra-550b-a55b', label: 'Nemotron 3 Ultra' },
+  { model: 'moonshotai/kimi-k3.1-pro', label: 'Kimi K3.1 Pro' },
+  { model: 'minimaxai/minimax-m3.1-flash', label: 'MiniMax M3.1 Flash' },
+  { model: 'z-ai/glm-5.3-flash', label: 'GLM 5.3 Flash' },
 ];
 
 export interface ChatMessage {
@@ -139,7 +139,7 @@ export async function callNvidiaWithFallback(
       messages,
       temperature: opts.temperature ?? 0.5,
       maxTokens: opts.maxTokens ?? 4096,
-      timeoutMs: opts.timeoutMs ?? 25_000,
+      timeoutMs: opts.timeoutMs ?? 18_000,
       fetch: opts.fetch,
     });
     if (res.ok) {

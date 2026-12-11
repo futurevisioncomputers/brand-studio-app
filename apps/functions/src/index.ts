@@ -258,7 +258,7 @@ async function syncPublicBioDoc(brandId: string): Promise<{ slug: string; publis
 }
 
 /** Brand CRUD + creative rulebook endpoint (multi-tenant by brandId). */
-export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req, res) => {
+export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSeconds: 300, memory: '512MiB' }, async (req, res) => {
   try {
     if (req.method === 'POST' && req.body?.action === 'create') {
       await requireAction(req.headers.authorization, 'create_brand');
