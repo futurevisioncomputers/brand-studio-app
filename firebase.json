@@ -63,7 +63,7 @@
       "source": "apps/functions",
       "codebase": "brand-studio",
       "runtime": "nodejs22",
-      "predeploy": ["npm --workspace=@brand-studio/functions run build"],
+      "predeploy": ["npm --prefix packages/shared run build && npm --prefix apps/functions run build"],
       "ignore": ["node_modules", ".git", "tests"]
     }
   ],
