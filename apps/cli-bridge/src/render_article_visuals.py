@@ -40,6 +40,16 @@ def wrap_html(svg: str) -> tuple[str, int]:
     return doc, height
 
 
+def launch_chromium(pw):
+    last_err = None
+    for ch in ("chrome", "msedge", None):
+        try:
+            return pw.chromium.launch(channel=ch) if ch else pw.chromium.launch()
+        except Exception as err:
+            last_err = err
+    raise last_err
+
+
 def main() -> int:
     raw_in = sys.stdin.read()
     payload = json.loads(raw_in or "{}")
@@ -54,7 +64,7 @@ def main() -> int:
     results = []
 
     with sync_playwright() as pw:
-        browser = pw.chromium.launch()
+        browser = launch_chromium(pw)
         try:
             for idx, item in enumerate(diagrams[:4]):
                 svg = sanitize_svg(item.get("svg", ""))

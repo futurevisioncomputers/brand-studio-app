@@ -2203,7 +2203,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     captionsOverride?: DesignRequest['captions'];
     audioCueOverride?: string;
     onProgress?: (step: string) => void;
-  }): Promise<{ provider: string; postsCount: number; articlesCount: number; firstTitle?: string }> {
+  }): Promise<{ provider: string; postsCount: number; articlesCount: number; firstTitle?: string; firstMediaUrl?: string }> {
     const { brand } = opts;
     if (!cliBridgeOnline || !cliBridgeUrl) {
       throw new Error('Local CLI Bridge is offline. Start npm run cli-bridge first.');
@@ -2295,13 +2295,16 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const parsedPack = parsePluginSocialPack(loadData.pack, brand.id, brand, brandPosts);
     let importedCount = 0;
     let firstTitle = '';
+    let firstMediaUrl: string | undefined;
     for (const entry of parsedPack.entries) {
       const mediaUrls: string[] = [];
       for (const rel of entry.mediaFiles) {
         const cleanRel = normalizePackMediaPath(rel);
         const matched = fileMap.get(cleanRel) ?? fileMap.get(cleanRel.split('/').pop() || '');
         if (matched) {
-          mediaUrls.push(await uploadMedia(brand.id, matched));
+          const uploadedUrl = await uploadMedia(brand.id, matched);
+          mediaUrls.push(uploadedUrl);
+          if (!firstMediaUrl) firstMediaUrl = uploadedUrl;
         }
       }
       if (!firstTitle) firstTitle = entry.draft.title;
@@ -2362,7 +2365,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       });
       articlesCount = 1;
     }
-    return { provider: startData.provider || 'local', postsCount: importedCount, articlesCount, firstTitle };
+    return { provider: startData.provider || 'local', postsCount: importedCount, articlesCount, firstTitle, firstMediaUrl };
   }
 
   async function processDesignRequestWithPc(requestId: string, onProgress?: (step: string) => void): Promise<{ title: string }> {
@@ -2371,6 +2374,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const brand = brands.find((b) => b.id === reqItem.brandId);
     if (!brand) throw new Error('Brand not found for design request.');
 
+    const isArticleCoverReq = /^16:9 Canva Blog Cover:\s*/i.test(reqItem.topic);
     const topicHint = reqItem.targetKeyword
       ? `${reqItem.topic} (${reqItem.format}; search keyword: ${reqItem.targetKeyword})`
       : reqItem.topic;
@@ -2383,6 +2387,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       audioCueOverride: reqItem.audioCue,
       onProgress,
     });
+    if (isArticleCoverReq && packRes.firstMediaUrl) {
+      const cleanArtTitle = reqItem.topic.replace(/^16:9 Canva Blog Cover:\s*/i, '').trim().toLowerCase();
+      const targetArt = articles.find(
+        (a) => a.brandId === reqItem.brandId && a.title.trim().toLowerCase() === cleanArtTitle,
+      );
+      if (targetArt) {
+        updateArticle(targetArt.id, { coverImageUrl: packRes.firstMediaUrl });
+      }
+    }
     const nowIso = new Date().toISOString();
     setDesignRequests((prev) =>
       prev.map((d) => (d.id === requestId ? { ...d, status: 'completed', updatedAt: nowIso } : d)),
