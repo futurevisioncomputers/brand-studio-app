@@ -61,6 +61,11 @@ import {
 } from '../src/livePublisher';
 import { callNvidiaWithFallback, generateStructuredJsonWithCloudFallback } from '../src/llmProviders';
 import {
+  assertSafePublicWebsiteUrl,
+  runLiveConversionTrackingAudit,
+  syncBrandPaidAnalytics,
+} from '../src/paidAnalytics';
+import {
   backupPostsMediaToDrive,
   buildDailyScheduledArticle,
   buildDailyScheduledPost,
@@ -2082,5 +2087,108 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
       (async () => new Response('ok', { status: 200 })) as typeof fetch,
     );
     expect(webhookRes.status).toBe('sent');
+  });
+
+  it('scans live site conversion tags (Pixel/GTM/GA4) safely and syncs Meta Ads + Google Ads + GA4 ROAS with waste cuts', async () => {
+    const fv = SEED_BRANDS.find((b) => b.id === 'futurevision')!;
+    expect(() => assertSafePublicWebsiteUrl('http://127.0.0.1:8080')).toThrow(/Private or internal/i);
+    expect(() => assertSafePublicWebsiteUrl('http://169.254.169.254/latest/meta-data')).toThrow(/Private or internal/i);
+
+    const audit = await runLiveConversionTrackingAudit(
+      {
+        id: fv.id,
+        website: 'https://futurevisioncomputers.com',
+        paidAnalytics: { ga4PropertyId: '412345678', gtmContainerPath: 'accounts/1/containers/2' },
+      },
+      {
+        secret: {
+          ga4PropertyId: '412345678',
+          gtmContainerPath: 'accounts/1/containers/2',
+          googleAccessToken: 'g-tok',
+          updatedAt: '2026-12-11',
+        },
+        fetch: (async (url: string) => {
+          if (url.startsWith('https://futurevisioncomputers.com')) {
+            return new Response(
+              `<html><head><link rel="canonical" href="https://futurevisioncomputers.com"/><script>GTM-FV9988</script><script>fbq('init','778899001122')</script></head><body><a href="https://wa.me/919825771678">WA</a></body></html>`,
+              { status: 200 },
+            );
+          }
+          if (url.includes('/keyEvents')) return new Response(JSON.stringify({ keyEvents: [{ name: 'lead' }] }), { status: 200 });
+          if (url.includes('/versions:live')) return new Response(JSON.stringify({ tag: [{ name: 'Pixel' }, { name: 'GA4' }] }), { status: 200 });
+          return new Response('{}', { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    expect(audit.grade).toBe('A');
+    expect(audit.detected.gtmIds).toEqual(['GTM-FV9988']);
+    expect(audit.detected.metaPixelIds).toEqual(['778899001122']);
+
+    const snap = await syncBrandPaidAnalytics(
+      { id: fv.id, paidAnalytics: { currency: 'INR', wasteMinSpend: 500 } },
+      {
+        metaAdAccountId: 'act_999',
+        metaAccessToken: 'meta-ads-tok',
+        googleAdsCustomerId: '123-456-7890',
+        googleAdsDeveloperToken: 'dev-tok',
+        ga4PropertyId: '412345678',
+        googleAccessToken: 'g-tok',
+        updatedAt: '2026-12-11',
+      },
+      [],
+      {
+        periodDays: 30,
+        fetch: (async (url: string) => {
+          if (url.includes('/act_999/insights')) {
+            return new Response(
+              JSON.stringify({
+                data: [
+                  {
+                    campaign_id: 'mc-1',
+                    campaign_name: 'FV Python Cohort',
+                    spend: '4000',
+                    impressions: '20000',
+                    clicks: '400',
+                    actions: [{ action_type: 'lead', value: '10' }],
+                    action_values: [{ action_type: 'lead', value: '15000' }],
+                  },
+                  {
+                    campaign_id: 'mc-zero',
+                    campaign_name: 'Meta Cold Video Zero Conv',
+                    spend: '1200',
+                    impressions: '12000',
+                    clicks: '90',
+                  },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.includes('googleAds:search')) {
+            return new Response(
+              JSON.stringify({
+                results: [
+                  {
+                    campaign: { id: 'gc-1', name: 'Search Python Surat' },
+                    metrics: { costMicros: '2500000000', impressions: 8000, clicks: 200, conversions: 5, conversionsValue: 10000 },
+                  },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          if (url.includes('analyticsdata.googleapis.com')) {
+            return new Response(JSON.stringify({ rows: [{ metricValues: [{ value: '3200' }, { value: '48' }] }] }), { status: 200 });
+          }
+          return new Response('{}', { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    expect(snap.channels.length).toBe(2);
+    expect(snap.blended.totalSpend).toBe(7700);
+    expect(snap.blended.totalConversions).toBe(15);
+    expect(snap.blended.blendedRoas).toBe(3.25);
+    expect(snap.blended.totalSessions).toBe(3200);
+    expect(snap.wasteSuggestions[0].name).toBe('Meta Cold Video Zero Conv');
   });
 });

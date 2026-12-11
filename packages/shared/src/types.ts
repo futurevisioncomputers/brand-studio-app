@@ -301,6 +301,12 @@ export interface BrandProfile {
     configured?: boolean;
     lastSentAt?: string;
   };
+  /** Paid Ads, GA4 & Tag Manager native analytics configuration (secrets stay in integrationSecrets/paidAnalytics). */
+  paidAnalytics?: PaidAnalyticsConfig;
+  /** Latest website conversion tracking audit result (Meta Pixel, GA4, GTM, Google Ads, UTMs). */
+  latestTrackingAudit?: TrackingAuditResult;
+  /** Latest synced 30d channel spend, conversions, CPA, ROAS & wasted-spend suggestions. */
+  latestPaidSnapshot?: PaidPerformanceSnapshot;
   googleWorkspace?: GoogleWorkspaceConfig;
   /** When true, both 15-min auto-scheduler and Publish Now refuse to post for this brand. */
   publishingPaused?: boolean;
@@ -530,6 +536,109 @@ export interface MailCampaign {
   sentAt?: string;
   createdBy: string;
   createdAt: string;
+}
+
+export interface PaidAnalyticsConfig {
+  metaAdAccountId?: string;
+  metaConnected?: boolean;
+  googleAdsCustomerId?: string;
+  googleAdsConnected?: boolean;
+  ga4PropertyId?: string;
+  ga4Connected?: boolean;
+  gtmContainerId?: string;
+  gtmContainerPath?: string;
+  gtmConnected?: boolean;
+  currency?: string;
+  targetCpa?: number;
+  wasteMinSpend?: number;
+  updatedAt?: string;
+}
+
+export interface AdChannelMetrics {
+  channel: 'meta_ads' | 'google_ads' | 'ga4_organic_paid';
+  label: string;
+  spend: number;
+  impressions: number;
+  clicks: number;
+  conversions: number;
+  conversionValue: number;
+  cpa: number | null;
+  roas: number | null;
+}
+
+export interface AdCampaignPerformance {
+  id: string;
+  channel: 'meta_ads' | 'google_ads';
+  name: string;
+  type: 'campaign' | 'adset' | 'search_term';
+  spend: number;
+  impressions: number;
+  clicks: number;
+  conversions: number;
+  conversionValue: number;
+  cpa: number | null;
+}
+
+export interface WastedSpendSuggestion {
+  campaignId: string;
+  channel: 'meta_ads' | 'google_ads';
+  name: string;
+  type: 'campaign' | 'adset' | 'search_term';
+  spend: number;
+  clicks: number;
+  conversions: number;
+  action: 'pause' | 'tighten_targeting' | 'add_negative_keyword';
+  reason: string;
+  estimatedSavings: number;
+}
+
+export interface PaidPerformanceSnapshot {
+  brandId: string;
+  periodDays: 7 | 30 | 90;
+  currency: string;
+  generatedAt: string;
+  blended: {
+    totalSpend: number;
+    totalConversions: number;
+    totalConversionValue: number;
+    offlineConvertedEnquiries: number;
+    blendedCpa: number | null;
+    blendedRoas: number | null;
+    totalSessions?: number;
+    ga4KeyEvents?: number;
+  };
+  channels: AdChannelMetrics[];
+  wasteSuggestions: WastedSpendSuggestion[];
+  estimatedMonthlyWaste: number;
+  warnings: string[];
+}
+
+export interface TrackingAuditCheck {
+  id: string;
+  label: string;
+  passed: boolean;
+  detectedValue?: string;
+  detail: string;
+  severity: 'critical' | 'recommended';
+}
+
+export interface TrackingAuditResult {
+  brandId: string;
+  websiteUrl: string;
+  auditedAt: string;
+  score: number;
+  grade: 'A' | 'B' | 'C' | 'D';
+  detected: {
+    metaPixelIds: string[];
+    ga4Ids: string[];
+    gtmIds: string[];
+    googleAdsIds: string[];
+    hasCanonical: boolean;
+    hasWhatsappCta: boolean;
+    hasLeadForm: boolean;
+  };
+  checks: TrackingAuditCheck[];
+  recommendations: string[];
 }
 
 export type EnquiryStatus = 'new' | 'contacted' | 'converted' | 'lost';

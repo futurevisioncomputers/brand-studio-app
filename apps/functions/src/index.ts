@@ -116,6 +116,12 @@ import {
   resolveTrackedRedirect,
   verifyShopifyHmac,
 } from './phase2';
+import {
+  maskPaidAnalyticsSummary,
+  runLiveConversionTrackingAudit,
+  syncBrandPaidAnalytics,
+  type PaidAnalyticsSecret,
+} from './paidAnalytics';
 import { processDuePosts, type PublishAdapter } from './scheduler';
 
 if (!getApps().length) {
@@ -2572,6 +2578,123 @@ export const insightsApi = onRequest(
           campaign,
           errors: outcome.errors,
         });
+        return;
+      }
+
+      if (action === 'save-paid-analytics-config') {
+        await requireAction(req.headers.authorization, 'manage_connections', brandId);
+        const brandSnap = await db().doc(`brands/${brandId}`).get();
+        if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+        const existingBrand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+
+        const nowIso = new Date().toISOString();
+        const secretRef = db().doc(`brands/${brandId}/integrationSecrets/paidAnalytics`);
+        const [prevSnap, fbSnap, wsSecret] = await Promise.all([
+          secretRef.get(),
+          db().doc(`brands/${brandId}/socialSecrets/facebook`).get(),
+          loadGoogleWorkspaceSecret(brandId),
+        ]);
+        const prev = (prevSnap.exists ? prevSnap.data() : {}) as Partial<PaidAnalyticsSecret>;
+        const str = (v: unknown, fallback?: string) => (v !== undefined ? String(v || '').trim() : (fallback || ''));
+
+        const nextSecret: PaidAnalyticsSecret = {
+          ...(str(req.body?.metaAdAccountId, prev.metaAdAccountId) ? { metaAdAccountId: str(req.body?.metaAdAccountId, prev.metaAdAccountId) } : {}),
+          ...(str(req.body?.metaAccessToken, prev.metaAccessToken) ? { metaAccessToken: str(req.body?.metaAccessToken, prev.metaAccessToken) } : {}),
+          ...(str(req.body?.googleAdsCustomerId, prev.googleAdsCustomerId)
+            ? { googleAdsCustomerId: str(req.body?.googleAdsCustomerId, prev.googleAdsCustomerId) }
+            : {}),
+          ...(str(req.body?.googleAdsLoginCustomerId, prev.googleAdsLoginCustomerId)
+            ? { googleAdsLoginCustomerId: str(req.body?.googleAdsLoginCustomerId, prev.googleAdsLoginCustomerId) }
+            : {}),
+          ...(str(req.body?.googleAdsDeveloperToken, prev.googleAdsDeveloperToken)
+            ? { googleAdsDeveloperToken: str(req.body?.googleAdsDeveloperToken, prev.googleAdsDeveloperToken) }
+            : {}),
+          ...(str(req.body?.ga4PropertyId, prev.ga4PropertyId) ? { ga4PropertyId: str(req.body?.ga4PropertyId, prev.ga4PropertyId) } : {}),
+          ...(str(req.body?.gtmContainerId, prev.gtmContainerId) ? { gtmContainerId: str(req.body?.gtmContainerId, prev.gtmContainerId) } : {}),
+          ...(str(req.body?.gtmContainerPath, prev.gtmContainerPath)
+            ? { gtmContainerPath: str(req.body?.gtmContainerPath, prev.gtmContainerPath) }
+            : {}),
+          ...(str(req.body?.googleRefreshToken, prev.googleRefreshToken)
+            ? { googleRefreshToken: str(req.body?.googleRefreshToken, prev.googleRefreshToken) }
+            : {}),
+          ...(str(req.body?.googleClientId, prev.googleClientId)
+            ? { googleClientId: str(req.body?.googleClientId, prev.googleClientId) }
+            : {}),
+          ...(str(req.body?.googleClientSecret, prev.googleClientSecret)
+            ? { googleClientSecret: str(req.body?.googleClientSecret, prev.googleClientSecret) }
+            : {}),
+          ...(prev.googleAccessToken ? { googleAccessToken: prev.googleAccessToken } : {}),
+          ...(prev.googleExpiresAt ? { googleExpiresAt: prev.googleExpiresAt } : {}),
+          updatedAt: nowIso,
+        };
+        await secretRef.set(nextSecret, { merge: true });
+
+        const targetCpa = Number(req.body?.targetCpa ?? existingBrand.paidAnalytics?.targetCpa ?? 0) || undefined;
+        const wasteMinSpend = Number(req.body?.wasteMinSpend ?? existingBrand.paidAnalytics?.wasteMinSpend ?? 500) || 500;
+        const currency = String(req.body?.currency || existingBrand.paidAnalytics?.currency || 'INR').trim().toUpperCase();
+
+        const summary = maskPaidAnalyticsSummary(
+          { ...existingBrand.paidAnalytics, currency, targetCpa, wasteMinSpend },
+          nextSecret,
+          Boolean(fbSnap.exists && (fbSnap.data() as { accessToken?: string })?.accessToken),
+          Boolean(wsSecret && (wsSecret.accessToken || wsSecret.refreshToken)),
+        );
+        await brandSnap.ref.update({ paidAnalytics: summary, updatedAt: nowIso });
+        res.status(200).json({ ok: true, paidAnalytics: summary });
+        return;
+      }
+
+      if (action === 'run-tracking-audit') {
+        await requireAction(req.headers.authorization, 'view_reports', brandId);
+        const [brandSnap, secretSnap, wsSecret] = await Promise.all([
+          db().doc(`brands/${brandId}`).get(),
+          db().doc(`brands/${brandId}/integrationSecrets/paidAnalytics`).get(),
+          loadGoogleWorkspaceSecret(brandId),
+        ]);
+        if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+        const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+        const secret = secretSnap.exists ? (secretSnap.data() as PaidAnalyticsSecret) : null;
+        const audit = await runLiveConversionTrackingAudit(brand, {
+          secret,
+          googleWorkspaceFallback: wsSecret,
+          onPaidGoogleRefresh: async (patch) => {
+            await db().doc(`brands/${brandId}/integrationSecrets/paidAnalytics`).set(patch, { merge: true });
+          },
+        });
+        await brandSnap.ref.update({ latestTrackingAudit: audit, updatedAt: new Date().toISOString() });
+        res.status(200).json({ ok: true, audit });
+        return;
+      }
+
+      if (action === 'sync-paid-analytics') {
+        await requireAction(req.headers.authorization, 'view_reports', brandId);
+        const daysNum = Number(req.body?.periodDays || 30);
+        const periodDays: 7 | 30 | 90 = daysNum === 7 ? 7 : daysNum === 90 ? 90 : 30;
+        const [brandSnap, secretSnap, fbSnap, wsSecret, enqSnap] = await Promise.all([
+          db().doc(`brands/${brandId}`).get(),
+          db().doc(`brands/${brandId}/integrationSecrets/paidAnalytics`).get(),
+          db().doc(`brands/${brandId}/socialSecrets/facebook`).get(),
+          loadGoogleWorkspaceSecret(brandId),
+          db().collection('enquiries').where('brandId', '==', brandId).get(),
+        ]);
+        if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+        const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+        const rawSecret = secretSnap.exists ? (secretSnap.data() as PaidAnalyticsSecret) : { updatedAt: new Date().toISOString() };
+        const fbTok = fbSnap.exists ? String((fbSnap.data() as { accessToken?: string })?.accessToken || '') : '';
+        const effectiveSecret: PaidAnalyticsSecret = {
+          ...rawSecret,
+          ...(rawSecret.metaAdAccountId && !rawSecret.metaAccessToken && fbTok ? { metaAccessToken: fbTok } : {}),
+        };
+        const enquiries = enqSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Enquiry, 'id'>) }));
+        const snapshot = await syncBrandPaidAnalytics(brand, effectiveSecret, enquiries, {
+          periodDays,
+          googleWorkspaceFallback: wsSecret,
+          onPaidGoogleRefresh: async (patch) => {
+            await db().doc(`brands/${brandId}/integrationSecrets/paidAnalytics`).set(patch, { merge: true });
+          },
+        });
+        await brandSnap.ref.update({ latestPaidSnapshot: snapshot, updatedAt: new Date().toISOString() });
+        res.status(200).json({ ok: true, snapshot });
         return;
       }
 

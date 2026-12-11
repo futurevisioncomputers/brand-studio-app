@@ -769,5 +769,15 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getAllByText(/GoDaddy Domain SMTP/i).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole('tab', { name: /^System$/i }));
     expect(screen.getByText(/NVIDIA NIM Free Key Active/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: /Ads & Tracking/i }));
+    fireEvent.change(screen.getByLabelText(/^Meta Ad Account ID$/i), { target: { value: 'act_55501' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Ads & Tracking settings/i }));
+    expect(await screen.findByText(/Saved Ads & Tracking config/i)).toBeInTheDocument();
+
+    fireEvent.click(within(nav).getByRole('button', { name: /^Results$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Audit Website Tracking/i }));
+    expect(await screen.findByText(/Grade B \(75%\)/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Sync \d+d Ad Spend & ROAS/i }));
+    expect(await screen.findByText(/Generic Awareness AdSet/i)).toBeInTheDocument();
   });
 });

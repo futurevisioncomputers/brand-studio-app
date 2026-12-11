@@ -27,8 +27,10 @@ import {
   RefreshCw,
   Repeat2,
   Send,
+  ShieldCheck,
   Sparkles,
   Table2,
+  TrendingUp,
   UserPlus,
 } from 'lucide-react';
 import { PLATFORM_DISPLAY_META } from '../components/SocialPlatformBadge';
@@ -62,6 +64,8 @@ export default function ReportsPage() {
     upsertSubscribers,
     toggleSubscriberStatus,
     sendNewsletterCampaign,
+    runTrackingAudit,
+    syncPaidAnalytics,
     setActiveTab,
     setSettingsSection,
   } = useStudio();
@@ -70,7 +74,7 @@ export default function ReportsPage() {
   const [selectedMonth, setSelectedMonth] = useState(() => istMonthKeyOffset(0));
   const [periodDays, setPeriodDays] = useState<7 | 30 | 90>(30);
   const [rankBy, setRankBy] = useState<'rewards' | 'reach'>('rewards');
-  const [busyAction, setBusyAction] = useState<'sync' | 'snapshot' | 'sheets' | null>(null);
+  const [busyAction, setBusyAction] = useState<'sync' | 'snapshot' | 'sheets' | 'audit' | 'paid' | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -831,6 +835,223 @@ export default function ReportsPage() {
           </div>
         </div>
       )}
+
+      {/* Native Paid Ads ROAS, Wasted-Spend Cuts & Conversion Tracking Audit ($0/mo built-in) */}
+      <div className="rounded-3xl border border-stone-200 bg-white p-6 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
+              <TrendingUp className="h-5 w-5 text-teal-700" /> Paid Ads ROAS, Wasted Spend &amp; Conversion Tracking Audit
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Native spend, CPA, ROAS across Meta/Google Ads + live Pixel/GA4/GTM website scan — replaces paid analytics plugins.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 print:hidden">
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={async () => {
+                setBusyAction('audit');
+                setErrorMsg(null);
+                try {
+                  const res = await runTrackingAudit(brand.id);
+                  showToast({ message: `Tracking Audit Grade ${res.grade} (${res.score}%) on ${res.websiteUrl}.` });
+                } catch (err) {
+                  setErrorMsg(err instanceof Error ? err.message : 'Tracking audit failed.');
+                } finally {
+                  setBusyAction(null);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-stone-50 disabled:opacity-50"
+            >
+              <ShieldCheck className="h-4 w-4 text-teal-700" />
+              {busyAction === 'audit' ? 'Auditing…' : 'Audit Website Tracking'}
+            </button>
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={async () => {
+                setBusyAction('paid');
+                setErrorMsg(null);
+                try {
+                  const snap = await syncPaidAnalytics(brand.id, periodDays);
+                  showToast({
+                    message: `Synced ${snap.periodDays}d paid performance (${snap.currency} ${snap.blended.totalSpend} spend).`,
+                  });
+                } catch (err) {
+                  setErrorMsg(err instanceof Error ? err.message : 'Paid analytics sync failed.');
+                } finally {
+                  setBusyAction(null);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${busyAction === 'paid' ? 'animate-spin' : ''}`} />
+              {busyAction === 'paid' ? 'Syncing…' : `Sync ${periodDays}d Ad Spend & ROAS`}
+            </button>
+            {canManageSettings && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsSection('analytics');
+                  setActiveTab('settings');
+                }}
+                className="rounded-xl border border-stone-300 bg-stone-50 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-stone-100"
+              >
+                Setup IDs
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid gap-6 lg:grid-cols-2">
+          {/* Blended Spend / CPA / ROAS + Wasted Spend Cut List */}
+          <div className="rounded-2xl border border-stone-200 bg-stone-50/70 p-4 space-y-4">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                Blended Channel Spend, CPA &amp; ROAS ({brand.latestPaidSnapshot?.periodDays ?? periodDays}d)
+              </p>
+              {brand.latestPaidSnapshot && (
+                <span className="text-[11px] font-semibold text-slate-500">
+                  Offline Won Leads: {brand.latestPaidSnapshot.blended.offlineConvertedEnquiries}
+                </span>
+              )}
+            </div>
+
+            {!brand.latestPaidSnapshot ? (
+              <p className="text-xs text-slate-600">
+                Click <strong>Sync {periodDays}d Ad Spend &amp; ROAS</strong> above after saving your Meta Ad Account / GA4 ID in Settings.
+              </p>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  <div className="rounded-xl bg-white p-2.5 border border-stone-200">
+                    <p className="text-slate-500">Total Spend</p>
+                    <p className="mt-0.5 text-sm font-black text-slate-900">
+                      {brand.latestPaidSnapshot.currency} {brand.latestPaidSnapshot.blended.totalSpend.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-white p-2.5 border border-stone-200">
+                    <p className="text-slate-500">Conversions</p>
+                    <p className="mt-0.5 text-sm font-black text-slate-900">
+                      {brand.latestPaidSnapshot.blended.totalConversions}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-white p-2.5 border border-stone-200">
+                    <p className="text-slate-500">Blended CPA</p>
+                    <p className="mt-0.5 text-sm font-black text-slate-900">
+                      {brand.latestPaidSnapshot.blended.blendedCpa !== null
+                        ? `${brand.latestPaidSnapshot.currency} ${brand.latestPaidSnapshot.blended.blendedCpa}`
+                        : '—'}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-white p-2.5 border border-stone-200">
+                    <p className="text-slate-500">Blended ROAS</p>
+                    <p className="mt-0.5 text-sm font-black text-emerald-700">
+                      {brand.latestPaidSnapshot.blended.blendedRoas !== null
+                        ? `${brand.latestPaidSnapshot.blended.blendedRoas}x`
+                        : '—'}
+                    </p>
+                  </div>
+                </div>
+
+                {brand.latestPaidSnapshot.channels.length > 0 && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-stone-200 text-slate-500">
+                          <th className="py-1.5 pr-2 font-bold">Channel</th>
+                          <th className="py-1.5 pr-2 font-bold">Spend</th>
+                          <th className="py-1.5 pr-2 font-bold">Conv</th>
+                          <th className="py-1.5 pr-2 font-bold">CPA</th>
+                          <th className="py-1.5 font-bold">ROAS</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {brand.latestPaidSnapshot.channels.map((ch) => (
+                          <tr key={ch.channel} className="border-b border-stone-100">
+                            <td className="py-1.5 pr-2 font-bold text-slate-900">{ch.label}</td>
+                            <td className="py-1.5 pr-2">{ch.spend.toLocaleString()}</td>
+                            <td className="py-1.5 pr-2">{ch.conversions}</td>
+                            <td className="py-1.5 pr-2">{ch.cpa ?? '—'}</td>
+                            <td className="py-1.5 font-bold text-emerald-700">{ch.roas !== null ? `${ch.roas}x` : '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {brand.latestPaidSnapshot.wasteSuggestions.length > 0 && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 space-y-1.5 text-xs">
+                    <p className="font-extrabold text-rose-950">
+                      Wasted Spend to Cut (Est. {brand.latestPaidSnapshot.currency}{' '}
+                      {brand.latestPaidSnapshot.estimatedMonthlyWaste}/mo savings)
+                    </p>
+                    {brand.latestPaidSnapshot.wasteSuggestions.slice(0, 4).map((w) => (
+                      <div key={w.campaignId} className="flex items-start justify-between gap-2 text-rose-900">
+                        <span>
+                          <strong>{w.name}</strong> — {w.reason}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[10px] font-extrabold uppercase text-rose-800 border border-rose-200">
+                          {w.action.replace(/_/g, ' ')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* Conversion Tracking Audit Card */}
+          <div className="rounded-2xl border border-stone-200 bg-stone-50/70 p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                Conversion Tracking Audit (Pixel, GA4 &amp; GTM)
+              </p>
+              {brand.latestTrackingAudit && (
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-xs font-extrabold ${
+                    brand.latestTrackingAudit.grade === 'A'
+                      ? 'bg-emerald-100 text-emerald-900'
+                      : brand.latestTrackingAudit.grade === 'B'
+                        ? 'bg-teal-100 text-teal-900'
+                        : 'bg-amber-100 text-amber-900'
+                  }`}
+                >
+                  Grade {brand.latestTrackingAudit.grade} ({brand.latestTrackingAudit.score}%)
+                </span>
+              )}
+            </div>
+
+            {!brand.latestTrackingAudit ? (
+              <p className="text-xs text-slate-600">
+                Click <strong>Audit Website Tracking</strong> to inspect {brand.website || 'your site'} for Meta Pixel, GTM container, GA4 tags &amp; conversion capture paths.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {brand.latestTrackingAudit.checks.map((chk) => (
+                  <div key={chk.id} className="flex items-start justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs border border-stone-200">
+                    <div>
+                      <p className="font-bold text-slate-900">{chk.label}</p>
+                      <p className="text-[11px] text-slate-600">{chk.detail}</p>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                        chk.passed ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                      }`}
+                    >
+                      {chk.passed ? 'PASS' : chk.severity === 'critical' ? 'FIX NOW' : 'MISSING'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
 
       {/* Mailchimp-style Domain Mailing & Newsletter Hub */}
       {canManageSettings && (

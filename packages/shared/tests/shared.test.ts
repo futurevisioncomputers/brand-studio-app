@@ -9,10 +9,12 @@ import {
   SEED_TRACKED_LINKS,
   SEED_USERS,
   aggregatePostInsights,
+  analyzeWebsiteTrackingHtml,
   buildArticleSyndicationKit,
   buildMonthlyReportSnapshot,
   cleanApprovedFactLines,
   computeAttributedReport,
+  computeBlendedPaidSummary,
   detectReferrerChannel,
   evaluateBrandArticleFacts,
   filterSupportedArticleTargets,
@@ -657,5 +659,97 @@ describe('Phase 2 ROI & Growth Engine Helpers', () => {
     expect(csv.startsWith('\uFEFF')).toBe(true);
     expect(csv).toContain("'=SUM(A1:A2)");
     expect(csv).toContain('"Hello, ""World"""');
+  });
+
+  it('audits live conversion tracking HTML (Pixel, GA4, GTM, AW) and flags non-converting wasted ad spend', () => {
+    const html = `<!doctype html><html><head>
+      <link rel="canonical" href="https://futurevisioncomputers.com/" />
+      <script async src="https://www.googletagmanager.com/gtag/js?id=G-FV1234567"></script>
+      <script>fbq('init', '123456789012345');</script>
+      <script>gtag('config', 'AW-987654321');</script>
+    </head><body><a href="https://wa.me/919825771678">Chat</a><form><input name="phone"/></form></body></html>`;
+
+    const fullAudit = analyzeWebsiteTrackingHtml('futurevision', 'https://futurevisioncomputers.com', html, {
+      ga4ApiKeyEvents: 2,
+      gtmTagCount: 4,
+    });
+    expect(fullAudit.grade).toBe('A');
+    expect(fullAudit.score).toBe(100);
+    expect(fullAudit.detected.ga4Ids).toEqual(['G-FV1234567']);
+    expect(fullAudit.detected.metaPixelIds).toEqual(['123456789012345']);
+    expect(fullAudit.detected.googleAdsIds).toEqual(['AW-987654321']);
+
+    const poorAudit = analyzeWebsiteTrackingHtml('shaurya-creation', 'https://example.com', '<html><body><h1>Hi</h1></body></html>');
+    expect(poorAudit.grade).toBe('D');
+    expect(poorAudit.recommendations.length).toBeGreaterThanOrEqual(3);
+
+    const paidSnap = computeBlendedPaidSummary(
+      {
+        id: 'futurevision',
+        paidAnalytics: { currency: 'INR', targetCpa: 400, wasteMinSpend: 500 },
+      },
+      30,
+      [
+        {
+          channel: 'meta_ads',
+          label: 'Meta Ads',
+          spend: 10000,
+          impressions: 50000,
+          clicks: 900,
+          conversions: 20,
+          conversionValue: 45000,
+          cpa: 500,
+          roas: 4.5,
+        },
+      ],
+      [
+        {
+          id: 'c-good',
+          channel: 'meta_ads',
+          name: 'Python Leads Surat',
+          type: 'campaign',
+          spend: 6000,
+          impressions: 20000,
+          clicks: 500,
+          conversions: 19,
+          conversionValue: 43000,
+          cpa: 315.79,
+        },
+        {
+          id: 'c-waste',
+          channel: 'meta_ads',
+          name: 'Broad Generic Reach',
+          type: 'campaign',
+          spend: 2400,
+          impressions: 18000,
+          clicks: 250,
+          conversions: 0,
+          conversionValue: 0,
+          cpa: null,
+        },
+        {
+          id: 'c-highcpa',
+          channel: 'google_ads',
+          name: 'Expensive Broad KW',
+          type: 'search_term',
+          spend: 1600,
+          impressions: 12000,
+          clicks: 150,
+          conversions: 1,
+          conversionValue: 2000,
+          cpa: 1600,
+        },
+      ],
+      [{ ...SEED_ENQUIRIES[0], brandId: 'futurevision', status: 'converted', createdAt: '2026-12-08T10:00:00Z' }],
+      { nowIso: '2026-12-11T10:00:00Z' },
+    );
+
+    expect(paidSnap.blended.totalSpend).toBe(10000);
+    expect(paidSnap.blended.blendedCpa).toBe(500);
+    expect(paidSnap.blended.blendedRoas).toBe(4.5);
+    expect(paidSnap.wasteSuggestions.map((w) => w.campaignId)).toEqual(['c-waste', 'c-highcpa']);
+    expect(paidSnap.wasteSuggestions[0].action).toBe('pause');
+    expect(paidSnap.wasteSuggestions[1].action).toBe('tighten_targeting');
+    expect(paidSnap.estimatedMonthlyWaste).toBe(3600);
   });
 });

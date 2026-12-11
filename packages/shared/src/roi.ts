@@ -1,9 +1,12 @@
 import { toSlug } from './validation';
 import type {
+  AdCampaignPerformance,
+  AdChannelMetrics,
   BrandArticle,
   BrandProfile,
   Enquiry,
   MediaMeta,
+  PaidPerformanceSnapshot,
   PublicBioData,
   ReportSnapshot,
   ReportTopPost,
@@ -13,6 +16,9 @@ import type {
   SocialPlatform,
   SocialPost,
   TrackedLink,
+  TrackingAuditCheck,
+  TrackingAuditResult,
+  WastedSpendSuggestion,
 } from './types';
 
 /** Builds a clean UTM-tagged URL for campaign/post attribution. */
@@ -697,5 +703,247 @@ export function computeAttributedReport(
     expiringTokens,
     expiredTokens,
     alerts,
+  };
+}
+
+/**
+ * Pure Website Conversion-Tracking Auditor: scans HTML for Meta Pixel, GTM, GA4,
+ * Google Ads tags, canonical tags, WhatsApp/lead forms, and grades tracking readiness (A-D).
+ */
+export function analyzeWebsiteTrackingHtml(
+  brandId: string,
+  websiteUrl: string,
+  html: string,
+  opts: {
+    ga4ApiKeyEvents?: number;
+    gtmTagCount?: number;
+    nowIso?: string;
+  } = {},
+): TrackingAuditResult {
+  const source = String(html || '');
+  const nowIso = opts.nowIso ?? new Date().toISOString();
+
+  const matchAllUnique = (re: RegExp): string[] => {
+    const out: string[] = [];
+    for (const m of source.matchAll(re)) {
+      const val = String(m[1] || m[0] || '').trim();
+      if (val && !out.includes(val)) out.push(val);
+    }
+    return out;
+  };
+
+  const metaPixelIds = matchAllUnique(/fbq\(\s*['"]init['"]\s*,\s*['"](\d{8,20})['"]/gi);
+  if (metaPixelIds.length === 0) {
+    const noscriptMatches = matchAllUnique(/facebook\.com\/tr\?id=(\d{8,20})/gi);
+    for (const id of noscriptMatches) metaPixelIds.push(id);
+  }
+  const ga4Ids = matchAllUnique(/\b(G-[A-Z0-9]{6,14})\b/g);
+  const gtmIds = matchAllUnique(/\b(GTM-[A-Z0-9]{4,12})\b/g);
+  const googleAdsIds = matchAllUnique(/\b(AW-\d{6,14})\b/g);
+  const hasFbeventsScript = /connect\.facebook\.net\/[^"'\s]*fbevents\.js/i.test(source);
+  const hasGtagScript = /googletagmanager\.com\/gtag\/js/i.test(source);
+  const hasCanonical = /<link[^>]+rel=['"]canonical['"]/i.test(source);
+  const hasWhatsappCta = /wa\.me\/|api\.whatsapp\.com\/send/i.test(source);
+  const hasLeadForm = /<form[\s>]/i.test(source) || /\/api\/submitEnquiry/i.test(source);
+
+  const checks: TrackingAuditCheck[] = [
+    {
+      id: 'gtm_or_ga4',
+      label: 'GA4 / Google Tag Manager Installed',
+      passed: gtmIds.length > 0 || ga4Ids.length > 0 || hasGtagScript,
+      detectedValue: [...gtmIds, ...ga4Ids].join(', ') || undefined,
+      severity: 'critical',
+      detail:
+        gtmIds.length > 0 || ga4Ids.length > 0
+          ? `Found ${[...gtmIds, ...ga4Ids].join(', ')} in live HTML.`
+          : 'No GTM container (GTM-...) or GA4 measurement ID (G-...) found in HTML.',
+    },
+    {
+      id: 'meta_pixel',
+      label: 'Meta Pixel (`fbq` init)',
+      passed: metaPixelIds.length > 0 || hasFbeventsScript,
+      detectedValue: metaPixelIds.join(', ') || (hasFbeventsScript ? 'fbevents.js' : undefined),
+      severity: 'recommended',
+      detail:
+        metaPixelIds.length > 0
+          ? `Detected Meta Pixel ID(s): ${metaPixelIds.join(', ')}.`
+          : 'Meta Pixel not detected directly in HTML (add via GTM or site header before running Meta conversion ads).',
+    },
+    {
+      id: 'google_ads_tag',
+      label: 'Google Ads Conversion Tag (`AW-...`)',
+      passed: googleAdsIds.length > 0 || (typeof gtmIds.length === 'number' && gtmIds.length > 0),
+      detectedValue: googleAdsIds.join(', ') || undefined,
+      severity: 'recommended',
+      detail:
+        googleAdsIds.length > 0
+          ? `Found Google Ads tag(s): ${googleAdsIds.join(', ')}.`
+          : gtmIds.length > 0
+            ? 'Verify AW-... Google Ads tag is published inside your GTM container.'
+            : 'No Google Ads conversion tag (`AW-...`) or GTM container found.',
+    },
+    {
+      id: 'lead_capture_path',
+      label: 'Trackable Lead Capture (Form or WhatsApp CTA)',
+      passed: hasWhatsappCta || hasLeadForm,
+      severity: 'critical',
+      detail:
+        hasWhatsappCta || hasLeadForm
+          ? 'Found interactive lead form or WhatsApp click-to-chat path on landing page.'
+          : 'No <form> or WhatsApp CTA found on the landing page — conversions may silently drop.',
+    },
+    {
+      id: 'seo_canonical',
+      label: 'Canonical URL Tag Present',
+      passed: hasCanonical,
+      severity: 'recommended',
+      detail: hasCanonical ? 'Canonical link tag found.' : 'Missing <link rel="canonical"> tag.',
+    },
+  ];
+
+  if (typeof opts.ga4ApiKeyEvents === 'number') {
+    checks.push({
+      id: 'ga4_key_events',
+      label: 'GA4 Key Events Configured (API)',
+      passed: opts.ga4ApiKeyEvents > 0,
+      detectedValue: `${opts.ga4ApiKeyEvents} key event(s)`,
+      severity: 'critical',
+      detail:
+        opts.ga4ApiKeyEvents > 0
+          ? `GA4 API reports ${opts.ga4ApiKeyEvents} active conversion key event(s).`
+          : 'GA4 property has 0 Key Events marked — mark `generate_lead`, `whatsapp_click`, or `purchase` in GA4 Admin.',
+    });
+  }
+
+  if (typeof opts.gtmTagCount === 'number') {
+    checks.push({
+      id: 'gtm_live_tags',
+      label: 'GTM Published Container Tags (API)',
+      passed: opts.gtmTagCount > 0,
+      detectedValue: `${opts.gtmTagCount} tag(s)`,
+      severity: 'recommended',
+      detail:
+        opts.gtmTagCount > 0
+          ? `GTM live workspace has ${opts.gtmTagCount} active tag(s).`
+          : 'GTM container has 0 tags in workspace/version — publish Meta Pixel & GA4 tags inside GTM.',
+    });
+  }
+
+  const passedWeight = checks.reduce((sum, c) => sum + (c.passed ? (c.severity === 'critical' ? 25 : 15) : 0), 0);
+  const totalWeight = checks.reduce((sum, c) => sum + (c.severity === 'critical' ? 25 : 15), 0);
+  const score = totalWeight > 0 ? Math.round((passedWeight / totalWeight) * 100) : 0;
+  const grade: TrackingAuditResult['grade'] = score >= 85 ? 'A' : score >= 65 ? 'B' : score >= 45 ? 'C' : 'D';
+  const recommendations = checks.filter((c) => !c.passed).map((c) => `${c.label}: ${c.detail}`);
+
+  return {
+    brandId,
+    websiteUrl,
+    auditedAt: nowIso,
+    score,
+    grade,
+    detected: {
+      metaPixelIds,
+      ga4Ids,
+      gtmIds,
+      googleAdsIds,
+      hasCanonical,
+      hasWhatsappCta,
+      hasLeadForm,
+    },
+    checks,
+    recommendations,
+  };
+}
+
+/**
+ * Computes Blended Channel Spend / CPA / ROAS and flags non-converting wasted spend to cut.
+ * Cross-checks offline Brand Studio `converted` enquiries so offline admissions/orders aren't miscounted as zero ROI.
+ */
+export function computeBlendedPaidSummary(
+  brand: Pick<BrandProfile, 'id' | 'paidAnalytics'>,
+  periodDays: 7 | 30 | 90,
+  channels: readonly AdChannelMetrics[],
+  campaigns: readonly AdCampaignPerformance[],
+  enquiries: readonly Enquiry[],
+  opts: { totalSessions?: number; ga4KeyEvents?: number; warnings?: string[]; nowIso?: string } = {},
+): PaidPerformanceSnapshot {
+  const nowIso = opts.nowIso ?? new Date().toISOString();
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const cutoffMs = nowMs - periodDays * 86_400_000;
+  const currency = brand.paidAnalytics?.currency || 'INR';
+  const targetCpa = brand.paidAnalytics?.targetCpa && brand.paidAnalytics.targetCpa > 0 ? brand.paidAnalytics.targetCpa : 0;
+  const wasteMinSpend =
+    brand.paidAnalytics?.wasteMinSpend && brand.paidAnalytics.wasteMinSpend > 0 ? brand.paidAnalytics.wasteMinSpend : 500;
+
+  const totalSpend = Math.round(channels.reduce((s, c) => s + (c.spend || 0), 0) * 100) / 100;
+  const totalConversions = Math.round(channels.reduce((s, c) => s + (c.conversions || 0), 0) * 100) / 100;
+  const totalConversionValue = Math.round(channels.reduce((s, c) => s + (c.conversionValue || 0), 0) * 100) / 100;
+
+  const offlineConvertedEnquiries = enquiries.filter((e) => {
+    if (e.brandId !== brand.id || e.status !== 'converted') return false;
+    const ms = Date.parse(e.createdAt);
+    return Number.isFinite(ms) && ms >= cutoffMs;
+  }).length;
+
+  const effectiveConversions = totalConversions > 0 ? totalConversions : offlineConvertedEnquiries;
+  const blendedCpa = effectiveConversions > 0 && totalSpend > 0 ? Math.round((totalSpend / effectiveConversions) * 100) / 100 : null;
+  const blendedRoas = totalSpend > 0 && totalConversionValue > 0 ? Math.round((totalConversionValue / totalSpend) * 100) / 100 : null;
+
+  const wasteSuggestions: WastedSpendSuggestion[] = [];
+  for (const camp of campaigns) {
+    if (camp.spend < wasteMinSpend) continue;
+    if (camp.conversions === 0) {
+      wasteSuggestions.push({
+        campaignId: camp.id,
+        channel: camp.channel,
+        name: camp.name,
+        type: camp.type,
+        spend: camp.spend,
+        clicks: camp.clicks,
+        conversions: 0,
+        action: camp.type === 'search_term' ? 'add_negative_keyword' : 'pause',
+        reason: `Spent ${currency} ${camp.spend.toFixed(0)} across ${camp.clicks} clicks with 0 recorded conversions.`,
+        estimatedSavings: Math.round(camp.spend * 100) / 100,
+      });
+    } else if (targetCpa > 0 && camp.cpa !== null && camp.cpa > targetCpa * 1.6) {
+      wasteSuggestions.push({
+        campaignId: camp.id,
+        channel: camp.channel,
+        name: camp.name,
+        type: camp.type,
+        spend: camp.spend,
+        clicks: camp.clicks,
+        conversions: camp.conversions,
+        action: 'tighten_targeting',
+        reason: `CPA (${currency} ${camp.cpa.toFixed(0)}) is >1.6x target CPA (${currency} ${targetCpa}).`,
+        estimatedSavings: Math.round((camp.spend - camp.conversions * targetCpa) * 100) / 100,
+      });
+    }
+  }
+
+  wasteSuggestions.sort((a, b) => b.estimatedSavings - a.estimatedSavings);
+  const scaleToMonth = periodDays === 30 ? 1 : Math.round((30 / periodDays) * 100) / 100;
+  const estimatedMonthlyWaste =
+    Math.round(wasteSuggestions.reduce((s, w) => s + Math.max(0, w.estimatedSavings), 0) * scaleToMonth * 100) / 100;
+
+  return {
+    brandId: brand.id,
+    periodDays,
+    currency,
+    generatedAt: nowIso,
+    blended: {
+      totalSpend,
+      totalConversions,
+      totalConversionValue,
+      offlineConvertedEnquiries,
+      blendedCpa,
+      blendedRoas,
+      ...(typeof opts.totalSessions === 'number' ? { totalSessions: opts.totalSessions } : {}),
+      ...(typeof opts.ga4KeyEvents === 'number' ? { ga4KeyEvents: opts.ga4KeyEvents } : {}),
+    },
+    channels: [...channels],
+    wasteSuggestions,
+    estimatedMonthlyWaste,
+    warnings: opts.warnings ?? [],
   };
 }

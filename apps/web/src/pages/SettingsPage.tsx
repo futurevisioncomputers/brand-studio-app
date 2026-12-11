@@ -23,6 +23,7 @@ import {
   Sparkles,
   Table2,
   Terminal,
+  TrendingUp,
   Unlink,
   Users,
 } from 'lucide-react';
@@ -67,6 +68,7 @@ export default function SettingsPage() {
     firebaseReady,
     resetLocalDemo,
     updateBrand,
+    savePaidAnalyticsConfig,
   } = useStudio();
 
   const brand = activeBrand ?? visibleBrands[0];
@@ -133,6 +135,19 @@ export default function SettingsPage() {
   const [emailSaving, setEmailSaving] = useState(false);
   const [emailTesting, setEmailTesting] = useState(false);
 
+  // Paid Ads, GA4 & Tag Manager config state
+  const [paMetaActId, setPaMetaActId] = useState('');
+  const [paMetaTok, setPaMetaTok] = useState('');
+  const [paGa4Id, setPaGa4Id] = useState('');
+  const [paGtmId, setPaGtmId] = useState('');
+  const [paGtmPath, setPaGtmPath] = useState('');
+  const [paGadsCustId, setPaGadsCustId] = useState('');
+  const [paGadsDevTok, setPaGadsDevTok] = useState('');
+  const [paCurrency, setPaCurrency] = useState('INR');
+  const [paTargetCpa, setPaTargetCpa] = useState('');
+  const [paWasteMin, setPaWasteMin] = useState('500');
+  const [paSaving, setPaSaving] = useState(false);
+
   // System CLI bridge state
   const [bridgeDraftUrl, setBridgeDraftUrl] = useState(cliBridgeUrl);
   const [checkingBridge, setCheckingBridge] = useState(false);
@@ -198,6 +213,16 @@ export default function SettingsPage() {
     setWeeklyDigestOn(brand.mailConfig?.weeklyReportEnabled ?? true);
     setDailyDigestOn(brand.mailConfig?.dailyDigestEnabled ?? false);
     setMonthlyReportOn(brand.mailConfig?.monthlyReportEnabled ?? true);
+    setPaMetaActId(brand.paidAnalytics?.metaAdAccountId ?? '');
+    setPaMetaTok('');
+    setPaGa4Id(brand.paidAnalytics?.ga4PropertyId ?? '');
+    setPaGtmId(brand.paidAnalytics?.gtmContainerId ?? '');
+    setPaGtmPath(brand.paidAnalytics?.gtmContainerPath ?? '');
+    setPaGadsCustId(brand.paidAnalytics?.googleAdsCustomerId ?? '');
+    setPaGadsDevTok('');
+    setPaCurrency(brand.paidAnalytics?.currency ?? 'INR');
+    setPaTargetCpa(brand.paidAnalytics?.targetCpa ? String(brand.paidAnalytics.targetCpa) : '');
+    setPaWasteMin(String(brand.paidAnalytics?.wasteMinSpend ?? 500));
     setSheetInput(brand.googleWorkspace?.spreadsheetUrl || brand.googleWorkspace?.spreadsheetId || '');
     setDriveInput(brand.googleWorkspace?.driveFolderUrl || brand.googleWorkspace?.driveFolderId || '');
     setGwRefreshToken('');
@@ -215,6 +240,7 @@ export default function SettingsPage() {
     { id: 'accounts', label: 'Connected accounts', icon: Link2, visible: canManageConns },
     { id: 'website', label: 'Website for articles', icon: Globe, visible: canManageConns },
     { id: 'google', label: 'Google Sheets & Drive', icon: Table2, visible: canManageConns },
+    { id: 'analytics', label: 'Ads & Tracking', icon: TrendingUp, visible: canManageConns },
     { id: 'shopify', label: 'Shopify', icon: ShoppingBag, visible: canManageConns && hasShopify },
     { id: 'emails', label: 'Report emails', icon: Mail, visible: canManageConns },
     { id: 'team', label: 'Team', icon: Users, visible: canManageUsers },
@@ -1460,6 +1486,148 @@ export default function SettingsPage() {
               {emailTesting ? 'Sending test…' : 'Send Test Email'}
             </button>
           </div>
+        </form>
+      )}
+
+      {/* Paid Ads, GA4 & Tag Manager Native Analytics (no paid plugins required) */}
+      {currentSection === 'analytics' && brand && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setPaSaving(true);
+            setSettingsErr('');
+            try {
+              await savePaidAnalyticsConfig(brand.id, {
+                metaAdAccountId: paMetaActId.trim(),
+                ...(paMetaTok.trim() ? { metaAccessToken: paMetaTok.trim() } : {}),
+                ga4PropertyId: paGa4Id.trim(),
+                gtmContainerId: paGtmId.trim(),
+                gtmContainerPath: paGtmPath.trim(),
+                googleAdsCustomerId: paGadsCustId.trim(),
+                ...(paGadsDevTok.trim() ? { googleAdsDeveloperToken: paGadsDevTok.trim() } : {}),
+                currency: paCurrency.trim() || 'INR',
+                ...(paTargetCpa.trim() ? { targetCpa: Number(paTargetCpa) } : {}),
+                wasteMinSpend: Number(paWasteMin) || 500,
+              });
+              setPaMetaTok('');
+              setPaGadsDevTok('');
+              showToast({ message: `Saved Ads & Tracking config for ${brand.name}.` });
+            } catch (err) {
+              setSettingsErr(err instanceof Error ? err.message : 'Failed to save Ads & Tracking settings.');
+            } finally {
+              setPaSaving(false);
+            }
+          }}
+          className="max-w-2xl rounded-3xl border border-stone-200 bg-white p-6 lg:p-8 space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-extrabold text-slate-900">Native Ads, GA4 &amp; Tag Manager — {brand.name}</h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Built directly into Brand Studio (\$0/month): calculates spend, conversions, CPA, ROAS, wasted spend cuts &amp; tracking audits.
+              </p>
+            </div>
+            <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">Native (\$0)</span>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Meta Ad Account ID (`act_...`)" helpId="settings.reportEmails" showHelpIcons={showHelpIcons}>
+              <input
+                aria-label="Meta Ad Account ID"
+                placeholder="e.g. act_1234567890"
+                value={paMetaActId}
+                onChange={(e) => setPaMetaActId(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
+              />
+            </Field>
+            <Field label="Meta Ads Token (`ads_read` — blank uses FB Page token)" helpId="settings.emailSecret" showHelpIcons={showHelpIcons}>
+              <input
+                type="password"
+                placeholder="Optional System User token with ads_read"
+                value={paMetaTok}
+                onChange={(e) => setPaMetaTok(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
+              />
+            </Field>
+            <Field label="GA4 Property ID" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
+              <input
+                aria-label="GA4 Property ID"
+                placeholder="e.g. 412345678"
+                value={paGa4Id}
+                onChange={(e) => setPaGa4Id(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
+              />
+            </Field>
+            <Field label="GTM Container ID (`GTM-...`)" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
+              <input
+                aria-label="GTM Container ID"
+                placeholder="e.g. GTM-XXXXXXX"
+                value={paGtmId}
+                onChange={(e) => setPaGtmId(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
+              />
+            </Field>
+            <Field label="GTM Container API Path (optional)" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
+              <input
+                placeholder="accounts/123/containers/456"
+                value={paGtmPath}
+                onChange={(e) => setPaGtmPath(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
+              />
+            </Field>
+            <Field label="Google Ads Customer ID (optional)" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
+              <input
+                placeholder="e.g. 123-456-7890"
+                value={paGadsCustId}
+                onChange={(e) => setPaGadsCustId(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
+              />
+            </Field>
+            <Field label="Google Ads Developer Token (optional)" helpId="settings.emailSecret" showHelpIcons={showHelpIcons}>
+              <input
+                type="password"
+                placeholder="Paste Google Ads Developer Token"
+                value={paGadsDevTok}
+                onChange={(e) => setPaGadsDevTok(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
+              />
+            </Field>
+            <Field label="Currency & Target CPA / Waste Threshold" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  aria-label="Ad Currency"
+                  value={paCurrency}
+                  onChange={(e) => setPaCurrency(e.target.value)}
+                  placeholder="INR"
+                  className="rounded-xl border border-stone-300 px-2.5 py-2 text-xs font-bold"
+                />
+                <input
+                  type="number"
+                  aria-label="Target CPA"
+                  value={paTargetCpa}
+                  onChange={(e) => setPaTargetCpa(e.target.value)}
+                  placeholder="Target CPA"
+                  className="rounded-xl border border-stone-300 px-2.5 py-2 text-xs"
+                />
+                <input
+                  type="number"
+                  aria-label="Min Waste Threshold"
+                  value={paWasteMin}
+                  onChange={(e) => setPaWasteMin(e.target.value)}
+                  placeholder="Min Waste"
+                  className="rounded-xl border border-stone-300 px-2.5 py-2 text-xs"
+                />
+              </div>
+            </Field>
+          </div>
+
+          <button
+            type="submit"
+            disabled={paSaving}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            {paSaving ? 'Saving…' : 'Save Ads & Tracking settings'}
+          </button>
         </form>
       )}
 

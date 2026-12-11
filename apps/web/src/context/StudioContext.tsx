@@ -35,6 +35,8 @@ import {
   type EnquiryStatus,
   type MailCampaign,
   type MailSubscriber,
+  type PaidAnalyticsConfig,
+  type PaidPerformanceSnapshot,
   type FestivalEvent,
   type GoogleWorkspaceConfig,
   type ReportSnapshot,
@@ -45,6 +47,7 @@ import {
   type SocialPost,
   type SyndicationTargetSummary,
   type TrackedLink,
+  type TrackingAuditResult,
   type UserProfile,
   type UserRole,
   type WebsiteCmsType,
@@ -75,9 +78,11 @@ import {
   cloudPublishArticleToSite,
   cloudPublishPostNow,
   cloudResolveStartedPlatform,
+  cloudRunTrackingAudit,
   cloudSaveArticle,
   cloudSaveCmsConfig,
   cloudSaveGoogleWorkspaceConfig,
+  cloudSavePaidAnalyticsConfig,
   cloudSaveReportEmailConfig,
   cloudSaveShopifyWebhook,
   cloudSaveSyndicationConfig,
@@ -87,6 +92,8 @@ import {
   cloudSyndicateArticle,
   cloudSyncGoogleSheets,
   cloudSyncInsights,
+  cloudSyncPaidAnalytics,
+  type PaidAnalyticsSaveInput,
   cloudTestDmPermissions,
   cloudTestMailConfig,
   cloudToggleSubscriberStatus,
@@ -127,6 +134,7 @@ export type SettingsSection =
   | 'accounts'
   | 'website'
   | 'google'
+  | 'analytics'
   | 'shopify'
   | 'emails'
   | 'team'
@@ -382,6 +390,9 @@ interface StudioContextValue {
   upsertSubscribers: (brandId: string, entries: { email: string; name?: string; tags?: string[] }[]) => Promise<{ added: number }>;
   toggleSubscriberStatus: (brandId: string, subscriberId: string, status: 'subscribed' | 'unsubscribed') => Promise<void>;
   sendNewsletterCampaign: (brandId: string, input: { subject: string; preheader?: string; htmlBody: string; tagFilter?: string }) => Promise<{ campaign: MailCampaign; errors: string[] }>;
+  savePaidAnalyticsConfig: (brandId: string, input: PaidAnalyticsSaveInput) => Promise<PaidAnalyticsConfig>;
+  runTrackingAudit: (brandId: string) => Promise<TrackingAuditResult>;
+  syncPaidAnalytics: (brandId: string, periodDays?: 7 | 30 | 90) => Promise<PaidPerformanceSnapshot>;
   saveGoogleWorkspaceConfig: (
     brandId: string,
     input: {
@@ -1798,6 +1809,129 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     };
   }
 
+  async function savePaidAnalyticsConfig(brandId: string, input: PaidAnalyticsSaveInput): Promise<PaidAnalyticsConfig> {
+    if (isFirebaseConfigured) {
+      const res = await cloudSavePaidAnalyticsConfig(brandId, input);
+      setBrands((prev) => prev.map((b) => (b.id === brandId ? { ...b, paidAnalytics: res.paidAnalytics } : b)));
+      return res.paidAnalytics;
+    }
+    const prevBrand = brands.find((b) => b.id === brandId);
+    const nextCfg: PaidAnalyticsConfig = {
+      ...(prevBrand?.paidAnalytics ?? {}),
+      ...(input.metaAdAccountId !== undefined ? { metaAdAccountId: input.metaAdAccountId } : {}),
+      metaConnected: Boolean(input.metaAdAccountId || prevBrand?.paidAnalytics?.metaAdAccountId),
+      ...(input.googleAdsCustomerId !== undefined ? { googleAdsCustomerId: input.googleAdsCustomerId } : {}),
+      googleAdsConnected: Boolean(
+        (input.googleAdsCustomerId || prevBrand?.paidAnalytics?.googleAdsCustomerId) &&
+          (input.googleAdsDeveloperToken || prevBrand?.paidAnalytics?.googleAdsConnected),
+      ),
+      ...(input.ga4PropertyId !== undefined ? { ga4PropertyId: input.ga4PropertyId } : {}),
+      ga4Connected: Boolean(input.ga4PropertyId || prevBrand?.paidAnalytics?.ga4PropertyId),
+      ...(input.gtmContainerId !== undefined ? { gtmContainerId: input.gtmContainerId } : {}),
+      ...(input.gtmContainerPath !== undefined ? { gtmContainerPath: input.gtmContainerPath } : {}),
+      gtmConnected: Boolean(
+        input.gtmContainerId || input.gtmContainerPath || prevBrand?.paidAnalytics?.gtmContainerId,
+      ),
+      currency: input.currency || prevBrand?.paidAnalytics?.currency || 'INR',
+      ...(input.targetCpa ? { targetCpa: input.targetCpa } : {}),
+      wasteMinSpend: input.wasteMinSpend || prevBrand?.paidAnalytics?.wasteMinSpend || 500,
+      updatedAt: new Date().toISOString(),
+    };
+    updateBrand(brandId, { paidAnalytics: nextCfg });
+    return nextCfg;
+  }
+
+  async function runTrackingAudit(brandId: string): Promise<TrackingAuditResult> {
+    if (isFirebaseConfigured) {
+      const res = await cloudRunTrackingAudit(brandId);
+      setBrands((prev) => prev.map((b) => (b.id === brandId ? { ...b, latestTrackingAudit: res.audit } : b)));
+      return res.audit;
+    }
+    const b = brands.find((x) => x.id === brandId);
+    const demoAudit: TrackingAuditResult = {
+      brandId,
+      websiteUrl: b?.website || 'https://futurevisioncomputers.com',
+      auditedAt: new Date().toISOString(),
+      score: 75,
+      grade: 'B',
+      detected: {
+        metaPixelIds: [],
+        ga4Ids: b?.paidAnalytics?.ga4PropertyId ? ['G-DEMO1234'] : [],
+        gtmIds: b?.paidAnalytics?.gtmContainerId ? [b.paidAnalytics.gtmContainerId] : [],
+        googleAdsIds: [],
+        hasCanonical: true,
+        hasWhatsappCta: Boolean(b?.whatsappNumber),
+        hasLeadForm: true,
+      },
+      checks: [
+        {
+          id: 'gtm_or_ga4',
+          label: 'GA4 / Google Tag Manager Installed',
+          passed: true,
+          severity: 'critical',
+          detail: 'Local demo mode audit check passed.',
+        },
+      ],
+      recommendations: ['Connect live website & GA4/GTM credentials in Settings -> Ads & Tracking to scan live HTML.'],
+    };
+    updateBrand(brandId, { latestTrackingAudit: demoAudit });
+    return demoAudit;
+  }
+
+  async function syncPaidAnalytics(brandId: string, periodDays: 7 | 30 | 90 = 30): Promise<PaidPerformanceSnapshot> {
+    if (isFirebaseConfigured) {
+      const res = await cloudSyncPaidAnalytics(brandId, periodDays);
+      setBrands((prev) => prev.map((b) => (b.id === brandId ? { ...b, latestPaidSnapshot: res.snapshot } : b)));
+      return res.snapshot;
+    }
+    const b = brands.find((x) => x.id === brandId);
+    const demoSnap: PaidPerformanceSnapshot = {
+      brandId,
+      periodDays,
+      currency: b?.paidAnalytics?.currency || 'INR',
+      generatedAt: new Date().toISOString(),
+      blended: {
+        totalSpend: 12000,
+        totalConversions: 24,
+        totalConversionValue: 48000,
+        offlineConvertedEnquiries: enquiries.filter((e) => e.brandId === brandId && e.status === 'converted').length,
+        blendedCpa: 500,
+        blendedRoas: 4,
+      },
+      channels: [
+        {
+          channel: 'meta_ads',
+          label: 'Meta Ads (IG + FB)',
+          spend: 12000,
+          impressions: 34000,
+          clicks: 820,
+          conversions: 24,
+          conversionValue: 48000,
+          cpa: 500,
+          roas: 4,
+        },
+      ],
+      wasteSuggestions: [
+        {
+          campaignId: 'demo-waste-1',
+          channel: 'meta_ads',
+          name: 'Generic Awareness AdSet',
+          type: 'adset',
+          spend: 1850,
+          clicks: 94,
+          conversions: 0,
+          action: 'pause',
+          reason: 'Spent INR 1850 across 94 clicks with 0 recorded conversions.',
+          estimatedSavings: 1850,
+        },
+      ],
+      estimatedMonthlyWaste: 1850,
+      warnings: [],
+    };
+    updateBrand(brandId, { latestPaidSnapshot: demoSnap });
+    return demoSnap;
+  }
+
   async function saveGoogleWorkspaceConfig(
     brandId: string,
     input: {
@@ -2460,6 +2594,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         upsertSubscribers,
         toggleSubscriberStatus,
         sendNewsletterCampaign,
+        savePaidAnalyticsConfig,
+        runTrackingAudit,
+        syncPaidAnalytics,
         saveGoogleWorkspaceConfig,
         provisionGoogleSheet,
         disconnectGoogleWorkspace,

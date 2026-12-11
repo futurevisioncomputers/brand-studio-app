@@ -23,7 +23,10 @@ import type {
   GoogleWorkspaceConfig,
   MailCampaign,
   MailSubscriber,
+  PaidAnalyticsConfig,
+  PaidPerformanceSnapshot,
   ReportSnapshot,
+  TrackingAuditResult,
   SocialConnectionSummary,
   SocialPlatform,
   SocialPost,
@@ -892,6 +895,52 @@ export async function cloudSendNewsletterCampaign(
     action: 'send-newsletter-campaign',
     brandId,
     ...input,
+  });
+}
+
+export interface PaidAnalyticsSaveInput {
+  metaAdAccountId?: string;
+  metaAccessToken?: string;
+  googleAdsCustomerId?: string;
+  googleAdsLoginCustomerId?: string;
+  googleAdsDeveloperToken?: string;
+  ga4PropertyId?: string;
+  gtmContainerId?: string;
+  gtmContainerPath?: string;
+  googleRefreshToken?: string;
+  googleClientId?: string;
+  googleClientSecret?: string;
+  currency?: string;
+  targetCpa?: number;
+  wasteMinSpend?: number;
+}
+
+export async function cloudSavePaidAnalyticsConfig(
+  brandId: string,
+  input: PaidAnalyticsSaveInput,
+): Promise<{ paidAnalytics: PaidAnalyticsConfig }> {
+  return callCloudFunction('insightsApi', {
+    action: 'save-paid-analytics-config',
+    brandId,
+    ...input,
+  });
+}
+
+export async function cloudRunTrackingAudit(brandId: string): Promise<{ audit: TrackingAuditResult }> {
+  return callCloudFunction('insightsApi', {
+    action: 'run-tracking-audit',
+    brandId,
+  });
+}
+
+export async function cloudSyncPaidAnalytics(
+  brandId: string,
+  periodDays: 7 | 30 | 90 = 30,
+): Promise<{ snapshot: PaidPerformanceSnapshot }> {
+  return callCloudFunction('insightsApi', {
+    action: 'sync-paid-analytics',
+    brandId,
+    periodDays,
   });
 }
 
