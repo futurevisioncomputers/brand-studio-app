@@ -682,6 +682,7 @@ describe('Phase 2 ROI & Growth Engine Helpers', () => {
     const poorAudit = analyzeWebsiteTrackingHtml('shaurya-creation', 'https://example.com', '<html><body><h1>Hi</h1></body></html>');
     expect(poorAudit.grade).toBe('D');
     expect(poorAudit.recommendations.length).toBeGreaterThanOrEqual(3);
+    expect(poorAudit.checks.every((c) => !('detectedValue' in c) || c.detectedValue !== undefined)).toBe(true);
 
     const paidSnap = computeBlendedPaidSummary(
       {

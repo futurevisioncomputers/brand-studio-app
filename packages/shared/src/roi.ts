@@ -746,23 +746,27 @@ export function analyzeWebsiteTrackingHtml(
   const hasWhatsappCta = /wa\.me\/|api\.whatsapp\.com\/send/i.test(source);
   const hasLeadForm = /<form[\s>]/i.test(source) || /\/api\/submitEnquiry/i.test(source);
 
+  const gtmGa4Detected = [...gtmIds, ...ga4Ids].join(', ');
+  const metaDetected = metaPixelIds.join(', ') || (hasFbeventsScript ? 'fbevents.js' : '');
+  const gadsDetected = googleAdsIds.join(', ');
+
   const checks: TrackingAuditCheck[] = [
     {
       id: 'gtm_or_ga4',
       label: 'GA4 / Google Tag Manager Installed',
       passed: gtmIds.length > 0 || ga4Ids.length > 0 || hasGtagScript,
-      detectedValue: [...gtmIds, ...ga4Ids].join(', ') || undefined,
+      ...(gtmGa4Detected ? { detectedValue: gtmGa4Detected } : {}),
       severity: 'critical',
       detail:
         gtmIds.length > 0 || ga4Ids.length > 0
-          ? `Found ${[...gtmIds, ...ga4Ids].join(', ')} in live HTML.`
+          ? `Found ${gtmGa4Detected} in live HTML.`
           : 'No GTM container (GTM-...) or GA4 measurement ID (G-...) found in HTML.',
     },
     {
       id: 'meta_pixel',
       label: 'Meta Pixel (`fbq` init)',
       passed: metaPixelIds.length > 0 || hasFbeventsScript,
-      detectedValue: metaPixelIds.join(', ') || (hasFbeventsScript ? 'fbevents.js' : undefined),
+      ...(metaDetected ? { detectedValue: metaDetected } : {}),
       severity: 'recommended',
       detail:
         metaPixelIds.length > 0
@@ -773,7 +777,7 @@ export function analyzeWebsiteTrackingHtml(
       id: 'google_ads_tag',
       label: 'Google Ads Conversion Tag (`AW-...`)',
       passed: googleAdsIds.length > 0 || (typeof gtmIds.length === 'number' && gtmIds.length > 0),
-      detectedValue: googleAdsIds.join(', ') || undefined,
+      ...(gadsDetected ? { detectedValue: gadsDetected } : {}),
       severity: 'recommended',
       detail:
         googleAdsIds.length > 0
