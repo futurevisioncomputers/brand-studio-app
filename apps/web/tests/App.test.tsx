@@ -779,5 +779,29 @@ describe('Brand Studio Graphical App', () => {
     expect(await screen.findByText(/Grade B \(75%\)/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Sync \d+d Ad Spend & ROAS/i }));
     expect(await screen.findByText(/Generic Awareness AdSet/i)).toBeInTheDocument();
+
+    // 5. Articles supports Delete with re-confirm, Sync Site Stats & Email Site Report
+    fireEvent.click(within(nav).getByRole('button', { name: /^Articles/i }));
+    const pubBtns = screen.queryAllByRole('button', { name: /Send draft to NERDIT|Publish to website/i });
+    if (pubBtns.length > 0 && screen.queryAllByRole('button', { name: /Sync Site Stats/i }).length === 0) {
+      fireEvent.click(pubBtns[0]);
+      await screen.findAllByRole('button', { name: /Sync Site Stats/i });
+    }
+    expect(screen.getAllByRole('button', { name: /Sync Site Stats/i }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button', { name: /Email Site Report/i }).length).toBeGreaterThan(0);
+    const deleteArtBtns = screen.getAllByRole('button', { name: /^Delete$/i });
+    fireEvent.click(deleteArtBtns[0]);
+    expect(await screen.findByText(/Delete this article permanently\?/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Yes, delete article/i }));
+    expect(await screen.findByText(/Deleted article/i)).toBeInTheDocument();
+
+    // 6. Calendar supports Delete with re-confirm for posts
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'all' } });
+    fireEvent.click(within(nav).getByRole('button', { name: /^Calendar/i }));
+    const deletePostBtn = screen.getAllByRole('button', { name: /^Delete$/i })[0];
+    fireEvent.click(deletePostBtn);
+    expect(await screen.findByText(/Delete this post permanently\?/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Yes, delete post/i }));
+    expect(await screen.findByText(/Deleted post/i)).toBeInTheDocument();
   });
 });

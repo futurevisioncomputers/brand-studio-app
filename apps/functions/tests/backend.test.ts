@@ -16,6 +16,7 @@ import {
   SYNDICATION_OAUTH_REDIRECT,
   buildSyndicationOAuthUrl,
   exchangeSyndicationOAuthCode,
+  fetchArticleSyndicationStats,
   maskSyndicationSummary,
   pingIndexNow,
   syndicateArticleToTarget,
@@ -46,6 +47,8 @@ import {
   dispatchNewsletterToSubscribers,
   evaluatePeriodicSchedulerTasks,
   fetchFacebookPostInsights,
+  renderApprovalReminderEmailHtml,
+  renderArticleCrossPostReportEmailHtml,
   runIsolatedMonthlyReports,
   sendConfiguredEmail,
   syncInsightsForPosts,
@@ -75,6 +78,7 @@ import {
   buildDailyScheduledPost,
   extractDriveFolderId,
   extractSpreadsheetId,
+  fetchLiveIndustryNewsHeadline,
   generateAutomatedCampaignContent,
   pickNextDailyArticleTopic,
   resolveGoogleWorkspaceAccessToken,
@@ -2265,5 +2269,48 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
       const posterBrandId = Object.keys(posterUser.brandRoles).find((k) => posterUser.brandRoles[k] === 'poster')!;
       expect(canPerformAction(posterUser, posterBrandId, 'view_paid_analytics')).toBe(false);
     }
+
+    const reminderHtml = renderApprovalReminderEmailHtml(fv, {
+      unapprovedArticles: [{ title: 'Python Career Roadmap', scheduledPublishAt: '2026-12-11T10:00:00+05:30', hasCover: false }],
+      unapprovedPosts: [{ title: 'Agentic AI Reel', format: 'reel', scheduledAt: '2026-12-11T11:30:00+05:30' }],
+    });
+    expect(reminderHtml).toContain('Approval Needed');
+    expect(reminderHtml).toContain('Python Career Roadmap');
+    expect(reminderHtml).toContain('16:9 cover pending');
+
+    const siteReportHtml = renderArticleCrossPostReportEmailHtml(
+      fv,
+      { title: 'FastAPI Guide', canonicalUrl: 'https://nerdit.in/blog/fastapi', targetKeyword: 'FastAPI' },
+      [
+        { target: 'website', label: 'NERDIT Website', status: 'website', url: 'https://nerdit.in/blog/fastapi' },
+        { target: 'devto', label: 'Dev.to', status: 'posted', url: 'https://dev.to/nerdit/fastapi', views: 210, likes: 18, comments: 4 },
+        { target: 'medium', label: 'Medium', status: 'pending_local_chrome', message: 'Pending Local Poster' },
+      ],
+    );
+    expect(siteReportHtml).toContain('210 views');
+    expect(siteReportHtml).toContain('18 likes');
+
+    const devtoStats = await fetchArticleSyndicationStats(
+      { syndicationLinks: { devto: 'https://dev.to/nerdit/fastapi' }, syndicationMeta: { devto: { externalId: '991' } } },
+      'devto',
+      { devto: { target: 'devto', enabled: true, apiKey: 'dev_key', updatedAt: '2026-12-11T00:00:00Z' } },
+      (async () =>
+        new Response(JSON.stringify({ page_views_count: 340, public_reactions_count: 25, comments_count: 6 }), {
+          status: 200,
+        })) as typeof fetch,
+    );
+    expect(devtoStats).toMatchObject({ views: 340, likes: 25, comments: 6 });
+
+    const newsItem = await fetchLiveIndustryNewsHeadline(
+      fv,
+      [],
+      (async () =>
+        new Response(
+          '<rss><channel><item><title>India AI Developers Adopt FastAPI and Typed Python in 2026 - TechDaily</title><link>https://example.com/news/fastapi-2026</link></item></channel></rss>',
+          { status: 200 },
+        )) as typeof fetch,
+    );
+    expect(newsItem?.title).toContain('India AI Developers Adopt FastAPI');
+    expect(newsItem?.link).toBe('https://example.com/news/fastapi-2026');
   });
 });

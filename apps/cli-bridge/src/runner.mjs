@@ -49,7 +49,7 @@ export function resolveProvider(preferred = process.env.CLI_PROVIDER, available 
   return available[0] ?? null;
 }
 
-/** Path A design packs require Canva + Chrome MCP connectors, so only Claude CLI may run them. */
+/** Path A design packs use Canva MCP tools directly (no browser required). */
 export function resolvePathAProvider(available = detectAvailableProviders()) {
   return available.includes('claude') ? 'claude' : null;
 }
@@ -484,10 +484,10 @@ export function buildPluginPackJobPrompt(input) {
     safeBrief,
     '</brief>',
     '',
-    'Mandatory Path A Canva-Only Rules:',
+    'Mandatory Path A Canva Plugin Rules (Use Canva MCP Connector — Do NOT open Chrome Browser):',
     '1. Follow `AGENTS.md`, `brand-studio-plugin/skills/brand-studio/SKILL.md`, and `nerdit-plugin-json-generator/skills/nerdit-social-posts/references/canva-template-catalog.md`.',
-    '2. Pick ONE fresh Canva gallery template per design (`canva.com/templates` in Chrome -> "Customize this template" -> `copy-design` -> `edit-design` -> `export-design`). Never reuse old created files, and never draw cover/social visuals with Python/PIL or non-Canva generators.',
-    '3. If Chrome or the Canva MCP connector is unavailable, FAIL immediately with a clear error message instead of falling back to local Python/PIL rendering.',
+    '2. Pick ONE unused Canva template/brand template directly via the Canva MCP plugin (`mcp__claude_ai_Canva__search-brand-templates` -> `create-design-from-brand-template`, or `mcp__claude_ai_Canva__search-designs` -> `copy-design`) -> `edit-design` -> `export-design`. Do NOT open Chrome/browser unless Canva MCP explicitly cannot return an unused template, and never draw cover/social visuals with Python/PIL or `create-design`.',
+    '3. If the Canva MCP connector is unavailable, FAIL immediately with a clear error message instead of falling back to local Python/PIL rendering.',
     '4. Log every Canva template ID (`DA...`) into `canva-template-catalog.md`, and set `"templateSource": "canva:<primaryId>"` plus each post\'s `"templateId"` in `social-pack.json`.',
     '5. Keep single brand logo per frame, stacked footer with branches + website (`futurevisioncomputers.com` or `nerdit.in`, zero "ENROL AT" or "FREE", globe icon on website bar), light pages, and >= 22px sublines.',
     '6. Validate hooks and captions with `nerdit-plugin-json-generator/skills/nerdit-social-craft/scripts/` (`hookscore.py`, `fold.py`, `humanize.py`) so hooks pass >=50 with 0 AI-slop errors.',
@@ -588,7 +588,7 @@ export function executeWorkspaceCliJob(
         PATH_A_ALLOWED_TOOLS.join(','),
       ];
     } else {
-      rejectJob(new Error(`Path A design jobs require Claude with Canva + Chrome tools (unsupported provider: ${provider}).`));
+      rejectJob(new Error(`Path A design jobs require Claude CLI with Canva MCP plugin connected (unsupported provider: ${provider}).`));
       return;
     }
 

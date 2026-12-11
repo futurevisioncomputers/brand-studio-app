@@ -587,26 +587,44 @@ export function createCliBridgeServer(deps = {}) {
           WORKSPACE_ROOT,
           'nerdit-plugin-json-generator/skills/nerdit-article-poster/scripts/scheduled_run.ps1',
         );
-        if (!existsSync(posterScript)) {
-          sendJson(res, 404, {
-            ok: false,
-            error: 'nerdit-article-poster script not found in workspace.',
-          });
-          return;
-        }
         const slug = String(body.slug || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        const cleanTitle = String(body.title || '').replace(/[\r\n"`$]+/g, ' ').trim().slice(0, 120);
+        const rawUrl = String(body.canonicalUrl || '').trim();
+        const safeUrl = /^https?:\/\/\S+$/i.test(rawUrl) ? rawUrl : '';
+        const contextParts = [cleanTitle, safeUrl].filter(Boolean).join(' · ');
         const customPrompt = slug
-          ? `Use the nerdit-article-poster skill: post article ${slug}.`
+          ? `Use the nerdit-article-poster skill: post article ${slug}${contextParts ? ` (${contextParts})` : ''}.`
           : 'Use the nerdit-article-poster skill: scheduled run.';
-        const child = spawn(
-          'powershell.exe',
-          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', posterScript, '-Prompt', customPrompt],
-          { stdio: 'ignore', detached: true, windowsHide: true },
-        );
-        child.unref();
+        const posterArgs = [
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          posterScript,
+          '-Prompt',
+          customPrompt,
+        ];
+        if (typeof deps.runLocalPoster === 'function') {
+          deps.runLocalPoster({ script: posterScript, args: posterArgs, prompt: customPrompt, slug, canonicalUrl: safeUrl });
+        } else {
+          if (!existsSync(posterScript)) {
+            sendJson(res, 404, {
+              ok: false,
+              error: 'nerdit-article-poster script not found in workspace.',
+            });
+            return;
+          }
+          const child = spawn('powershell.exe', posterArgs, {
+            stdio: 'ignore',
+            detached: true,
+            windowsHide: true,
+          });
+          child.unref();
+        }
         sendJson(res, 200, {
           ok: true,
           mode: 'local_poster',
+          slug: slug || undefined,
           message: slug
             ? `Started local NERDIT Chrome cross-poster for "${slug}" (WordPress, Blogger, Tumblr, Medium, Pinterest).`
             : 'Started local NERDIT scheduled Chrome cross-poster.',

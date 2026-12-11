@@ -410,4 +410,35 @@ describe('Local CLI Bridge', () => {
       rmSync(tmpPacks, { recursive: true, force: true });
     }
   });
+
+  it('dispatches local_poster with article slug and canonical URL via /crosspost-article', async () => {
+    const captured: Array<{ prompt: string; slug: string; canonicalUrl: string }> = [];
+    const server = createCliBridgeServer({
+      runLocalPoster: (info: { prompt: string; slug: string; canonicalUrl: string }) => {
+        captured.push(info);
+      },
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    const res = await fetch(`${base}/crosspost-article`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'local_poster',
+        slug: 'fastapi-pydantic-guide',
+        title: 'Python Backend Architecture with FastAPI & Pydantic',
+        canonicalUrl: 'https://nerdit.in/blog/fastapi-pydantic-guide',
+      }),
+    });
+    const json = (await res.json()) as { ok: boolean; mode: string; slug?: string };
+    expect(res.status).toBe(200);
+    expect(json.ok).toBe(true);
+    expect(json.mode).toBe('local_poster');
+    expect(json.slug).toBe('fastapi-pydantic-guide');
+    expect(captured).toHaveLength(1);
+    expect(captured[0].prompt).toContain('post article fastapi-pydantic-guide');
+    expect(captured[0].prompt).toContain('https://nerdit.in/blog/fastapi-pydantic-guide');
+  });
 });

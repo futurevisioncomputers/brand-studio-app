@@ -6,6 +6,7 @@ import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import {
+  ARTICLE_SYNDICATION_META,
   ARTICLE_SYNDICATION_TARGETS,
   SEED_ARTICLES,
   SEED_BRANDS,
@@ -27,6 +28,7 @@ import {
   type BrandArticle,
   type BrandProfile,
   type BrandScopedRole,
+  type DesignRequest,
   type Enquiry,
   type GlobalRole,
   type MailCampaign,
@@ -66,6 +68,7 @@ import {
   SYNDICATION_OAUTH_REDIRECT,
   buildSyndicationOAuthUrl,
   exchangeSyndicationOAuthCode,
+  fetchArticleSyndicationStats,
   maskSyndicationSummary,
   pingIndexNow,
   syndicateArticleToTarget,
@@ -93,6 +96,8 @@ import {
 } from './brandService';
 import {
   createPublicBioCache,
+  deliverApprovalReminderEmail,
+  deliverArticleCrossPostReportEmail,
   deliverReportEmail,
   dispatchNewsletterToSubscribers,
   evaluatePeriodicSchedulerTasks,
@@ -101,6 +106,7 @@ import {
   sanitizeEmailSignatureHtml,
   sendConfiguredEmail,
   syncInsightsForPosts,
+  type ArticleCrossPostSiteRow,
   type PeriodicSchedulerState,
   type ReportEmailSecret,
 } from './insights';
@@ -664,20 +670,39 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
             ghToken,
           );
           results.push(outcome);
+          const nowStamp = new Date().toISOString();
           if (outcome.ok && outcome.url) {
             nextLinks[t] = outcome.url;
             nextMeta[t] = {
-              ...(outcome.externalId ? { externalId: outcome.externalId } : nextMeta[t]?.externalId ? { externalId: nextMeta[t]!.externalId } : {}),
+              ...nextMeta[t],
+              ...(outcome.externalId ? { externalId: outcome.externalId } : {}),
               url: outcome.url,
-              ...(outcome.mediaCache ? { media: outcome.mediaCache } : nextMeta[t]?.media ? { media: nextMeta[t]!.media } : {}),
-              updatedAt: new Date().toISOString(),
+              status: 'posted',
+              postedAt: nextMeta[t]?.postedAt || nowStamp,
+              error: '',
+              ...(outcome.mediaCache ? { media: outcome.mediaCache } : {}),
+              updatedAt: nowStamp,
+            };
+          } else if (!outcome.ok) {
+            nextMeta[t] = {
+              ...nextMeta[t],
+              status: 'failed',
+              error: outcome.message,
+              updatedAt: nowStamp,
             };
           }
           if (outcome.secretPatch) {
             await mergeSyndicationTargetSecret(brand.id, t, outcome.secretPatch);
           }
         } catch (err) {
-          results.push({ target: t, ok: false, message: err instanceof Error ? err.message : `Failed on ${t}.` });
+          const errMsg = err instanceof Error ? err.message : `Failed on ${t}.`;
+          results.push({ target: t, ok: false, message: errMsg });
+          nextMeta[t] = {
+            ...nextMeta[t],
+            status: 'failed',
+            error: errMsg,
+            updatedAt: new Date().toISOString(),
+          };
         }
       }
 
@@ -696,10 +721,59 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
         ok: true,
         results,
         syndicationLinks: nextLinks,
+        syndicationMeta: nextMeta,
         message:
           okCount > 0
             ? `Cross-posted to ${okCount} site(s).${failMsgs.length ? ` Issues: ${failMsgs.join(' | ')}` : ''}`
             : failMsgs[0] || 'No new cross-posts run.',
+      });
+      return;
+    }
+
+    if (req.body?.action === 'sync-article-stats') {
+      await requireAction(req.headers.authorization, 'view_reports', brandId);
+      const articleId = typeof req.body?.articleId === 'string' ? req.body.articleId.trim() : undefined;
+      const summary = await syncArticleStatsForBrand(brandId, articleId || undefined);
+      res.status(200).json({ ok: true, ...summary });
+      return;
+    }
+
+    if (req.body?.action === 'email-article-report') {
+      await requireAction(req.headers.authorization, 'publish_article', brandId);
+      const articleId = typeof req.body?.articleId === 'string' ? req.body.articleId.trim() : '';
+      if (!articleId) {
+        throw new HttpError(400, 'articleId is required.');
+      }
+      const [brandSnap, articleSnap, emailSecretSnap] = await Promise.all([
+        db().doc(`brands/${brandId}`).get(),
+        db().doc(`articles/${articleId}`).get(),
+        db().doc(`brands/${brandId}/integrationSecrets/reportEmail`).get(),
+      ]);
+      if (!brandSnap.exists || !articleSnap.exists) {
+        throw new HttpError(404, 'Brand or article not found.');
+      }
+      const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+      if ((articleSnap.data() as BrandArticle).brandId !== brandId) {
+        throw new HttpError(403, 'Article does not belong to this brand.');
+      }
+      await syncArticleStatsForBrand(brandId, articleId).catch(() => {});
+      const freshSnap = await articleSnap.ref.get();
+      const article = { id: freshSnap.id, ...(freshSnap.data() as Omit<BrandArticle, 'id'>) };
+      const emailCfg = emailSecretSnap.exists ? (emailSecretSnap.data() as ReportEmailSecret) : null;
+      const recipients = resolveBrandEmailRecipients(brand, emailCfg);
+      const rows = buildArticleCrossPostSiteRows(brand, article);
+      const delivery = await deliverArticleCrossPostReportEmail(brand, article, rows, recipients, emailCfg);
+      if (delivery.status === 'sent') {
+        await articleSnap.ref.update({ crossPostReportSentAt: new Date().toISOString() });
+      }
+      res.status(200).json({
+        ok: true,
+        delivery,
+        rows,
+        message:
+          delivery.status === 'sent'
+            ? `Emailed per-site cross-post & stats report to ${delivery.sentTo.join(', ')}.`
+            : delivery.error || 'Report email SMTP is not configured in Settings -> Report emails.',
       });
       return;
     }
@@ -1136,6 +1210,57 @@ export const runScheduledSocialPosts = onSchedule(
       }
     }
 
+    // 2.8 Unapproved Due Content -> Email Manager Reminder once per IST day when not approved before scheduled slot
+    if (Date.now() < startMs + SCHEDULER_BUDGET_MS) {
+      const remindIstDate = istDayAndTime(nowIso)?.dateKey || nowIso.slice(0, 10);
+      const [unappArtsSnap, unappPostsSnap, activeBrandsSnap] = await Promise.all([
+        db().collection('articles').where('status', 'in', ['proposed', 'draft']).get(),
+        db().collection('socialPosts').where('status', '==', 'pending').get(),
+        db().collection('brands').where('active', '==', true).get(),
+      ]);
+      for (const bd of activeBrandsSnap.docs) {
+        if (Date.now() >= startMs + SCHEDULER_BUDGET_MS) break;
+        const b = { id: bd.id, ...(bd.data() as Omit<BrandProfile, 'id'>) };
+        const dueArts = unappArtsSnap.docs.filter((d) => {
+          const a = d.data() as BrandArticle;
+          if (a.brandId !== b.id || !a.scheduledPublishAt || a.scheduledPublishAt > nowIso) return false;
+          const sentDay = a.approvalReminderSentAt ? istDayAndTime(a.approvalReminderSentAt)?.dateKey : undefined;
+          return sentDay !== remindIstDate;
+        });
+        const duePosts = unappPostsSnap.docs.filter((d) => {
+          const p = d.data() as SocialPost;
+          if (p.brandId !== b.id || !p.scheduledAt || p.scheduledAt > nowIso) return false;
+          const sentDay = p.approvalReminderSentAt ? istDayAndTime(p.approvalReminderSentAt)?.dateKey : undefined;
+          return sentDay !== remindIstDate;
+        });
+        if (dueArts.length === 0 && duePosts.length === 0) continue;
+        try {
+          const emailSnap = await db().doc(`brands/${b.id}/integrationSecrets/reportEmail`).get();
+          const emailCfg = emailSnap.exists ? (emailSnap.data() as ReportEmailSecret) : null;
+          const recipients = resolveBrandEmailRecipients(b, emailCfg);
+          if (!emailCfg || recipients.length === 0) continue;
+          const delivery = await deliverApprovalReminderEmail(b, recipients, emailCfg, {
+            unapprovedArticles: dueArts.map((d) => {
+              const a = d.data() as BrandArticle;
+              return { title: a.title, scheduledPublishAt: a.scheduledPublishAt, hasCover: Boolean(a.coverImageUrl) };
+            }),
+            unapprovedPosts: duePosts.map((d) => {
+              const p = d.data() as SocialPost;
+              return { title: p.title, format: p.format, scheduledAt: p.scheduledAt };
+            }),
+          });
+          if (delivery.status === 'sent') {
+            const batch = db().batch();
+            for (const d of dueArts) batch.update(d.ref, { approvalReminderSentAt: nowIso });
+            for (const d of duePosts) batch.update(d.ref, { approvalReminderSentAt: nowIso });
+            await batch.commit();
+          }
+        } catch (err) {
+          console.warn(`Approval reminder email failed for ${b.id}:`, err instanceof Error ? err.message : err);
+        }
+      }
+    }
+
     // 3. One-job periodic tasks (once-a-day insights sync & isolated per-brand monthly reports)
     // Only run if sufficient time budget remains before the 540s function limit.
     if (Date.now() < startMs + SCHEDULER_BUDGET_MS) {
@@ -1210,6 +1335,25 @@ export const runScheduledSocialPosts = onSchedule(
                   istDateKey,
                 });
                 await db().doc(`articles/${dailyArticle.id}`).set(dailyArticle);
+                const coverReq: DesignRequest = {
+                  id: `dr-artcov-${dailyArticle.id}`,
+                  brandId: b.id,
+                  topic: `16:9 Canva Blog Cover: ${dailyArticle.title}`,
+                  format: 'feed',
+                  targetKeyword: dailyArticle.targetKeyword,
+                  captions: {
+                    instagramCaption: `${dailyArticle.title} — ${b.name}`,
+                    facebookText: `${dailyArticle.title} — ${b.name}`,
+                    linkedinText: `${dailyArticle.title} — ${b.name}`,
+                  },
+                  status: 'waiting_for_pc',
+                  ...(dailyArticle.scheduledPublishAt ? { scheduledAt: dailyArticle.scheduledPublishAt } : {}),
+                  source: 'auto_generate',
+                  createdBy: 'scheduler-daily-article',
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                };
+                await db().doc(`designRequests/${coverReq.id}`).set(coverReq);
               }
             } catch (err) {
               console.warn(`Daily article auto-generation failed for ${b.id}:`, err instanceof Error ? err.message : err);
@@ -1790,7 +1934,7 @@ async function runInsightsSync(
     .map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }))
     .filter((p) => p.status === 'posted' || p.status === 'partial');
 
-  return syncInsightsForPosts(
+  const socialSummary = await syncInsightsForPosts(
     posts,
     async (bId, platform) => {
       if (cachedSecretLoader) return (await cachedSecretLoader(bId, platform)) ?? null;
@@ -1810,6 +1954,10 @@ async function runInsightsSync(
       onSecretRefresh: saveRefreshedSecretDoc,
     },
   );
+  await syncArticleStatsForBrand(brandId).catch((err) => {
+    console.warn('Article stats sync warning:', err instanceof Error ? err.message : err);
+  });
+  return socialSummary;
 }
 
 async function generateAndPersistMonthlyReport(
@@ -2123,9 +2271,20 @@ async function executePublishArticle(
         if (outcome.ok && outcome.url) {
           nextLinks[t] = outcome.url;
           nextMeta[t] = {
+            ...nextMeta[t],
             ...(outcome.externalId ? { externalId: outcome.externalId } : {}),
             url: outcome.url,
+            status: 'posted',
+            postedAt: nextMeta[t]?.postedAt || nowIso,
+            error: '',
             ...(outcome.mediaCache ? { media: outcome.mediaCache } : {}),
+            updatedAt: nowIso,
+          };
+        } else if (!outcome.ok) {
+          nextMeta[t] = {
+            ...nextMeta[t],
+            status: 'failed',
+            error: outcome.message,
             updatedAt: nowIso,
           };
         }
@@ -2133,13 +2292,29 @@ async function executePublishArticle(
           await mergeSyndicationTargetSecret(brand.id, t, outcome.secretPatch);
         }
       } catch (err) {
-        syndicationResults.push({ target: t, ok: false, message: err instanceof Error ? err.message : `Failed on ${t}` });
+        const errMsg = err instanceof Error ? err.message : `Failed on ${t}`;
+        syndicationResults.push({ target: t, ok: false, message: errMsg });
+        nextMeta[t] = {
+          ...nextMeta[t],
+          status: 'failed',
+          error: errMsg,
+          updatedAt: nowIso,
+        };
+      }
+    }
+    for (const t of filterSupportedArticleTargets(brand.articleTargets)) {
+      if (!nextLinks[t] && !nextMeta[t]?.status && ['medium', 'substack', 'dailydev', 'pinterest', 'linkedin'].includes(t)) {
+        nextMeta[t] = {
+          ...nextMeta[t],
+          status: 'pending_local_chrome',
+          updatedAt: nowIso,
+        };
       }
     }
   }
 
   const hasSyndicated = Object.keys(nextLinks).length > Object.keys(article.syndicationLinks ?? {}).length;
-  await articleSnap.ref.update({
+  const articlePatch: Record<string, unknown> = {
     status: hasSyndicated ? 'syndicated' : 'published_site',
     canonicalUrl: result.canonicalUrl,
     syndicationLinks: nextLinks,
@@ -2149,7 +2324,30 @@ async function executePublishArticle(
       : {}),
     approvedBy: article.approvedBy || actorUid,
     updatedAt: nowIso,
-  });
+  };
+  await articleSnap.ref.update(articlePatch);
+
+  // Send per-site cross-post status report via configured brand email when publishing/syndicating.
+  try {
+    const emailSnap = await db().doc(`brands/${brand.id}/integrationSecrets/reportEmail`).get();
+    const emailCfg = emailSnap.exists ? (emailSnap.data() as ReportEmailSecret) : null;
+    const recipients = resolveBrandEmailRecipients(brand, emailCfg);
+    if (emailCfg && recipients.length > 0 && !result.viaDraftImport) {
+      const updatedArticle: BrandArticle = {
+        ...article,
+        canonicalUrl: result.canonicalUrl,
+        syndicationLinks: nextLinks,
+        syndicationMeta: nextMeta,
+      };
+      const rows = buildArticleCrossPostSiteRows(brand, updatedArticle);
+      const delivery = await deliverArticleCrossPostReportEmail(brand, updatedArticle, rows, recipients, emailCfg);
+      if (delivery.status === 'sent') {
+        await articleSnap.ref.update({ crossPostReportSentAt: new Date().toISOString() });
+      }
+    }
+  } catch (err) {
+    console.warn(`Article cross-post email report failed for ${article.id}:`, err instanceof Error ? err.message : err);
+  }
 
   let promoPostId: string | undefined;
   if (!result.viaDraftImport) {
@@ -2197,10 +2395,146 @@ async function executePublishArticle(
     canonicalUrl: result.canonicalUrl,
     viaDraftImport: Boolean(result.viaDraftImport),
     syndicationLinks: nextLinks,
+    syndicationMeta: nextMeta,
     syndicationResults,
     message: okAuto > 0 ? `${result.message} Auto-cross-posted to ${okAuto} site(s).` : result.message,
     ...(promoPostId ? { promoPostId } : {}),
   };
+}
+
+function resolveBrandEmailRecipients(brand: BrandProfile, cfg: ReportEmailSecret | null): string[] {
+  const fromBrand = Array.isArray(brand.reportRecipients)
+    ? brand.reportRecipients.map((e) => String(e || '').trim()).filter(Boolean)
+    : [];
+  if (fromBrand.length > 0) return fromBrand;
+  const fallback = String(cfg?.replyTo || cfg?.fromEmail || cfg?.smtpUser || '').trim();
+  return fallback ? [fallback] : [];
+}
+
+function buildArticleCrossPostSiteRows(
+  brand: BrandProfile,
+  article: Pick<BrandArticle, 'canonicalUrl' | 'syndicationLinks' | 'syndicationMeta'>,
+): ArticleCrossPostSiteRow[] {
+  const rows: ArticleCrossPostSiteRow[] = [
+    {
+      target: 'website',
+      label: `${brand.name} Website`,
+      status: article.canonicalUrl ? 'website' : 'skipped',
+      ...(article.canonicalUrl ? { url: article.canonicalUrl } : { message: 'Pending website publish' }),
+    },
+  ];
+  const targets = filterSupportedArticleTargets([
+    ...(brand.articleTargets ?? []),
+    ...(Object.keys(article.syndicationLinks ?? {}) as ArticleSyndicationTarget[]),
+  ]);
+  for (const t of targets) {
+    const metaLabel = ARTICLE_SYNDICATION_META[t]?.label || t;
+    const url = article.syndicationLinks?.[t] || article.syndicationMeta?.[t]?.url;
+    const entry = article.syndicationMeta?.[t];
+    const status = url
+      ? 'posted'
+      : entry?.status || (ARTICLE_SYNDICATION_META[t]?.supportsApi ? 'skipped' : 'pending_local_chrome');
+    rows.push({
+      target: t,
+      label: metaLabel,
+      status,
+      ...(url ? { url } : {}),
+      ...(entry?.stats?.views !== undefined ? { views: entry.stats.views } : {}),
+      ...(entry?.stats?.likes !== undefined ? { likes: entry.stats.likes } : {}),
+      ...(entry?.stats?.comments !== undefined ? { comments: entry.stats.comments } : {}),
+      ...(entry?.stats?.clicks !== undefined ? { clicks: entry.stats.clicks } : {}),
+      ...(entry?.error ? { message: entry.error } : {}),
+    });
+  }
+  return rows;
+}
+
+async function syncArticleStatsForBrand(
+  brandId?: string,
+  specificArticleId?: string,
+): Promise<{ updatedArticles: number; rows: ArticleCrossPostSiteRow[] }> {
+  const artDocs = specificArticleId
+    ? [await db().doc(`articles/${specificArticleId}`).get()].filter((d) => d.exists)
+    : (
+        await (brandId
+          ? db().collection('articles').where('brandId', '==', brandId).limit(60).get()
+          : db().collection('articles').where('status', 'in', ['published_site', 'syndicated']).limit(40).get())
+      ).docs;
+
+  let updatedArticles = 0;
+  let lastRows: ArticleCrossPostSiteRow[] = [];
+  const brandCache = new Map<string, BrandProfile>();
+  const secretsCache = new Map<string, BrandSyndicationSecretsMap>();
+
+  for (const docSnap of artDocs) {
+    const art = { id: docSnap.id, ...(docSnap.data() as Omit<BrandArticle, 'id'>) };
+    if (art.status !== 'published_site' && art.status !== 'syndicated') continue;
+    let b = brandCache.get(art.brandId);
+    if (!b) {
+      const bSnap = await db().doc(`brands/${art.brandId}`).get();
+      if (!bSnap.exists) continue;
+      b = { id: bSnap.id, ...(bSnap.data() as Omit<BrandProfile, 'id'>) };
+      brandCache.set(art.brandId, b);
+    }
+    let secrets = secretsCache.get(art.brandId);
+    if (!secrets) {
+      const sSnap = await db().doc(`brands/${art.brandId}/integrationSecrets/syndication`).get();
+      secrets = (sSnap.exists ? sSnap.data() : {}) as BrandSyndicationSecretsMap;
+      secretsCache.set(art.brandId, secrets);
+    }
+    const linksSnap = await db().collection('trackedLinks').where('brandId', '==', art.brandId).get();
+    const clickByPlatform = new Map<string, number>();
+    for (const ld of linksSnap.docs) {
+      const l = ld.data() as TrackedLink;
+      if (l.postId === art.id || (art.slug && l.destinationUrl?.includes(art.slug))) {
+        let srcKey = String(l.platform || '').toLowerCase();
+        if (!srcKey && l.destinationUrl?.includes('utm_source=')) {
+          try {
+            srcKey = String(new URL(l.destinationUrl).searchParams.get('utm_source') || '').toLowerCase();
+          } catch {
+            srcKey = '';
+          }
+        }
+        if (srcKey) {
+          clickByPlatform.set(srcKey, (clickByPlatform.get(srcKey) ?? 0) + Number(l.clicks ?? 0));
+        }
+      }
+    }
+
+    const nextMeta: NonNullable<BrandArticle['syndicationMeta']> = { ...(art.syndicationMeta ?? {}) };
+    const nowIso = new Date().toISOString();
+    let changed = false;
+    const targets = filterSupportedArticleTargets([
+      ...(b.articleTargets ?? []),
+      ...(Object.keys(art.syndicationLinks ?? {}) as ArticleSyndicationTarget[]),
+    ]);
+    for (const t of targets) {
+      const apiStats = await fetchArticleSyndicationStats(art, t, secrets);
+      const clicks = clickByPlatform.get(t.toLowerCase());
+      if (apiStats || (typeof clicks === 'number' && clicks > 0) || art.syndicationLinks?.[t]) {
+        const prevEntry = nextMeta[t] ?? {};
+        nextMeta[t] = {
+          ...prevEntry,
+          ...(art.syndicationLinks?.[t] ? { url: art.syndicationLinks[t], status: 'posted' as const } : {}),
+          stats: {
+            ...prevEntry.stats,
+            ...(apiStats?.views !== undefined ? { views: apiStats.views } : {}),
+            ...(apiStats?.likes !== undefined ? { likes: apiStats.likes } : {}),
+            ...(apiStats?.comments !== undefined ? { comments: apiStats.comments } : {}),
+            ...(typeof clicks === 'number' ? { clicks } : {}),
+            fetchedAt: nowIso,
+          },
+        };
+        changed = true;
+      }
+    }
+    if (changed) {
+      await docSnap.ref.update({ syndicationMeta: nextMeta });
+      updatedArticles += 1;
+    }
+    lastRows = buildArticleCrossPostSiteRows(b, { ...art, syndicationMeta: nextMeta });
+  }
+  return { updatedArticles, rows: lastRows };
 }
 
 async function runGoogleSheetsSyncForBrand(brand: BrandProfile) {

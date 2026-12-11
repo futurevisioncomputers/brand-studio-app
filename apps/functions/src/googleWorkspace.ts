@@ -1266,6 +1266,44 @@ export function pickNextDailyPostTopic(
   return pool[daySeed % pool.length] || `${brand.name} Daily Tip`;
 }
 
+/** Fetches 1 fresh, unused trending industry headline from Google News RSS (India English) safely. */
+export async function fetchLiveIndustryNewsHeadline(
+  brand: BrandProfile,
+  existingPosts: readonly Pick<SocialPost, 'title' | 'searchKeyword' | 'newsSourceUrl' | 'createdAt'>[],
+  f: FetchLike = fetch,
+): Promise<{ title: string; link: string } | null> {
+  const queryTerms = [
+    brand.industryLabel,
+    brand.id === 'nerdit' || brand.id === 'futurevision'
+      ? 'AI Python coding developer tools India'
+      : 'handloom silk saree ethnic fashion India',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(queryTerms)}&hl=en-IN&gl=IN&ceid=IN:en`;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4500);
+    const res = await f(rssUrl, { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const xml = await res.text();
+    const items = [...xml.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>[\s\S]*?<link>([\s\S]*?)<\/link>[\s\S]*?<\/item>/gi)];
+    const usedSlugs = new Set(existingPosts.flatMap((p) => [toSlug(p.title), toSlug(p.searchKeyword || '')]).filter(Boolean));
+    const usedUrls = new Set(existingPosts.map((p) => p.newsSourceUrl).filter(Boolean));
+    for (const match of items) {
+      const rawTitle = String(match[1] || '').replace(/&amp;/g, '&').replace(/&apos;/g, "'").replace(/&quot;/g, '"').replace(/\s+-\s+[^-]+$/, '').trim();
+      const link = String(match[2] || '').trim();
+      if (!rawTitle || rawTitle.length < 18) continue;
+      if (usedUrls.has(link) || usedSlugs.has(toSlug(rawTitle))) continue;
+      return { title: `${rawTitle.slice(0, 110)} — ${brand.name} Take`, link };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Builds either a `pending` SocialPost (when a valid publishable non-Drive mediaUrl is provided)
  * or a Path A `DesignRequest` (`waiting_for_pc`) so cloud auto-posts never reach approval without a Canva visual.
@@ -1284,7 +1322,9 @@ export async function buildDailyScheduledPost(
   } = {},
 ): Promise<{ post?: SocialPost; designRequest?: DesignRequest }> {
   const nowIso = options.nowIso ?? new Date().toISOString();
-  const topic = pickNextDailyPostTopic(brand, existingPosts);
+  const f = options.fetch ?? fetch;
+  const newsItem = await fetchLiveIndustryNewsHeadline(brand, existingPosts, f);
+  const topic = newsItem?.title || pickNextDailyPostTopic(brand, existingPosts);
   const fallbackSlot = brand.creative.rulebook.schedule.exactTimes[0] || '09:30';
   const hhmm = /^\d{2}:\d{2}$/.test(brand.dailyPostTimeIst || '') ? brand.dailyPostTimeIst! : fallbackSlot;
   const istToday = options.istDateKey || istDayAndTime(nowIso)?.dateKey || nowIso.slice(0, 10);
@@ -1330,6 +1370,7 @@ export async function buildDailyScheduledPost(
     return {
       post: {
         ...gen.posts[0],
+        ...(newsItem?.link ? { newsSourceUrl: newsItem.link } : {}),
         status: 'pending',
         scheduledAt,
       },

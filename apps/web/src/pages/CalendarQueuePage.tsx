@@ -28,6 +28,7 @@ import {
   Send,
   SkipForward,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import AutoGenerateModal from '../components/AutoGenerateModal';
@@ -74,6 +75,7 @@ export default function CalendarQueuePage() {
     resolveStartedPlatform,
     skipPost,
     restorePost,
+    deletePost,
     startEditingPost,
     setActiveTab,
   } = useStudio();
@@ -109,7 +111,7 @@ export default function CalendarQueuePage() {
   );
 
   const [confirmAction, setConfirmAction] = useState<{
-    type: 'publish' | 'skip';
+    type: 'publish' | 'skip' | 'delete';
     post: SocialPost;
   } | null>(null);
 
@@ -730,6 +732,16 @@ export default function CalendarQueuePage() {
                     >
                       Open details
                     </button>
+                    {can('approve_schedule', post.brandId) && (
+                      <button
+                        type="button"
+                        title={`Delete ${post.title}`}
+                        onClick={() => setConfirmAction({ type: 'delete', post })}
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-bold text-rose-800 hover:bg-rose-100"
+                      >
+                        <Trash2 className="h-4 w-4" /> Delete
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1034,9 +1046,21 @@ export default function CalendarQueuePage() {
                               setMoreMenuOpen(false);
                               setConfirmAction({ type: 'skip', post: selectedPost });
                             }}
-                            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-bold text-rose-700 hover:bg-rose-50"
+                            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-bold text-amber-800 hover:bg-amber-50"
                           >
                             <SkipForward className="h-4 w-4" /> Skip post
+                          </button>
+                        )}
+                        {canApprove && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              setConfirmAction({ type: 'delete', post: selectedPost });
+                            }}
+                            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-bold text-rose-700 hover:bg-rose-50"
+                          >
+                            <Trash2 className="h-4 w-4" /> Delete post permanently
                           </button>
                         )}
                       </div>
@@ -1049,17 +1073,31 @@ export default function CalendarQueuePage() {
         })()}
       </SlideOverDrawer>
 
-      {/* Confirmation dialog for Publish now & Skip */}
+      {/* Confirmation dialog for Publish now, Skip & Delete */}
       <ConfirmDialog
         open={Boolean(confirmAction)}
         tone={confirmAction?.type === 'skip' ? 'amber' : 'danger'}
-        title={confirmAction?.type === 'publish' ? 'Publish this post right now?' : 'Skip this post?'}
+        title={
+          confirmAction?.type === 'publish'
+            ? 'Publish this post right now?'
+            : confirmAction?.type === 'delete'
+              ? 'Delete this post permanently?'
+              : 'Skip this post?'
+        }
         message={
           confirmAction?.type === 'publish'
             ? `"${confirmAction.post.title}" will go live immediately on ${confirmAction.post.platforms.join(', ')}. Once published to social platforms, it cannot be undone automatically.`
-            : `"${confirmAction?.post.title}" will be taken off the schedule without deleting it. You can restore it anytime from Skipped.`
+            : confirmAction?.type === 'delete'
+              ? `Permanently delete "${confirmAction.post.title}" from Brand Studio? This removes it from Calendar, Approvals, and Queue and cannot be undone.`
+              : `"${confirmAction?.post.title}" will be taken off the schedule without deleting it. You can restore it anytime from Skipped.`
         }
-        confirmLabel={confirmAction?.type === 'publish' ? 'Yes, publish now' : 'Yes, skip post'}
+        confirmLabel={
+          confirmAction?.type === 'publish'
+            ? 'Yes, publish now'
+            : confirmAction?.type === 'delete'
+              ? 'Yes, delete post'
+              : 'Yes, skip post'
+        }
         onCancel={() => setConfirmAction(null)}
         onConfirm={() => {
           if (!confirmAction) return;
@@ -1067,6 +1105,10 @@ export default function CalendarQueuePage() {
           setConfirmAction(null);
           if (target.type === 'publish') {
             void runPublishNow(target.post);
+          } else if (target.type === 'delete') {
+            deletePost(target.post.id);
+            showToast({ message: `Deleted post "${target.post.title}".` });
+            setSelectedPostId(null);
           } else {
             skipPost(target.post.id);
             showToast({ message: `Skipped "${target.post.title}".` });

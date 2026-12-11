@@ -22,7 +22,7 @@ interface ArticlePreviewModalProps {
 
 function renderInlineMarkdown(text: string): ReactNode[] {
   const parts: ReactNode[] = [];
-  const tokenRe = /(\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g;
+  const tokenRe = /(\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|`[^`]+`)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -32,7 +32,13 @@ function renderInlineMarkdown(text: string): ReactNode[] {
     }
     const token = match[0];
     if (token.startsWith('**') && token.endsWith('**')) {
-      parts.push(<strong key={`b-${idx++}`}>{token.slice(2, -2)}</strong>);
+      parts.push(<strong key={`b-${idx++}`}>{renderInlineMarkdown(token.slice(2, -2))}</strong>);
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      parts.push(
+        <code key={`c-${idx++}`} className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[12px] text-slate-900">
+          {token.slice(1, -1)}
+        </code>,
+      );
     } else {
       const linkMatch = /^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/.exec(token);
       if (linkMatch) {
@@ -42,7 +48,7 @@ function renderInlineMarkdown(text: string): ReactNode[] {
             href={linkMatch[2]}
             target="_blank"
             rel="noreferrer"
-            className="font-semibold text-teal-700 underline hover:text-teal-900"
+            className="font-semibold text-teal-700 underline decoration-teal-300 underline-offset-2 hover:text-teal-900"
           >
             {linkMatch[1]}
           </a>,
@@ -208,6 +214,18 @@ export default function ArticlePreviewModal({
                     </blockquote>
                   );
                 }
+                if (block.type === 'code') {
+                  return (
+                    <div key={i} className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-950 text-slate-100">
+                      <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-3.5 py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        <span>{block.lang || 'code'}</span>
+                      </div>
+                      <pre className="overflow-x-auto p-4 font-mono text-xs leading-relaxed">
+                        <code>{block.code}</code>
+                      </pre>
+                    </div>
+                  );
+                }
                 if (block.type === 'table') {
                   return (
                     <div key={i} className="overflow-x-auto rounded-xl border border-stone-200">
@@ -272,6 +290,13 @@ export default function ArticlePreviewModal({
                       <blockquote key={i} className="border-l-4 border-teal-600 pl-3 italic text-slate-700">
                         {renderInlineMarkdown(block.text)}
                       </blockquote>
+                    );
+                  }
+                  if (block.type === 'code') {
+                    return (
+                      <pre key={i} className="overflow-x-auto rounded-xl bg-slate-950 p-3.5 font-mono text-xs leading-relaxed text-slate-100">
+                        <code>{block.code}</code>
+                      </pre>
                     );
                   }
                   if (block.type === 'table') {

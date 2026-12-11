@@ -14,6 +14,7 @@ import {
   type BrandArticle,
 } from '@brand-studio/shared';
 import {
+  BarChart3,
   CalendarClock,
   Check,
   Copy,
@@ -23,11 +24,13 @@ import {
   FileText,
   Globe,
   ImagePlus,
+  Mail,
   Plus,
   Send,
   Share2,
   Sparkles,
   Terminal,
+  Trash2,
   Upload,
   Wand2,
 } from 'lucide-react';
@@ -36,7 +39,7 @@ import AutoGenerateModal from '../components/AutoGenerateModal';
 import { BrandAvatar } from '../components/ui/BrandAvatar';
 import { ScheduleDateTimePicker } from '../components/ui/DateTimeControls';
 import { InfoTip } from '../components/ui/InfoTip';
-import { EmptyStateCard, Field, SlideOverDrawer } from '../components/ui/StudioControls';
+import { ConfirmDialog, EmptyStateCard, Field, SlideOverDrawer } from '../components/ui/StudioControls';
 import { useStudio } from '../context/StudioContext';
 import { HELP_TEXT } from '../help/helpText';
 
@@ -55,12 +58,18 @@ export default function ArticlesPage() {
     createArticle,
     updateArticle,
     approveArticle,
+    deleteArticle,
     publishArticleToSite,
     syndicateArticle,
+    syncArticleStats,
+    emailArticleCrossPostReport,
     generateDailyArticle,
     draftArticleWithCliVisuals,
     illustrateArticleWithPlugin,
     queueArticleCanvaCover,
+    autoRunLocalPosterOnPublish,
+    setAutoRunLocalPosterOnPublish,
+    triggerLocalArticlePoster,
     triggerGithubCrosspost,
     createPost,
     uploadMedia,
@@ -87,6 +96,9 @@ export default function ArticlesPage() {
   const [syndicatingKey, setSyndicatingKey] = useState<string | null>(null);
   const [dailyBusy, setDailyBusy] = useState(false);
   const [illustratingId, setIllustratingId] = useState<string | null>(null);
+  const [statsBusyId, setStatsBusyId] = useState<string | null>(null);
+  const [emailBusyId, setEmailBusyId] = useState<string | null>(null);
+  const [confirmDeleteArticle, setConfirmDeleteArticle] = useState<BrandArticle | null>(null);
   const [crosspostBusy, setCrosspostBusy] = useState<'github' | 'local' | null>(null);
   const [scheduledPublishAtLocal, setScheduledPublishAtLocal] = useState('');
   const [pubErr, setPubErr] = useState<string | null>(null);
@@ -403,6 +415,36 @@ export default function ArticlesPage() {
     }
   }
 
+  async function handleSyncArticleStats(art: BrandArticle) {
+    setStatsBusyId(art.id);
+    setPubErr(null);
+    try {
+      const res = await syncArticleStats(art.brandId, art.id);
+      showToast({
+        message: res.updatedArticles > 0
+          ? `Synced per-site views, likes, comments & clicks for "${art.title}".`
+          : `Checked site stats for "${art.title}" (no new remote metrics returned yet).`,
+      });
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Failed to sync site stats.');
+    } finally {
+      setStatsBusyId(null);
+    }
+  }
+
+  async function handleEmailArticleReport(art: BrandArticle) {
+    setEmailBusyId(art.id);
+    setPubErr(null);
+    try {
+      const res = await emailArticleCrossPostReport(art.brandId, art.id);
+      showToast({ message: res.message || `Sent per-site cross-post report for "${art.title}".` });
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Failed to email site report.');
+    } finally {
+      setEmailBusyId(null);
+    }
+  }
+
   function handleCopyKitAndOpen(articleId: string, target: ArticleSyndicationTarget) {
     const art = scoped.find((a) => a.id === articleId);
     const b = visibleBrands.find((item) => item.id === art?.brandId) ?? brand;
@@ -523,17 +565,19 @@ export default function ArticlesPage() {
         const res = await triggerGithubCrosspost(brand.id);
         showToast({ message: res.message });
       } else {
-        if (!cliBridgeOnline || !cliBridgeUrl) {
-          throw new Error('Local CLI Bridge is offline. Start npm run cli-bridge on your PC first.');
-        }
-        const res = await fetch(`${cliBridgeUrl.replace(/\/$/, '')}/crosspost-article`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ mode: 'local_poster', target: 'all' }),
-        });
-        const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
-        if (!res.ok || !data.ok) throw new Error(data.error || 'Local article poster failed.');
-        showToast({ message: data.message || 'Local article poster started for WordPress, Blogger, Tumblr, Medium & Pinterest.' });
+        const latestPublished = scoped.find((a) => a.status === 'published_site' || a.status === 'syndicated');
+        const res = await triggerLocalArticlePoster(
+          latestPublished
+            ? {
+                slug: latestPublished.slug,
+                title: latestPublished.title,
+                canonicalUrl: latestPublished.canonicalUrl,
+                brandId: brand.id,
+                brandName: brand.name,
+              }
+            : { brandId: brand.id, brandName: brand.name },
+        );
+        showToast({ message: res.message });
       }
     } catch (err) {
       setPubErr(err instanceof Error ? err.message : 'Cross-post trigger failed.');
@@ -648,6 +692,21 @@ export default function ArticlesPage() {
                   <Terminal className="h-3.5 w-3.5 text-teal-700" />
                   {crosspostBusy === 'local' ? 'Starting…' : cliBridgeOnline ? 'Run Local Poster' : 'Local Poster (Offline)'}
                 </button>
+                <label
+                  title="When enabled and Local CLI Bridge is running, publishing any article automatically launches Local Poster"
+                  className={`inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
+                    autoRunLocalPosterOnPublish
+                      ? 'border-teal-300 bg-teal-50 text-teal-900'
+                      : 'border-stone-300 bg-white text-slate-700'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={autoRunLocalPosterOnPublish}
+                    onChange={(e) => setAutoRunLocalPosterOnPublish(e.target.checked)}
+                  />
+                  Auto on publish
+                </label>
               </>
             )}
           </div>
@@ -776,6 +835,16 @@ export default function ArticlesPage() {
                             : 'Publish to website'}
                       </button>
                     )}
+                  {can('publish_article', art.brandId) && (
+                    <button
+                      type="button"
+                      title={`Delete ${art.title}`}
+                      onClick={() => setConfirmDeleteArticle(art)}
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-sm font-bold text-rose-800 hover:bg-rose-100"
+                    >
+                      <Trash2 className="h-4 w-4" /> Delete
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -795,6 +864,28 @@ export default function ArticlesPage() {
                         <Send className="h-3.5 w-3.5" />
                         {syndicatingKey === `${art.id}:all` ? 'Cross-posting…' : 'Cross-post all API sites'}
                       </button>
+                      {(art.status === 'published_site' || art.status === 'syndicated') && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={statsBusyId === art.id}
+                            onClick={() => void handleSyncArticleStats(art)}
+                            className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-stone-50 disabled:opacity-50"
+                          >
+                            <BarChart3 className="h-3.5 w-3.5 text-teal-700" />
+                            {statsBusyId === art.id ? 'Syncing…' : 'Sync Site Stats'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={emailBusyId === art.id}
+                            onClick={() => void handleEmailArticleReport(art)}
+                            className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-stone-50 disabled:opacity-50"
+                          >
+                            <Mail className="h-3.5 w-3.5 text-teal-700" />
+                            {emailBusyId === art.id ? 'Emailing…' : 'Email Site Report'}
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleCreateArticleTeaserPost(art.id)}
@@ -815,6 +906,10 @@ export default function ArticlesPage() {
                   ]).map((t) => {
                     const meta = ARTICLE_SYNDICATION_META[t];
                     const liveUrl = art.syndicationLinks?.[t];
+                    const siteMeta = art.syndicationMeta?.[t];
+                    const siteStats = siteMeta?.stats;
+                    const siteFailed = !liveUrl && siteMeta?.status === 'failed';
+                    const sitePendingLocal = !liveUrl && siteMeta?.status === 'pending_local_chrome';
                     const socialConnected =
                       (t === 'linkedin' || t === 'pinterest') &&
                       Boolean(connections[art.brandId]?.some((c) => c.platform === t && c.connected));
@@ -830,34 +925,58 @@ export default function ArticlesPage() {
                         apiConfigured &&
                         ['hashnode', 'devto', 'wordpress', 'blogger', 'tumblr', 'telegraph', 'gist'].includes(t),
                     );
+                    const statsChips = [
+                      typeof siteStats?.views === 'number' ? `${siteStats.views} views` : '',
+                      typeof siteStats?.likes === 'number' ? `${siteStats.likes} likes` : '',
+                      typeof siteStats?.comments === 'number' ? `${siteStats.comments} comments` : '',
+                      typeof siteStats?.clicks === 'number' ? `${siteStats.clicks} clicks` : '',
+                    ].filter(Boolean);
                     return (
                       <div
                         key={t}
                         className="flex items-center justify-between gap-2 rounded-2xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs"
                       >
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-bold text-slate-900">{meta?.label || t}</span>
                             <span
                               className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
                                 liveUrl
                                   ? 'bg-emerald-100 text-emerald-800'
-                                  : apiConfigured
-                                    ? 'bg-teal-100 text-teal-800'
-                                    : ghConfigured
-                                      ? 'bg-sky-100 text-sky-800'
-                                      : 'bg-stone-200 text-slate-700'
+                                  : siteFailed
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : sitePendingLocal
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : apiConfigured
+                                        ? 'bg-teal-100 text-teal-800'
+                                        : ghConfigured
+                                          ? 'bg-sky-100 text-sky-800'
+                                          : 'bg-stone-200 text-slate-700'
                               }`}
                             >
                               {liveUrl
                                 ? '✓ Posted'
-                                : apiConfigured
-                                  ? 'API Ready'
-                                  : ghConfigured
-                                    ? 'Cloud Action'
-                                    : 'Setup API'}
+                                : siteFailed
+                                  ? 'Failed'
+                                  : sitePendingLocal
+                                    ? 'Local Chrome'
+                                    : apiConfigured
+                                      ? 'API Ready'
+                                      : ghConfigured
+                                        ? 'Cloud Action'
+                                        : 'Setup API'}
                             </span>
                           </div>
+                          {statsChips.length > 0 && (
+                            <p className="mt-0.5 text-[10px] font-semibold text-teal-800">
+                              {statsChips.join(' · ')}
+                            </p>
+                          )}
+                          {siteFailed && siteMeta?.error && (
+                            <p className="mt-0.5 truncate text-[10px] font-medium text-rose-700" title={siteMeta.error}>
+                              {siteMeta.error}
+                            </p>
+                          )}
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
                           {liveUrl ? (
@@ -1235,6 +1354,26 @@ export default function ArticlesPage() {
       )}
 
       {autoGenOpen && <AutoGenerateModal defaultIncludeArticle onClose={() => setAutoGenOpen(false)} />}
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteArticle)}
+        tone="danger"
+        title="Delete this article permanently?"
+        message={
+          confirmDeleteArticle
+            ? `Permanently delete "${confirmDeleteArticle.title}" from Brand Studio? This removes the draft/scheduled article and its tracked site matrix, and cannot be undone.`
+            : ''
+        }
+        confirmLabel="Yes, delete article"
+        onCancel={() => setConfirmDeleteArticle(null)}
+        onConfirm={() => {
+          if (!confirmDeleteArticle) return;
+          const victim = confirmDeleteArticle;
+          setConfirmDeleteArticle(null);
+          deleteArticle(victim.id);
+          showToast({ message: `Deleted article "${victim.title}".` });
+        }}
+      />
     </div>
   );
 }

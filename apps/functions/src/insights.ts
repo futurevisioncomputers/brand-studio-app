@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import type {
+  BrandArticle,
   BrandProfile,
   MailCampaign,
   MailSubscriber,
@@ -576,6 +577,154 @@ export async function deliverReportEmail(
       subject: `${brand.name} — Monthly Social & ROI Report (${snapshot.month})`,
       html: renderMonthlyReportEmailHtml(brand, snapshot),
       metadata: { month: snapshot.month, snapshot },
+    },
+    config,
+    f,
+  );
+}
+
+export interface ArticleCrossPostSiteRow {
+  target: string;
+  label: string;
+  status: 'posted' | 'failed' | 'pending_local_chrome' | 'manual_only' | 'skipped' | 'website';
+  url?: string;
+  views?: number;
+  likes?: number;
+  comments?: number;
+  clicks?: number;
+  message?: string;
+}
+
+/** Renders an Approval Reminder email when scheduled daily articles or posts were not approved before their slot. */
+export function renderApprovalReminderEmailHtml(
+  brand: BrandProfile,
+  opts: {
+    unapprovedArticles: ReadonlyArray<{ title: string; scheduledPublishAt?: string; hasCover: boolean }>;
+    unapprovedPosts: ReadonlyArray<{ title: string; format: string; scheduledAt?: string }>;
+    appUrl?: string;
+  },
+): string {
+  const primary = escapeHtml(brand.creative.primaryColor || '#0f172a');
+  const sig = sanitizeEmailSignatureHtml(brand.mailConfig?.signatureHtml);
+  const appUrl = escapeSyndicationHtmlSafe(opts.appUrl || 'https://fv-brand-studio.web.app');
+  const artRows = opts.unapprovedArticles
+    .map(
+      (a) =>
+        `<tr><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;">Article</td><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;"><strong>${escapeHtml(a.title)}</strong>${a.hasCover ? '' : ' <span style="color:#b45309;">(16:9 cover pending)</span>'}</td><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;">${escapeHtml(a.scheduledPublishAt || 'Daily slot')}</td></tr>`,
+    )
+    .join('');
+  const postRows = opts.unapprovedPosts
+    .map(
+      (p) =>
+        `<tr><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;">${escapeHtml(p.format.toUpperCase())}</td><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;"><strong>${escapeHtml(p.title)}</strong></td><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;">${escapeHtml(p.scheduledAt || 'Daily slot')}</td></tr>`,
+    )
+    .join('');
+
+  return [
+    `<div style="font-family:Arial,sans-serif;max-width:640px;margin:0 auto;color:#0f172a;background:#f8fafc;padding:24px;">`,
+    `<div style="background:${primary};color:#ffffff;padding:20px;border-radius:12px;">`,
+    `<h1 style="margin:0;font-size:19px;">Approval Needed — ${escapeHtml(brand.name)}</h1>`,
+    `<p style="margin:6px 0 0;font-size:13px;opacity:0.9;">Generated content is waiting for Manager approval before it can publish &amp; cross-post.</p>`,
+    `</div>`,
+    `<table style="width:100%;border-collapse:collapse;margin-top:16px;background:#ffffff;border-radius:12px;overflow:hidden;font-size:13px;">`,
+    `<tr style="background:#f1f5f9;text-align:left;"><th style="padding:10px 12px;">Type</th><th style="padding:10px 12px;">Title</th><th style="padding:10px 12px;">Scheduled Slot</th></tr>`,
+    artRows,
+    postRows,
+    `</table>`,
+    `<p style="margin:16px 0;"><a href="${appUrl}" style="display:inline-block;background:${primary};color:#ffffff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:700;font-size:13px;">Review &amp; Approve in Brand Studio</a></p>`,
+    sig ? `<div style="margin-top:16px;background:#ffffff;padding:16px;border-radius:12px;">${sig}</div>` : '',
+    `</div>`,
+  ].join('');
+}
+
+/** Sends unapproved article/post reminder email to configured brand recipients. */
+export async function deliverApprovalReminderEmail(
+  brand: BrandProfile,
+  recipients: readonly string[],
+  config: ReportEmailSecret | null,
+  opts: {
+    unapprovedArticles: ReadonlyArray<{ title: string; scheduledPublishAt?: string; hasCover: boolean }>;
+    unapprovedPosts: ReadonlyArray<{ title: string; format: string; scheduledAt?: string }>;
+    appUrl?: string;
+  },
+  f: FetchLike = fetch,
+): Promise<EmailDeliveryResult> {
+  const count = opts.unapprovedArticles.length + opts.unapprovedPosts.length;
+  return sendConfiguredEmail(
+    {
+      brandId: brand.id,
+      brandName: brand.name,
+      to: recipients,
+      subject: `${brand.name} — ${count} item(s) waiting for approval before publishing`,
+      html: renderApprovalReminderEmailHtml(brand, opts),
+    },
+    config,
+    f,
+  );
+}
+
+/** Renders a Per-Site Article Cross-Post Status & Engagement Stats report email. */
+export function renderArticleCrossPostReportEmailHtml(
+  brand: BrandProfile,
+  article: Pick<BrandArticle, 'title' | 'canonicalUrl' | 'targetKeyword'>,
+  rows: readonly ArticleCrossPostSiteRow[],
+): string {
+  const primary = escapeHtml(brand.creative.primaryColor || '#0f172a');
+  const sig = sanitizeEmailSignatureHtml(brand.mailConfig?.signatureHtml);
+  const bodyRows = rows
+    .map((r) => {
+      const badgeColor =
+        r.status === 'posted' || r.status === 'website'
+          ? '#047857'
+          : r.status === 'failed'
+            ? '#b91c1c'
+            : '#b45309';
+      const statsText = [
+        typeof r.views === 'number' ? `${r.views} views` : '',
+        typeof r.likes === 'number' ? `${r.likes} likes` : '',
+        typeof r.comments === 'number' ? `${r.comments} comments` : '',
+        typeof r.clicks === 'number' ? `${r.clicks} clicks` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ') || '—';
+      const linkHtml = r.url
+        ? `<a href="${escapeSyndicationHtmlSafe(r.url)}" style="color:#0f766e;">Open link</a>`
+        : escapeHtml(r.message || 'Pending');
+      return `<tr><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;font-weight:700;">${escapeHtml(r.label)}</td><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;color:${badgeColor};font-weight:700;">${escapeHtml(r.status.replace(/_/g, ' ').toUpperCase())}</td><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;">${linkHtml}</td><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;">${escapeHtml(statsText)}</td></tr>`;
+    })
+    .join('');
+
+  return [
+    `<div style="font-family:Arial,sans-serif;max-width:700px;margin:0 auto;color:#0f172a;background:#f8fafc;padding:24px;">`,
+    `<div style="background:${primary};color:#ffffff;padding:20px;border-radius:12px;">`,
+    `<h1 style="margin:0;font-size:19px;">${escapeHtml(brand.name)} — Article Cross-Post &amp; Site Stats Report</h1>`,
+    `<p style="margin:6px 0 0;font-size:13px;opacity:0.9;">${escapeHtml(article.title)} (Keyword: ${escapeHtml(article.targetKeyword)})</p>`,
+    `</div>`,
+    `<table style="width:100%;border-collapse:collapse;margin-top:16px;background:#ffffff;border-radius:12px;overflow:hidden;font-size:13px;">`,
+    `<tr style="background:#f1f5f9;text-align:left;"><th style="padding:10px 12px;">Site</th><th style="padding:10px 12px;">Status</th><th style="padding:10px 12px;">Link / Notes</th><th style="padding:10px 12px;">Stats</th></tr>`,
+    bodyRows,
+    `</table>`,
+    sig ? `<div style="margin-top:16px;background:#ffffff;padding:16px;border-radius:12px;">${sig}</div>` : '',
+    `</div>`,
+  ].join('');
+}
+
+/** Sends a Per-Site Article Cross-Post & Stats Report email via configured SMTP / Resend / Webhook. */
+export async function deliverArticleCrossPostReportEmail(
+  brand: BrandProfile,
+  article: Pick<BrandArticle, 'title' | 'canonicalUrl' | 'targetKeyword'>,
+  rows: readonly ArticleCrossPostSiteRow[],
+  recipients: readonly string[],
+  config: ReportEmailSecret | null,
+  f: FetchLike = fetch,
+): Promise<EmailDeliveryResult> {
+  return sendConfiguredEmail(
+    {
+      brandId: brand.id,
+      brandName: brand.name,
+      to: recipients,
+      subject: `${brand.name} — Cross-Post & Site Stats: ${article.title}`,
+      html: renderArticleCrossPostReportEmailHtml(brand, article, rows),
     },
     config,
     f,

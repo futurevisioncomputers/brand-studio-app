@@ -831,3 +831,85 @@ export async function pingIndexNow(
   });
   return { ok: res.ok, status: res.status };
 }
+
+export interface ArticleSiteStats {
+  views?: number;
+  likes?: number;
+  comments?: number;
+  fetchedAt: string;
+}
+
+/** Fetches live engagement metrics (views, likes, comments) from syndication APIs that expose stats. */
+export async function fetchArticleSyndicationStats(
+  article: Pick<BrandArticle, 'syndicationLinks' | 'syndicationMeta'>,
+  target: ArticleSyndicationTarget,
+  secretsMap: BrandSyndicationSecretsMap,
+  f: FetchLike = fetch,
+): Promise<ArticleSiteStats | null> {
+  const url = article.syndicationLinks?.[target] || article.syndicationMeta?.[target]?.url;
+  const externalId = article.syndicationMeta?.[target]?.externalId;
+  const secret = secretsMap[target];
+  const fetchedAt = new Date().toISOString();
+
+  if (target === 'devto' && externalId && secret?.apiKey) {
+    try {
+      const res = await f(`https://dev.to/api/articles/${encodeURIComponent(externalId)}`, {
+        headers: { 'api-key': secret.apiKey, Accept: 'application/vnd.forem.api-v1+json' },
+      });
+      if (!res.ok) return null;
+      const body = await readJsonSafe(res);
+      return {
+        ...(typeof body.page_views_count === 'number' ? { views: body.page_views_count } : {}),
+        ...(typeof body.public_reactions_count === 'number' ? { likes: body.public_reactions_count } : {}),
+        ...(typeof body.comments_count === 'number' ? { comments: body.comments_count } : {}),
+        fetchedAt,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  if (target === 'hashnode' && externalId && secret?.apiKey) {
+    try {
+      const res = await f('https://gql.hashnode.com/', {
+        method: 'POST',
+        headers: {
+          Authorization: secret.apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          query: 'query PostStats($id: ID!) { post(id: $id) { views reactionCount responseCount } }',
+          variables: { id: externalId },
+        }),
+      });
+      if (!res.ok) return null;
+      const body = await readJsonSafe(res);
+      const post = (body.data as { post?: { views?: number; reactionCount?: number; responseCount?: number } } | undefined)?.post;
+      if (!post) return null;
+      return {
+        ...(typeof post.views === 'number' ? { views: post.views } : {}),
+        ...(typeof post.reactionCount === 'number' ? { likes: post.reactionCount } : {}),
+        ...(typeof post.responseCount === 'number' ? { comments: post.responseCount } : {}),
+        fetchedAt,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  if (target === 'telegraph' && url && url.includes('telegra.ph/')) {
+    try {
+      const pathSlug = url.split('telegra.ph/')[1]?.split('?')[0]?.trim();
+      if (!pathSlug) return null;
+      const res = await f(`https://api.telegra.ph/getViews/${encodeURIComponent(pathSlug)}`);
+      if (!res.ok) return null;
+      const body = await readJsonSafe(res);
+      const views = (body.result as { views?: number } | undefined)?.views;
+      return typeof views === 'number' ? { views, fetchedAt } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}

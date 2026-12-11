@@ -441,6 +441,8 @@ export interface SocialPost {
   approvedBy?: string;
   postedBy?: string;
   insightsSyncedAt?: string;
+  newsSourceUrl?: string;
+  approvalReminderSentAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -470,18 +472,30 @@ export interface BrandArticle {
   needsWritingReason?: string;
   rulebookVersion?: number;
   syndicationLinks: Partial<Record<ArticleSyndicationTarget, string>>;
-  /** Per-target remote post IDs & uploaded media cache so updates patch in place without re-uploading images. */
+  /** Per-target remote post IDs, uploaded media cache, delivery status & engagement stats. */
   syndicationMeta?: Partial<
     Record<
       ArticleSyndicationTarget,
       {
         externalId?: string;
         url?: string;
+        status?: 'posted' | 'failed' | 'pending_local_chrome' | 'manual_only' | 'skipped';
+        error?: string;
+        postedAt?: string;
         media?: Record<string, { id: number; url: string }>;
         updatedAt?: string;
+        stats?: {
+          views?: number;
+          likes?: number;
+          comments?: number;
+          clicks?: number;
+          fetchedAt?: string;
+        };
       }
     >
   >;
+  approvalReminderSentAt?: string;
+  crossPostReportSentAt?: string;
   factCheckStatus?: 'ready' | 'held';
   factCheckProblems?: string[];
   humanScore?: number;

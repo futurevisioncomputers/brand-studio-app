@@ -146,6 +146,7 @@ export type ArticleRenderBlock =
   | { type: 'ul'; items: string[] }
   | { type: 'ol'; items: string[] }
   | { type: 'blockquote'; text: string }
+  | { type: 'code'; lang?: string; code: string }
   | { type: 'table'; headers: string[]; rows: string[][] }
   | { type: 'image'; alt: string; url: string };
 
@@ -170,6 +171,8 @@ export function parseArticleMarkdownBlocks(md: string): ArticleRenderBlock[] {
   let listItems: string[] | null = null;
   let orderedItems: string[] | null = null;
   let tableLines: string[] | null = null;
+  let codeLang = '';
+  let codeLines: string[] | null = null;
 
   const parsePipeRow = (row: string): string[] =>
     row
@@ -177,6 +180,38 @@ export function parseArticleMarkdownBlocks(md: string): ArticleRenderBlock[] {
       .replace(/\|$/, '')
       .split('|')
       .map((cell) => cell.trim());
+
+  const normalizeCodeBlock = (rawLines: string[], lang: string): string => {
+    // Collapse accidental alternating blank lines inside copied/AI code fences (e.g., line \n \n line)
+    const nonEmptyCount = rawLines.filter((l) => l.trim().length > 0).length;
+    const emptyCount = rawLines.length - nonEmptyCount;
+    let cleaned = rawLines;
+    if (rawLines.length >= 4 && emptyCount >= Math.floor(nonEmptyCount / 2)) {
+      cleaned = rawLines.filter((l) => l.trim().length > 0);
+    }
+    if (/^py/i.test(lang)) {
+      const hasIndent = cleaned.some((l) => /^\s+\S/.test(l));
+      if (!hasIndent) {
+        let indent = 0;
+        cleaned = cleaned.map((l) => {
+          const t = l.trim();
+          if (!t) return '';
+          if (/^(class|def|async\s+def)\s+/.test(t) && t.endsWith(':')) {
+            indent = 0;
+            const out = t;
+            indent = 4;
+            return out;
+          }
+          if (/^(app\s*=|from\s+|import\s+|@)/.test(t)) {
+            indent = 0;
+            return t;
+          }
+          return `${' '.repeat(indent)}${t}`;
+        });
+      }
+    }
+    return cleaned.join('\n').trimEnd();
+  };
 
   const flushListsAndTable = () => {
     if (listItems && listItems.length > 0) {
@@ -199,7 +234,28 @@ export function parseArticleMarkdownBlocks(md: string): ArticleRenderBlock[] {
   };
 
   for (const rawLine of lines) {
-    const line = rawLine.trim();
+    const trimmed = rawLine.trim();
+    if (codeLines !== null) {
+      if (trimmed.startsWith('```')) {
+        blocks.push({
+          type: 'code',
+          ...(codeLang ? { lang: codeLang } : {}),
+          code: normalizeCodeBlock(codeLines, codeLang),
+        });
+        codeLines = null;
+        codeLang = '';
+      } else {
+        codeLines.push(rawLine);
+      }
+      continue;
+    }
+    if (trimmed.startsWith('```')) {
+      flushListsAndTable();
+      codeLang = trimmed.slice(3).trim();
+      codeLines = [];
+      continue;
+    }
+    const line = trimmed;
     if (!line) {
       flushListsAndTable();
       continue;
@@ -241,14 +297,22 @@ export function parseArticleMarkdownBlocks(md: string): ArticleRenderBlock[] {
       blocks.push({ type: 'p', text: line });
     }
   }
+  if (codeLines !== null) {
+    blocks.push({
+      type: 'code',
+      ...(codeLang ? { lang: codeLang } : {}),
+      code: normalizeCodeBlock(codeLines, codeLang),
+    });
+  }
   flushListsAndTable();
   return blocks;
 }
 
 function inlineMdToHtml(line: string): string {
   let s = escapeSyndicationHtml(line);
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" rel="noopener">$1</a>');
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  s = s.replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g, '<a href="$2" rel="noopener">$1</a>');
+  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
   return s;
 }
 
@@ -269,6 +333,8 @@ export function markdownToSafeHtml(md: string): string {
           return `<ol>${block.items.map((item) => `<li>${inlineMdToHtml(item)}</li>`).join('')}</ol>`;
         case 'blockquote':
           return `<blockquote><p>${inlineMdToHtml(block.text)}</p></blockquote>`;
+        case 'code':
+          return `<pre style="background:#0f172a;color:#f8fafc;padding:14px 16px;border-radius:10px;overflow-x:auto;font-family:monospace;font-size:13px;line-height:1.5;"><code>${escapeSyndicationHtml(block.code)}</code></pre>`;
         case 'table': {
           const ths = block.headers.map((h) => `<th>${inlineMdToHtml(h)}</th>`).join('');
           const trs = block.rows

@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   onSnapshot,
   query,
@@ -511,6 +512,40 @@ export async function cloudUpdateArticle(articleId: string, patch: Partial<Brand
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
   await updateDoc(doc(clients.db, 'articles', articleId), stripUndefined(patch));
+}
+
+export async function cloudDeletePost(postId: string): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await deleteDoc(doc(clients.db, 'socialPosts', postId));
+}
+
+export async function cloudDeleteArticle(articleId: string): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await deleteDoc(doc(clients.db, 'articles', articleId));
+}
+
+export async function cloudSyncArticleStats(
+  brandId: string,
+  articleId?: string,
+): Promise<{ ok: boolean; updatedArticles: number; rows: Array<Record<string, unknown>> }> {
+  return callCloudFunction('brandApi', {
+    action: 'sync-article-stats',
+    brandId,
+    ...(articleId ? { articleId } : {}),
+  });
+}
+
+export async function cloudEmailArticleReport(
+  brandId: string,
+  articleId: string,
+): Promise<{ ok: boolean; message?: string; rows?: Array<Record<string, unknown>> }> {
+  return callCloudFunction('brandApi', {
+    action: 'email-article-report',
+    brandId,
+    articleId,
+  });
 }
 
 export async function cloudCreateTrackedLink(link: TrackedLink): Promise<void> {

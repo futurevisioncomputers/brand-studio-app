@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import {
   ARTICLE_SYNDICATION_META,
@@ -66,6 +66,9 @@ import {
   cloudCreateDesignRequest,
   cloudCreateEnquiry,
   cloudCreatePost,
+  cloudDeleteArticle,
+  cloudDeletePost,
+  cloudEmailArticleReport,
   cloudCreateTrackedLink,
   cloudDisconnectGoogleWorkspace,
   cloudDisconnectSocial,
@@ -92,6 +95,7 @@ import {
   cloudStartSyndicationOAuth,
   cloudSeedStarterWorkspace,
   cloudSyndicateArticle,
+  cloudSyncArticleStats,
   cloudSyncGoogleSheets,
   cloudSyncInsights,
   cloudSyncPaidAnalytics,
@@ -308,11 +312,15 @@ interface StudioContextValue {
   markManualPosted: (postId: string, liveUrl?: string, note?: string) => void;
   skipPost: (postId: string) => void;
   restorePost: (postId: string) => void;
+  deletePost: (postId: string) => void;
   recycleWinnerPost: (postId: string) => void;
   createArticle: (draft: Omit<BrandArticle, 'id' | 'createdBy' | 'createdAt' | 'updatedAt' | 'syndicationLinks'>) => void;
   updateArticle: (articleId: string, patch: Partial<BrandArticle>) => void;
   approveArticle: (articleId: string) => void;
+  deleteArticle: (articleId: string) => void;
   publishArticleToSite: (articleId: string) => Promise<{ canonicalUrl?: string; message?: string }>;
+  syncArticleStats: (brandId: string, articleId?: string) => Promise<{ updatedArticles: number }>;
+  emailArticleCrossPostReport: (brandId: string, articleId: string) => Promise<{ ok: boolean; message?: string }>;
   syndicateArticle: (
     articleId: string,
     target?: ArticleSyndicationTarget | 'all',
@@ -472,6 +480,15 @@ interface StudioContextValue {
     brandId: string,
     input: { title: string; targetKeyword?: string },
   ) => Promise<{ queued: boolean; requestId: string }>;
+  autoRunLocalPosterOnPublish: boolean;
+  setAutoRunLocalPosterOnPublish: (enabled: boolean) => void;
+  triggerLocalArticlePoster: (input?: {
+    slug?: string;
+    title?: string;
+    canonicalUrl?: string;
+    brandId?: string;
+    brandName?: string;
+  }) => Promise<{ ok: boolean; message: string }>;
   processDesignRequestWithPc: (requestId: string, onProgress?: (step: string) => void) => Promise<{ title: string }>;
   dismissDesignRequest: (requestId: string) => Promise<void>;
   upsertUser: (user: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string }) => Promise<{ passwordSetupLink?: string }>;
@@ -573,6 +590,16 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       return 'auto';
     }
   });
+  const [autoRunLocalPosterOnPublish, setAutoRunLocalPosterOnPublishState] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('brand-studio:auto-local-poster');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const knownArticleStatusesRef = useRef<Map<string, string> | null>(null);
+  const dispatchedLocalPosterRef = useRef<Set<string>>(new Set());
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(isFirebaseConfigured);
   const [cloudProfile, setCloudProfile] = useState<UserProfile | null>(null);
@@ -711,6 +738,85 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       // ignore storage errors
     }
   }
+
+  function setAutoRunLocalPosterOnPublish(enabled: boolean) {
+    setAutoRunLocalPosterOnPublishState(enabled);
+    try {
+      window.localStorage.setItem('brand-studio:auto-local-poster', enabled ? 'true' : 'false');
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  async function triggerLocalArticlePoster(input?: {
+    slug?: string;
+    title?: string;
+    canonicalUrl?: string;
+    brandId?: string;
+    brandName?: string;
+  }): Promise<{ ok: boolean; message: string }> {
+    if (!cliBridgeOnline || !cliBridgeUrl) {
+      throw new Error('Local CLI Bridge is offline. Start npm run cli-bridge on your PC first.');
+    }
+    const res = await fetch(`${cliBridgeUrl.replace(/\/$/, '')}/crosspost-article`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'local_poster',
+        target: 'all',
+        ...(input?.slug ? { slug: input.slug } : {}),
+        ...(input?.title ? { title: input.title } : {}),
+        ...(input?.canonicalUrl ? { canonicalUrl: input.canonicalUrl } : {}),
+        ...(input?.brandId ? { brandId: input.brandId } : {}),
+        ...(input?.brandName ? { brandName: input.brandName } : {}),
+      }),
+    });
+    const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Local article poster failed.');
+    }
+    return {
+      ok: true,
+      message: data.message || 'Local article poster started for WordPress, Blogger, Tumblr, Medium & Pinterest.',
+    };
+  }
+
+  // Auto-trigger Local Poster whenever a previously un-published article finishes scheduled publishing.
+  useEffect(() => {
+    if (articles.length === 0) return;
+    if (knownArticleStatusesRef.current === null) {
+      knownArticleStatusesRef.current = new Map(articles.map((a) => [a.id, a.status]));
+      return;
+    }
+    const prevMap = knownArticleStatusesRef.current;
+    const newlyPublished = articles.filter((a) => {
+      const prevStatus = prevMap.get(a.id);
+      const isNowPublished = a.status === 'published_site' || a.status === 'syndicated';
+      const wasPublished = prevStatus === 'published_site' || prevStatus === 'syndicated';
+      return Boolean(prevStatus && !wasPublished && isNowPublished);
+    });
+    knownArticleStatusesRef.current = new Map(articles.map((a) => [a.id, a.status]));
+    if (!newlyPublished.length || !cliBridgeOnline || !cliBridgeUrl || !autoRunLocalPosterOnPublish) return;
+    for (const art of newlyPublished) {
+      if (dispatchedLocalPosterRef.current.has(art.id)) continue;
+      dispatchedLocalPosterRef.current.add(art.id);
+      const b = brands.find((item) => item.id === art.brandId);
+      void triggerLocalArticlePoster({
+        slug: art.slug,
+        title: art.title,
+        canonicalUrl: art.canonicalUrl,
+        brandId: art.brandId,
+        brandName: b?.name,
+      })
+        .then(() => {
+          showToast({ message: `Auto-started Local Poster for newly published "${art.title}".` });
+        })
+        .catch(() => {
+          // Non-fatal: manual "Run Local Poster" button remains available.
+        });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [articles, cliBridgeOnline, cliBridgeUrl, autoRunLocalPosterOnPublish]);
 
   function setCliBridgeUrl(url: string) {
     const clean = url.trim().replace(/\/+$/, '');
@@ -1149,6 +1255,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     runCloud(() => cloudUpdatePost(postId, patch));
   }
 
+  function deletePost(postId: string) {
+    setPosts((prev) => prev.filter((p) => p.id !== postId));
+    runCloud(() => cloudDeletePost(postId));
+  }
+
   function recycleWinnerPost(postId: string) {
     const orig = posts.find((p) => p.id === postId);
     if (!orig) return;
@@ -1193,12 +1304,58 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     runCloud(() => cloudUpdateArticle(articleId, patch));
   }
 
+  function deleteArticle(articleId: string) {
+    setArticles((prev) => prev.filter((a) => a.id !== articleId));
+    runCloud(() => cloudDeleteArticle(articleId));
+  }
+
+  async function syncArticleStats(brandId: string, articleId?: string): Promise<{ updatedArticles: number }> {
+    if (isFirebaseConfigured) {
+      return cloudSyncArticleStats(brandId, articleId);
+    }
+    const nowIso = new Date().toISOString();
+    setArticles((prev) =>
+      prev.map((a) => {
+        if (a.brandId !== brandId || (articleId && a.id !== articleId)) return a;
+        const nextMeta: NonNullable<BrandArticle['syndicationMeta']> = { ...(a.syndicationMeta ?? {}) };
+        for (const [t, url] of Object.entries(a.syndicationLinks ?? {})) {
+          const target = t as ArticleSyndicationTarget;
+          if (!url) continue;
+          const prevStats = nextMeta[target]?.stats;
+          nextMeta[target] = {
+            ...nextMeta[target],
+            url,
+            status: 'posted',
+            stats: {
+              views: prevStats?.views ?? 120,
+              likes: prevStats?.likes ?? 14,
+              comments: prevStats?.comments ?? 2,
+              clicks: prevStats?.clicks ?? 9,
+              fetchedAt: nowIso,
+            },
+          };
+        }
+        return { ...a, syndicationMeta: nextMeta, updatedAt: nowIso };
+      }),
+    );
+    return { updatedArticles: 1 };
+  }
+
+  async function emailArticleCrossPostReport(brandId: string, articleId: string): Promise<{ ok: boolean; message?: string }> {
+    if (isFirebaseConfigured) {
+      return cloudEmailArticleReport(brandId, articleId);
+    }
+    const art = articles.find((a) => a.id === articleId);
+    return { ok: true, message: `Prepared local per-site cross-post report for "${art?.title || articleId}".` };
+  }
+
   async function publishArticleToSite(articleId: string): Promise<{ canonicalUrl?: string; message?: string }> {
     const target = articles.find((a) => a.id === articleId);
     if (!target) return {};
     const brand = brands.find((b) => b.id === target.brandId);
     if (isFirebaseConfigured) {
       const res = await cloudPublishArticleToSite(target.brandId, articleId);
+      dispatchedLocalPosterRef.current.add(articleId);
       setArticles((prev) =>
         prev.map((a) =>
           a.id === articleId
@@ -1212,7 +1369,25 @@ export function StudioProvider({ children }: { children: ReactNode }) {
             : a,
         ),
       );
-      return res;
+      let localPosterNote = '';
+      if (cliBridgeOnline && cliBridgeUrl && autoRunLocalPosterOnPublish) {
+        try {
+          await triggerLocalArticlePoster({
+            slug: target.slug,
+            title: target.title,
+            canonicalUrl: res.canonicalUrl,
+            brandId: target.brandId,
+            brandName: brand?.name,
+          });
+          localPosterNote = ' + auto-started Local Poster.';
+        } catch {
+          // Non-fatal: website publish already succeeded.
+        }
+      }
+      return {
+        ...res,
+        ...(localPosterNote ? { message: `${res.message || 'Published article.'}${localPosterNote}` } : {}),
+      };
     }
     const baseUrl = brand?.website ? brand.website.replace(/\/$/, '') : '';
     const canonical =
@@ -1251,13 +1426,29 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       approvedBy: currentUser.uid,
       updatedAt: new Date().toISOString(),
     };
+    dispatchedLocalPosterRef.current.add(articleId);
     setArticles((prev) => prev.map((a) => (a.id === articleId ? { ...a, ...patch } : a)));
+    let localPosterNote = '';
+    if (cliBridgeOnline && cliBridgeUrl && autoRunLocalPosterOnPublish) {
+      try {
+        await triggerLocalArticlePoster({
+          slug: target.slug,
+          title: target.title,
+          canonicalUrl: canonical,
+          brandId: target.brandId,
+          brandName: brand?.name,
+        });
+        localPosterNote = ' + auto-started Local Poster.';
+      } catch {
+        // Non-fatal in local demo / bridge hiccups.
+      }
+    }
     return {
       canonicalUrl: canonical,
       message:
-        brand?.websiteCms.type === 'nerdit_firestore'
+        (brand?.websiteCms.type === 'nerdit_firestore'
           ? 'Sent to NERDIT as a draft via X-Nerdit-Writer-Key (local demo).'
-          : `Published locally (${brand?.websiteCms.type || 'cms'}).`,
+          : `Published locally (${brand?.websiteCms.type || 'cms'}).`) + localPosterNote,
     };
   }
 
@@ -1357,6 +1548,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     if (isFirebaseConfigured) {
       const res = await cloudGenerateDailyArticle(brandId);
       setArticles((prev) => [res.article, ...prev.filter((a) => a.id !== res.article.id)]);
+      await queueArticleCanvaCover(brandId, {
+        title: res.article.title,
+        targetKeyword: res.article.targetKeyword,
+      }).catch(() => {});
       return res;
     }
     const brand = brands.find((b) => b.id === brandId);
@@ -1384,7 +1579,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       updatedAt: now.toISOString(),
     };
     setArticles((prev) => [art, ...prev]);
-    return { article: art, message: `Generated "${art.title}" and scheduled for approval (${nextDay} ${hhmm} IST).` };
+    await queueArticleCanvaCover(brandId, { title: art.title, targetKeyword: art.targetKeyword }).catch(() => {});
+    return { article: art, message: `Generated "${art.title}", queued 16:9 Canva cover, and scheduled for approval (${nextDay} ${hhmm} IST).` };
   }
 
   async function generateDailyPost(brandId: string): Promise<{ post?: SocialPost; designRequest?: { id: string; topic: string }; message: string }> {
@@ -2997,6 +3193,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         draftArticleWithCliVisuals,
         illustrateArticleWithPlugin,
         queueArticleCanvaCover,
+        autoRunLocalPosterOnPublish,
+        setAutoRunLocalPosterOnPublish,
+        triggerLocalArticlePoster,
+        deletePost,
+        deleteArticle,
+        syncArticleStats,
+        emailArticleCrossPostReport,
         processDesignRequestWithPc,
         dismissDesignRequest,
         upsertUser,

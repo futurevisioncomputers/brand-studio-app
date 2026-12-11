@@ -769,5 +769,30 @@ describe('Phase 2 ROI & Growth Engine Helpers', () => {
     expect(enrichedMd.indexOf('## Related Courses')).toBeLessThan(enrichedMd.indexOf('## FAQ'));
     const safeHtml = markdownToSafeHtml(enrichedMd);
     expect(safeHtml).toContain('<table><thead><tr><th>Track</th>');
+
+    const codeAndLinksMd = [
+      '## FastAPI Schema Example',
+      '',
+      '```python',
+      'from fastapi import FastAPI',
+      'class CourseInput(BaseModel):',
+      '',
+      'title: str',
+      '',
+      'level: str',
+      '```',
+      '',
+      '- **[Python Flask REST API Development](https://nerdit.in/course/flask-123/preview)** — Real backend projects.',
+    ].join('\n');
+    const blocks = parseArticleMarkdownBlocks(codeAndLinksMd);
+    const codeBlock = blocks.find((b) => b.type === 'code');
+    expect(codeBlock?.type).toBe('code');
+    if (codeBlock?.type === 'code') {
+      expect(codeBlock.lang).toBe('python');
+      expect(codeBlock.code).toContain('class CourseInput(BaseModel):\n    title: str\n    level: str');
+    }
+    const htmlWithCodeAndLink = markdownToSafeHtml(codeAndLinksMd);
+    expect(htmlWithCodeAndLink).toContain('<pre');
+    expect(htmlWithCodeAndLink).toContain('<strong><a href="https://nerdit.in/course/flask-123/preview"');
   });
 });
