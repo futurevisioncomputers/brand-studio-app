@@ -1342,7 +1342,7 @@ export default function SettingsPage() {
               className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
             >
               <option value="none">Keep existing server config / Recipients only</option>
-              <option value="godaddy_smtp">GoDaddy / Titan Domain SMTP (smtp.titan.email or smtpout.secureserver.net)</option>
+              <option value="godaddy_smtp">GoDaddy / Titan Domain SMTP (smtpout.secureserver.net:465)</option>
               <option value="resend">Resend API (requires Resend SPF + DKIM in DNS)</option>
               <option value="webhook">Custom HTTPS Webhook (Make / Zapier / Apps Script)</option>
             </select>
@@ -1355,12 +1355,12 @@ export default function SettingsPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    setSmtpHost('smtp.titan.email');
+                    setSmtpHost('smtpout.secureserver.net');
                     setSmtpPort('465');
                     if (!replyTo) setReplyTo('siddhuparakh2006@gmail.com');
                     if (brand.id === 'futurevision' && !smtpUser) {
-                      setSmtpUser('reports@futurevisioncomputers.com');
-                      setFromEmail('reports@futurevisioncomputers.com');
+                      setSmtpUser('report@futurevisioncomputers.com');
+                      setFromEmail('report@futurevisioncomputers.com');
                     } else if (brand.id === 'nerdit' && !smtpUser) {
                       setSmtpUser('admin@nerdit.in');
                       setFromEmail('admin@nerdit.in');
@@ -1368,29 +1368,29 @@ export default function SettingsPage() {
                   }}
                   className="rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1 text-xs font-bold text-sky-900 hover:bg-sky-100"
                 >
-                  Titan Mail (`smtp.titan.email:465`)
+                  GoDaddy Titan Relay (`smtpout.secureserver.net:465`)
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    setSmtpHost('smtpout.secureserver.net');
+                    setSmtpHost('smtp.titan.email');
                     setSmtpPort('465');
                     if (!replyTo) setReplyTo('siddhuparakh2006@gmail.com');
                   }}
                   className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-stone-100"
                 >
-                  GoDaddy Relay (`smtpout.secureserver.net:465`)
+                  Direct Titan Host (`smtp.titan.email:465`)
                 </button>
               </div>
               <p className="text-[11px] text-slate-600">
-                Using Titan Webmail (`secureserver.titan.email`)? Turn on <strong>Third-party app access</strong> in Titan Settings &rarr; Preferences so SMTP login succeeds.
+                GoDaddy-provisioned Titan mailboxes connect via <strong>`smtpout.secureserver.net` (Port `465` SSL)</strong> with your full domain mailbox email and password.
               </p>
               <div className="grid gap-4 sm:grid-cols-2">
               <Field label="SMTP Host" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
                 <input
                   value={smtpHost}
                   onChange={(e) => setSmtpHost(e.target.value)}
-                  placeholder="smtp.titan.email"
+                  placeholder="smtpout.secureserver.net"
                   className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
                 />
               </Field>
@@ -1410,7 +1410,7 @@ export default function SettingsPage() {
                     setSmtpUser(e.target.value);
                     if (!fromEmail) setFromEmail(e.target.value);
                   }}
-                  placeholder={brand.id === 'nerdit' ? 'admin@nerdit.in' : 'reports@futurevisioncomputers.com'}
+                  placeholder={brand.id === 'nerdit' ? 'admin@nerdit.in' : 'report@futurevisioncomputers.com'}
                   className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
                 />
               </Field>
@@ -1494,7 +1494,7 @@ export default function SettingsPage() {
                     : isNerdit
                       ? 'https://nerdit.in/nerdit-logo.png'
                       : '';
-                  const contactMail = fromEmail || (isNerdit ? 'admin@nerdit.in' : 'reports@futurevisioncomputers.com');
+                  const contactMail = fromEmail || (isNerdit ? 'admin@nerdit.in' : 'report@futurevisioncomputers.com');
                   const replyAddress = replyTo || 'siddhuparakh2006@gmail.com';
                   const waDigits = (brand.whatsappNumber || (isFv ? '919825771678' : '')).replace(/\D/g, '');
                   const waLink = waDigits
