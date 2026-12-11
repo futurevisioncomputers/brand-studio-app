@@ -11,6 +11,7 @@ import {
   type SocialPlatform,
   type SocialPost,
 } from './types';
+import { evaluateBrandArticleFacts } from './articleFacts';
 
 export const SOCIAL_LIMITS = {
   instagramCaption: 2200,
@@ -390,6 +391,17 @@ export function validateArticleAgainstRulebook(article: Partial<BrandArticle>, b
   }
   if (artRules.requireSources && (article.researchSources?.length ?? 0) === 0) {
     softWarnings.push('Brand article rulebook recommends citing at least 1 verified source.');
+  }
+  const factCheck = evaluateBrandArticleFacts(
+    {
+      title: article.title ?? '',
+      markdown: article.markdown ?? '',
+      researchSources: article.researchSources ?? [],
+    },
+    brand,
+  );
+  if (factCheck.state === 'held' && factCheck.reason) {
+    softWarnings.push(`${factCheck.reason} — add to brand Approved Facts or research sources before publishing.`);
   }
   return { hardErrors, softWarnings };
 }

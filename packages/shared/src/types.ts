@@ -75,11 +75,10 @@ export type ArticleSyndicationTarget =
   | 'wordpress'
   | 'blogger'
   | 'tumblr'
-  | 'substack'
-  | 'dailydev'
+  | 'telegraph'
+  | 'gist'
   | 'linkedin'
-  | 'pinterest'
-  | 'quora';
+  | 'pinterest';
 
 export const ARTICLE_SYNDICATION_TARGETS: ArticleSyndicationTarget[] = [
   'hashnode',
@@ -87,12 +86,11 @@ export const ARTICLE_SYNDICATION_TARGETS: ArticleSyndicationTarget[] = [
   'wordpress',
   'blogger',
   'tumblr',
+  'telegraph',
+  'gist',
   'medium',
-  'substack',
-  'dailydev',
   'linkedin',
   'pinterest',
-  'quora',
 ];
 
 export interface SyndicationTargetSummary {
@@ -286,6 +284,23 @@ export interface BrandProfile {
   /** Timestamp when Instagram comment & messaging permissions were last verified via Test button. */
   dmPermissionsVerifiedAt?: string;
   reportRecipients?: string[];
+  /** Owner-approved numeric facts allowlist (one fact per line) used to verify article numbers. */
+  approvedFacts?: string[];
+  /** Domain email automation configuration (GoDaddy SMTP / Resend / Webhook) for reports & newsletters. */
+  mailConfig?: {
+    provider: 'godaddy_smtp' | 'resend' | 'webhook';
+    fromEmail: string;
+    fromName?: string;
+    replyTo?: string;
+    smtpUser?: string;
+    smtpHost?: string;
+    smtpPort?: number;
+    weeklyReportEnabled?: boolean;
+    dailyDigestEnabled?: boolean;
+    monthlyReportEnabled?: boolean;
+    configured?: boolean;
+    lastSentAt?: string;
+  };
   googleWorkspace?: GoogleWorkspaceConfig;
   /** When true, both 15-min auto-scheduler and Publish Now refuse to post for this brand. */
   publishingPaused?: boolean;
@@ -383,6 +398,10 @@ export interface SocialPost {
   pinterestText?: string;
   youtubeTitle?: string;
   youtubeText?: string;
+  /** Discloses altered/synthetic media when uploading YouTube Shorts (`containsSyntheticMedia`). */
+  youtubeSyntheticMedia?: boolean;
+  /** BCP-47 spoken language code for YouTube uploads (e.g. 'en', 'hi'). */
+  youtubeSpokenLanguage?: string;
   googleBusinessText?: string;
   threadsText?: string;
   blueskyText?: string;
@@ -444,6 +463,20 @@ export interface BrandArticle {
   needsWritingReason?: string;
   rulebookVersion?: number;
   syndicationLinks: Partial<Record<ArticleSyndicationTarget, string>>;
+  /** Per-target remote post IDs & uploaded media cache so updates patch in place without re-uploading images. */
+  syndicationMeta?: Partial<
+    Record<
+      ArticleSyndicationTarget,
+      {
+        externalId?: string;
+        url?: string;
+        media?: Record<string, { id: number; url: string }>;
+        updatedAt?: string;
+      }
+    >
+  >;
+  factCheckStatus?: 'ready' | 'held';
+  factCheckProblems?: string[];
   humanScore?: number;
   createdBy: string;
   approvedBy?: string;
@@ -464,6 +497,38 @@ export interface TrackedLink {
   utmCampaign: string;
   showInBio?: boolean;
   clicks: number;
+  /** Breakdown of tracked link referrers (e.g., chatgpt, perplexity, claude, gemini, google, direct). */
+  referrerCounts?: Record<string, number>;
+  createdAt: string;
+}
+
+export interface MailSubscriber {
+  id: string;
+  brandId: string;
+  email: string;
+  name?: string;
+  tags: string[];
+  source: 'manual' | 'enquiry' | 'import' | 'bio_form';
+  status: 'subscribed' | 'unsubscribed';
+  unsubscribeToken: string;
+  subscribedAt: string;
+  unsubscribedAt?: string;
+}
+
+export interface MailCampaign {
+  id: string;
+  brandId: string;
+  subject: string;
+  preheader?: string;
+  htmlBody: string;
+  textBody?: string;
+  tagFilter?: string;
+  status: 'draft' | 'sending' | 'sent' | 'partial';
+  recipientCount: number;
+  sentCount: number;
+  failedCount: number;
+  sentAt?: string;
+  createdBy: string;
   createdAt: string;
 }
 
@@ -605,6 +670,10 @@ export interface PluginPackPostInput {
   pinterestText?: string;
   youtubeTitle?: string;
   youtubeText?: string;
+  /** Discloses altered/synthetic media when uploading YouTube Shorts (`containsSyntheticMedia`). */
+  youtubeSyntheticMedia?: boolean;
+  /** BCP-47 spoken language code for YouTube uploads (e.g. 'en', 'hi'). */
+  youtubeSpokenLanguage?: string;
   googleBusinessText?: string;
   mediaFiles?: string[];
   coverFile?: string;

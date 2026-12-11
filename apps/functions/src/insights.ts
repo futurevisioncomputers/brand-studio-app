@@ -1,5 +1,8 @@
+import nodemailer from 'nodemailer';
 import type {
   BrandProfile,
+  MailCampaign,
+  MailSubscriber,
   PostInsightsMetrics,
   ReportSnapshot,
   SocialPlatform,
@@ -9,10 +12,19 @@ import type { SecretPayload } from './brandService';
 import { FACEBOOK_GRAPH, instagramApiBase, type FetchLike } from './livePublisher';
 
 export interface ReportEmailSecret {
-  mode: 'resend' | 'webhook';
+  mode: 'godaddy_smtp' | 'resend' | 'webhook';
   endpointUrl?: string;
   apiKey?: string;
   fromEmail?: string;
+  fromName?: string;
+  replyTo?: string;
+  smtpHost?: string;
+  smtpPort?: number;
+  smtpUser?: string;
+  smtpPass?: string;
+  weeklyReportEnabled?: boolean;
+  dailyDigestEnabled?: boolean;
+  monthlyReportEnabled?: boolean;
   updatedAt: string;
 }
 
@@ -34,7 +46,7 @@ function maskSecretValues(text: string, secret?: Partial<SecretPayload> | Partia
   let out = text;
   if (!secret) return out;
   const s = secret as Partial<SecretPayload> & Partial<ReportEmailSecret>;
-  for (const val of [s.accessToken, s.refreshToken, s.clientSecret, s.apiKey]) {
+  for (const val of [s.accessToken, s.refreshToken, s.clientSecret, s.apiKey, s.smtpPass]) {
     if (val) out = out.split(val).join('***');
   }
   return out;
@@ -403,21 +415,30 @@ export function renderMonthlyReportEmailHtml(brand: BrandProfile, snapshot: Repo
   ].join('');
 }
 
+export interface GenericEmailMessage {
+  to: readonly string[];
+  subject: string;
+  html: string;
+  text?: string;
+  headers?: Record<string, string>;
+  brandId?: string;
+  brandName?: string;
+  metadata?: Record<string, unknown>;
+}
+
 export interface EmailDeliveryResult {
   status: 'not_configured' | 'sent' | 'failed';
   sentTo: string[];
   error?: string;
 }
 
-/** Sends monthly report snapshot email via configured Resend API or custom HTTPS webhook. */
-export async function deliverReportEmail(
-  brand: BrandProfile,
-  snapshot: ReportSnapshot,
-  recipients: readonly string[],
+/** Sends an email via GoDaddy Domain SMTP (`smtpout.secureserver.net:465`), Resend API, or HTTPS Webhook. */
+export async function sendConfiguredEmail(
+  msg: GenericEmailMessage,
   config: ReportEmailSecret | null,
   f: FetchLike = fetch,
 ): Promise<EmailDeliveryResult> {
-  const validRecipients = recipients
+  const validRecipients = msg.to
     .map((e) => e.trim())
     .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
 
@@ -425,8 +446,42 @@ export async function deliverReportEmail(
     return { status: 'not_configured', sentTo: [] };
   }
 
-  const subject = `${brand.name} — Monthly Social & ROI Report (${snapshot.month})`;
-  const html = renderMonthlyReportEmailHtml(brand, snapshot);
+  const fromEmail = (config.fromEmail || config.smtpUser || 'info@futurevisioncomputers.com').trim();
+  const fromHeader = config.fromName ? `"${config.fromName.replace(/"/g, '')}" <${fromEmail}>` : fromEmail;
+
+  if (config.mode === 'godaddy_smtp') {
+    const user = (config.smtpUser || config.fromEmail || '').trim();
+    const pass = (config.smtpPass || config.apiKey || '').trim();
+    const host = (config.smtpHost || 'smtpout.secureserver.net').trim();
+    const port = Number(config.smtpPort) || 465;
+    if (!user || !pass) {
+      return { status: 'not_configured', sentTo: [] };
+    }
+    try {
+      const transporter = nodemailer.createTransport({
+        host,
+        port,
+        secure: port === 465,
+        auth: { user, pass },
+      });
+      await transporter.sendMail({
+        from: fromHeader,
+        to: validRecipients.join(', '),
+        ...(config.replyTo ? { replyTo: config.replyTo } : {}),
+        subject: msg.subject,
+        html: msg.html,
+        ...(msg.text ? { text: msg.text } : {}),
+        ...(msg.headers ? { headers: msg.headers } : {}),
+      });
+      return { status: 'sent', sentTo: validRecipients };
+    } catch (err) {
+      return {
+        status: 'failed',
+        sentTo: [],
+        error: maskSecretValues(err instanceof Error ? err.message : 'SMTP delivery failed', config),
+      };
+    }
+  }
 
   if (config.mode === 'resend') {
     if (!config.apiKey) {
@@ -439,10 +494,13 @@ export async function deliverReportEmail(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        from: config.fromEmail || 'Brand Studio Reports <reports@brandstudio.local>',
+        from: fromHeader,
         to: validRecipients,
-        subject,
-        html,
+        ...(config.replyTo ? { reply_to: config.replyTo } : {}),
+        subject: msg.subject,
+        html: msg.html,
+        ...(msg.text ? { text: msg.text } : {}),
+        ...(msg.headers ? { headers: msg.headers } : {}),
       }),
     });
     if (!res.ok) {
@@ -466,13 +524,15 @@ export async function deliverReportEmail(
       method: 'POST',
       headers,
       body: JSON.stringify({
-        brandId: brand.id,
-        brandName: brand.name,
-        month: snapshot.month,
+        brandId: msg.brandId,
+        brandName: msg.brandName,
         recipients: validRecipients,
-        subject,
-        html,
-        snapshot,
+        fromEmail,
+        ...(config.replyTo ? { replyTo: config.replyTo } : {}),
+        subject: msg.subject,
+        html: msg.html,
+        ...(msg.text ? { text: msg.text } : {}),
+        ...(msg.metadata ?? {}),
       }),
     });
     if (!res.ok) {
@@ -489,6 +549,143 @@ export async function deliverReportEmail(
   return { status: 'not_configured', sentTo: [] };
 }
 
+/** Sends monthly report snapshot email via configured GoDaddy SMTP, Resend API, or HTTPS webhook. */
+export async function deliverReportEmail(
+  brand: BrandProfile,
+  snapshot: ReportSnapshot,
+  recipients: readonly string[],
+  config: ReportEmailSecret | null,
+  f: FetchLike = fetch,
+): Promise<EmailDeliveryResult> {
+  return sendConfiguredEmail(
+    {
+      brandId: brand.id,
+      brandName: brand.name,
+      to: recipients,
+      subject: `${brand.name} — Monthly Social & ROI Report (${snapshot.month})`,
+      html: renderMonthlyReportEmailHtml(brand, snapshot),
+      metadata: { month: snapshot.month, snapshot },
+    },
+    config,
+    f,
+  );
+}
+
+/** Renders NERDIT-style Weekly Operational + Marketing Digest email HTML (published, funnel, token health & alerts). */
+export function renderWeeklyDigestEmailHtml(
+  brand: BrandProfile,
+  opts: {
+    weekLabel: string;
+    postsPublished: number;
+    articlesPublished: number;
+    totalClicks: number;
+    totalEnquiries: number;
+    aiReferrerClicks: number;
+    alerts: readonly string[];
+  },
+): string {
+  const primary = escapeHtml(brand.creative.primaryColor || '#0f172a');
+  const alertRows = opts.alerts.length
+    ? opts.alerts.map((a) => `<li style="margin:4px 0;color:#b45309;">${escapeHtml(a)}</li>`).join('')
+    : `<li style="color:#047857;">All tokens healthy and publishing queue looks active.</li>`;
+
+  return [
+    `<div style="font-family:Arial,sans-serif;max-width:640px;margin:0 auto;color:#0f172a;background:#f8fafc;padding:24px;">`,
+    `<div style="background:${primary};color:#ffffff;padding:20px;border-radius:12px;">`,
+    `<h1 style="margin:0;font-size:19px;">${escapeHtml(brand.name)} — Weekly Digest (${escapeHtml(opts.weekLabel)})</h1>`,
+    `<p style="margin:6px 0 0;font-size:13px;opacity:0.9;">Brand Studio Monday Operations &amp; Traffic Summary</p>`,
+    `</div>`,
+    `<table style="width:100%;border-collapse:collapse;margin-top:16px;background:#ffffff;border-radius:12px;overflow:hidden;">`,
+    `<tr><td style="padding:12px;border-bottom:1px solid #e2e8f0;"><strong>Posts &amp; Reels</strong><br/>${opts.postsPublished} published (7d)</td><td style="padding:12px;border-bottom:1px solid #e2e8f0;"><strong>Articles &amp; Backlinks</strong><br/>${opts.articlesPublished} published (7d)</td></tr>`,
+    `<tr><td style="padding:12px;"><strong>Tracked Clicks</strong><br/>${opts.totalClicks} total (${opts.aiReferrerClicks} from AI engines)</td><td style="padding:12px;"><strong>New Leads / Enquiries</strong><br/>${opts.totalEnquiries} captured (7d)</td></tr>`,
+    `</table>`,
+    `<div style="margin-top:16px;background:#ffffff;padding:16px;border-radius:12px;">`,
+    `<h2 style="margin:0 0 8px;font-size:15px;">Token Health &amp; Attention Required</h2>`,
+    `<ul style="margin:0;padding-left:18px;font-size:13px;">${alertRows}</ul>`,
+    `</div>`,
+    `</div>`,
+  ].join('');
+}
+
+export const MAIL_CAMPAIGN_SEND_CAP = 200;
+
+/** Wraps newsletter HTML with brand header & RFC-compliant one-click unsubscribe footer. */
+export function buildBrandedNewsletterHtml(
+  brand: Pick<BrandProfile, 'name' | 'website' | 'branches' | 'creative'>,
+  campaign: Pick<MailCampaign, 'subject' | 'preheader' | 'htmlBody'>,
+  unsubscribeUrl: string,
+): string {
+  const primary = escapeHtml(brand.creative.primaryColor || '#0f172a');
+  return [
+    `<div style="font-family:Arial,sans-serif;max-width:640px;margin:0 auto;background:#f8fafc;padding:20px;color:#0f172a;">`,
+    campaign.preheader
+      ? `<span style="display:none!important;opacity:0;color:transparent;height:0;width:0;">${escapeHtml(campaign.preheader)}</span>`
+      : '',
+    `<div style="background:${primary};color:#ffffff;padding:18px 22px;border-radius:12px 12px 0 0;">`,
+    `<strong style="font-size:16px;">${escapeHtml(brand.name)}</strong>`,
+    brand.website ? `<div style="font-size:12px;opacity:0.85;margin-top:2px;">${escapeHtml(brand.website)}</div>` : '',
+    `</div>`,
+    `<div style="background:#ffffff;padding:22px;border-radius:0 0 12px 12px;border:1px solid #e2e8f0;line-height:1.6;font-size:14px;">`,
+    campaign.htmlBody,
+    `<hr style="border:none;border-top:1px solid #e2e8f0;margin:22px 0 14px;" />`,
+    `<p style="font-size:12px;color:#64748b;margin:0;">${escapeHtml(brand.branches || brand.name)}</p>`,
+    `<p style="font-size:12px;color:#64748b;margin:6px 0 0;">No longer want updates? <a href="${escapeSyndicationHtmlSafe(unsubscribeUrl)}" style="color:#0f766e;">Unsubscribe in 1 click</a>.</p>`,
+    `</div>`,
+    `</div>`,
+  ].join('');
+}
+
+function escapeSyndicationHtmlSafe(url: string): string {
+  return String(url || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+/** Sends a newsletter campaign to active subscribers individually so each gets a personal unsubscribe link & header. */
+export async function dispatchNewsletterToSubscribers(
+  brand: BrandProfile,
+  campaign: MailCampaign,
+  subscribers: readonly MailSubscriber[],
+  config: ReportEmailSecret | null,
+  unsubscribeBaseUrl: string,
+  f: FetchLike = fetch,
+): Promise<{ sentCount: number; failedCount: number; errors: string[] }> {
+  const activeSubs = subscribers
+    .filter((s) => s.status === 'subscribed')
+    .slice(0, MAIL_CAMPAIGN_SEND_CAP);
+
+  let sentCount = 0;
+  let failedCount = 0;
+  const errors: string[] = [];
+
+  for (const sub of activeSubs) {
+    const unsubUrl = `${unsubscribeBaseUrl}?brandId=${encodeURIComponent(brand.id)}&subId=${encodeURIComponent(sub.id)}&token=${encodeURIComponent(sub.unsubscribeToken)}`;
+    const html = buildBrandedNewsletterHtml(brand, campaign, unsubUrl);
+    const res = await sendConfiguredEmail(
+      {
+        brandId: brand.id,
+        brandName: brand.name,
+        to: [sub.email],
+        subject: campaign.subject,
+        html,
+        text: campaign.textBody || `${campaign.subject}\n\nUnsubscribe: ${unsubUrl}`,
+        headers: {
+          'List-Unsubscribe': `<${unsubUrl}>`,
+          'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        },
+      },
+      config,
+      f,
+    );
+    if (res.status === 'sent') {
+      sentCount += 1;
+    } else {
+      failedCount += 1;
+      if (res.error && errors.length < 5) errors.push(`${sub.email}: ${res.error}`);
+    }
+  }
+
+  return { sentCount, failedCount, errors };
+}
+
 export const MAX_MONTHLY_REPORT_ATTEMPTS_PER_DAY = 3;
 
 export interface MonthlyBrandAttemptState {
@@ -500,6 +697,7 @@ export interface MonthlyBrandAttemptState {
 
 export interface PeriodicSchedulerState {
   lastDailyInsightsDate?: string;
+  lastWeeklyReportWeek?: string;
   lastMonthlyReportMonth?: string;
   monthlyReportsDone?: Record<string, string>;
   monthlyReportsAttempts?: Record<string, MonthlyBrandAttemptState>;
@@ -578,17 +776,29 @@ export async function runIsolatedMonthlyReports(
   return { succeeded, skippedAlreadyDone, skippedMaxAttempts, failed };
 }
 
+/** Returns ISO week key (`YYYY-Www`) in IST for weekly Monday digests. */
+function istIsoWeekKey(istDate: Date): string {
+  const tmp = new Date(Date.UTC(istDate.getUTCFullYear(), istDate.getUTCMonth(), istDate.getUTCDate()));
+  const dayNum = tmp.getUTCDay() || 7;
+  tmp.setUTCDate(tmp.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((tmp.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${tmp.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
 /**
- * Evaluates once-a-day insights sync & once-a-month (1st >= 09:00 IST) report markers
- * so both run cleanly inside the single `runScheduledSocialPosts` job.
+ * Evaluates once-a-day insights sync, Monday weekly digest & once-a-month (1st >= 09:00 IST) report markers
+ * so all run cleanly inside the single `runScheduledSocialPosts` job.
  */
 export function evaluatePeriodicSchedulerTasks(
   state: PeriodicSchedulerState | undefined,
   now: Date = new Date(),
 ): {
   istDateKey: string;
+  istWeekKey: string;
   prevMonthKey: string;
   runDailyInsights: boolean;
+  runWeeklyDigest: boolean;
   runMonthlyReports: boolean;
 } {
   const ist = new Date(now.getTime() + 330 * 60_000);
@@ -596,15 +806,19 @@ export function evaluatePeriodicSchedulerTasks(
   const month = ist.getUTCMonth() + 1;
   const day = ist.getUTCDate();
   const hour = ist.getUTCHours();
+  const dow = ist.getUTCDay(); // 1 === Monday
 
   const istDateKey = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const istWeekKey = istIsoWeekKey(ist);
   const prev = new Date(Date.UTC(year, month - 2, 1));
   const prevMonthKey = `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, '0')}`;
 
   return {
     istDateKey,
+    istWeekKey,
     prevMonthKey,
     runDailyInsights: state?.lastDailyInsightsDate !== istDateKey,
+    runWeeklyDigest: dow === 1 && hour >= 9 && state?.lastWeeklyReportWeek !== istWeekKey,
     runMonthlyReports:
       (day > 1 || hour >= 9) &&
       state?.lastMonthlyReportMonth !== prevMonthKey &&

@@ -1,6 +1,8 @@
 import {
   ARTICLE_SYNDICATION_META,
   buildArticleSyndicationKit,
+  extractMarkdownImages,
+  parseArticleMarkdownBlocks,
   toSlug,
   type ArticleSyndicationTarget,
   type BrandArticle,
@@ -34,6 +36,9 @@ export interface SyndicationExecutionResult {
   target: ArticleSyndicationTarget;
   ok: boolean;
   url?: string;
+  externalId?: string;
+  mediaCache?: Record<string, { id: number; url: string }>;
+  secretPatch?: Partial<SyndicationTargetSecret>;
   skipped?: boolean;
   message: string;
 }
@@ -257,7 +262,71 @@ async function refreshSyndicationOAuthToken(
   return nextAccess;
 }
 
-/** Publishes or cross-posts an article cleanly to an external API-capable syndication site. */
+/** Converts clean article Markdown blocks into Telegra.ph Node[] DOM elements. */
+function buildTelegraphNodes(
+  article: Pick<BrandArticle, 'title' | 'markdown' | 'coverImageUrl'>,
+  brandName: string,
+  trackedUrl: string,
+): unknown[] {
+  const nodes: unknown[] = [];
+  if (article.coverImageUrl?.startsWith('https://')) {
+    nodes.push({ tag: 'figure', children: [{ tag: 'img', attrs: { src: article.coverImageUrl } }] });
+  }
+  for (const block of parseArticleMarkdownBlocks(article.markdown)) {
+    if (block.type === 'h1' || block.type === 'h2') {
+      nodes.push({ tag: 'h3', children: [block.text] });
+    } else if (block.type === 'h3') {
+      nodes.push({ tag: 'h4', children: [block.text] });
+    } else if (block.type === 'ul') {
+      nodes.push({ tag: 'ul', children: block.items.map((item) => ({ tag: 'li', children: [item] })) });
+    } else if (block.type === 'image' && block.url.startsWith('https://')) {
+      nodes.push({ tag: 'figure', children: [{ tag: 'img', attrs: { src: block.url } }] });
+    } else if (block.type === 'p') {
+      nodes.push({ tag: 'p', children: [block.text] });
+    }
+  }
+  nodes.push({ tag: 'hr' });
+  nodes.push({
+    tag: 'p',
+    children: [
+      `Originally published on ${brandName}: `,
+      { tag: 'a', attrs: { href: trackedUrl }, children: [article.title] },
+    ],
+  });
+  return nodes;
+}
+
+/** Uploads an HTTPS image into WordPress Media Library when updating/publishing self-hosted WP posts. */
+async function sideloadWordPressMedia(
+  wpBase: string,
+  basicAuth: string,
+  imageUrl: string,
+  alt: string,
+  f: FetchLike,
+): Promise<{ id: number; url: string } | null> {
+  try {
+    const imgRes = await f(imageUrl);
+    if (!imgRes.ok) return null;
+    const ct = imgRes.headers.get('content-type') || 'image/jpeg';
+    const ext = ct.includes('png') ? 'png' : ct.includes('webp') ? 'webp' : 'jpg';
+    const bytes = Buffer.from(await imgRes.arrayBuffer());
+    const form = new FormData();
+    form.append('file', new Blob([bytes as unknown as BlobPart], { type: ct }), `article-img.${ext}`);
+    if (alt) form.append('alt_text', alt);
+    const upRes = await f(`${wpBase}/wp-json/wp/v2/media`, {
+      method: 'POST',
+      headers: { Authorization: `Basic ${basicAuth}` },
+      body: form,
+    });
+    const body = await readJsonSafe(upRes);
+    if (!upRes.ok || typeof body.id !== 'number' || typeof body.source_url !== 'string') return null;
+    return { id: body.id, url: body.source_url };
+  } catch {
+    return null;
+  }
+}
+
+/** Publishes or updates (in place when `externalId` exists) an article across open-API PR backlink platforms. */
 export async function syndicateArticleToTarget(
   brand: BrandProfile,
   article: BrandArticle,
@@ -265,6 +334,7 @@ export async function syndicateArticleToTarget(
   secret: SyndicationTargetSecret | undefined,
   options?: {
     googleWorkspaceSecret?: GoogleWorkspaceSecret | null;
+    githubToken?: string;
     onGoogleRefresh?: (patch: Partial<GoogleWorkspaceSecret>) => Promise<void>;
     onTargetRefresh?: (patch: Partial<SyndicationTargetSecret>) => Promise<void>;
     fetchImpl?: FetchLike;
@@ -272,12 +342,14 @@ export async function syndicateArticleToTarget(
 ): Promise<SyndicationExecutionResult> {
   const f = options?.fetchImpl ?? fetch;
   const kit = buildArticleSyndicationKit(article, brand, target);
+  const existingMeta = article.syndicationMeta?.[target];
+  const existingId = existingMeta?.externalId;
 
-  if (!ARTICLE_SYNDICATION_META[target].supportsApi) {
+  if (!ARTICLE_SYNDICATION_META[target]?.supportsApi) {
     return {
       target,
       ok: false,
-      message: `${ARTICLE_SYNDICATION_META[target].label} has no open write API — use Copy Kit + Open or CLI Bridge browser poster.`,
+      message: `${ARTICLE_SYNDICATION_META[target]?.label || target} has no open write API.`,
     };
   }
 
@@ -287,22 +359,41 @@ export async function syndicateArticleToTarget(
     if (!token || !publicationId) {
       throw new Error('Hashnode Personal Access Token and Publication ID are required in Settings.');
     }
-    const query = `mutation PublishPost($input: PublishPostInput!) {
-      publishPost(input: $input) {
-        post { id title slug url canonicalUrl }
-      }
-    }`;
-    const variables = {
-      input: {
-        publicationId,
-        title: article.title,
-        subtitle: kit.summary,
-        contentMarkdown: kit.fullMarkdown,
-        originalArticleURL: kit.canonicalUrl,
-        ...(article.coverImageUrl ? { coverImageOptions: { coverImageURL: article.coverImageUrl } } : {}),
-        tags: cleanHashnodeTags(kit.tags),
-      },
-    };
+    const isUpdate = Boolean(existingId);
+    const query = isUpdate
+      ? `mutation UpdatePost($input: UpdatePostInput!) {
+          updatePost(input: $input) {
+            post { id title slug url canonicalUrl }
+          }
+        }`
+      : `mutation PublishPost($input: PublishPostInput!) {
+          publishPost(input: $input) {
+            post { id title slug url canonicalUrl }
+          }
+        }`;
+    const variables = isUpdate
+      ? {
+          input: {
+            id: existingId,
+            title: article.title,
+            subtitle: kit.summary,
+            contentMarkdown: kit.fullMarkdown,
+            originalArticleURL: kit.canonicalUrl,
+            ...(article.coverImageUrl ? { coverImageOptions: { coverImageURL: article.coverImageUrl } } : {}),
+            tags: cleanHashnodeTags(kit.tags),
+          },
+        }
+      : {
+          input: {
+            publicationId,
+            title: article.title,
+            subtitle: kit.summary,
+            contentMarkdown: kit.fullMarkdown,
+            originalArticleURL: kit.canonicalUrl,
+            ...(article.coverImageUrl ? { coverImageOptions: { coverImageURL: article.coverImageUrl } } : {}),
+            tags: cleanHashnodeTags(kit.tags),
+          },
+        };
     const res = await f('https://gql.hashnode.com', {
       method: 'POST',
       headers: {
@@ -315,11 +406,20 @@ export async function syndicateArticleToTarget(
     const gqlErrors = Array.isArray(body.errors)
       ? (body.errors as Array<{ message?: string }>).map((e) => e.message).filter(Boolean).join('; ')
       : '';
-    const post = (body.data as { publishPost?: { post?: { url?: string } } } | undefined)?.publishPost?.post;
+    const dataObj = body.data as
+      | { publishPost?: { post?: { id?: string; url?: string } }; updatePost?: { post?: { id?: string; url?: string } } }
+      | undefined;
+    const post = isUpdate ? dataObj?.updatePost?.post : dataObj?.publishPost?.post;
     if (!res.ok || gqlErrors || !post?.url) {
       throw new Error(maskSecretValue(`Hashnode API error: ${gqlErrors || String(body.message || res.statusText)}`, secret));
     }
-    return { target, ok: true, url: post.url, message: `Cross-posted to Hashnode (${post.url}).` };
+    return {
+      target,
+      ok: true,
+      url: post.url,
+      externalId: post.id || existingId,
+      message: `${isUpdate ? 'Updated copy on' : 'Cross-posted to'} Hashnode (${post.url}).`,
+    };
   }
 
   if (target === 'devto') {
@@ -331,8 +431,10 @@ export async function syndicateArticleToTarget(
       .map((t) => toSlug(t).replace(/-/g, '').slice(0, 20))
       .filter(Boolean)
       .slice(0, 4);
-    const res = await f('https://dev.to/api/articles', {
-      method: 'POST',
+    const isUpdate = Boolean(existingId);
+    const endpoint = isUpdate ? `https://dev.to/api/articles/${encodeURIComponent(existingId!)}` : 'https://dev.to/api/articles';
+    const res = await f(endpoint, {
+      method: isUpdate ? 'PUT' : 'POST',
       headers: {
         'api-key': apiKey,
         'Content-Type': 'application/json',
@@ -354,7 +456,13 @@ export async function syndicateArticleToTarget(
     if (!res.ok || typeof body.url !== 'string') {
       throw new Error(maskSecretValue(`Dev.to API ${res.status}: ${String(body.error || body.message || res.statusText)}`, secret));
     }
-    return { target, ok: true, url: body.url, message: `Cross-posted to Dev.to (${body.url}).` };
+    return {
+      target,
+      ok: true,
+      url: body.url,
+      externalId: body.id ? String(body.id) : existingId,
+      message: `${isUpdate ? 'Updated copy on' : 'Cross-posted to'} Dev.to (${body.url}).`,
+    };
   }
 
   if (target === 'wordpress') {
@@ -368,7 +476,10 @@ export async function syndicateArticleToTarget(
     const wpComSite = /^\d+$/.test(numericId) ? numericId : cleanSite;
     const isWpCom = /^\d+$/.test(wpComSite) || cleanSite.endsWith('.wordpress.com') || !cleanSite.includes('.');
     if (isWpCom && token) {
-      const res = await f(`https://public-api.wordpress.com/rest/v1.1/sites/${encodeURIComponent(wpComSite)}/posts/new`, {
+      const endpoint = existingId
+        ? `https://public-api.wordpress.com/rest/v1.1/sites/${encodeURIComponent(wpComSite)}/posts/${encodeURIComponent(existingId)}`
+        : `https://public-api.wordpress.com/rest/v1.1/sites/${encodeURIComponent(wpComSite)}/posts/new`;
+      const res = await f(endpoint, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -386,7 +497,13 @@ export async function syndicateArticleToTarget(
       if (!res.ok || !url) {
         throw new Error(maskSecretValue(`WordPress.com API ${res.status}: ${String(body.message || body.error || res.statusText)}`, secret));
       }
-      return { target, ok: true, url, message: `Cross-posted teaser + backlink to WordPress.com (${url}).` };
+      return {
+        target,
+        ok: true,
+        url,
+        externalId: body.ID ? String(body.ID) : existingId,
+        message: `${existingId ? 'Updated' : 'Cross-posted teaser + backlink to'} WordPress.com (${url}).`,
+      };
     }
 
     const username = (secret?.username || '').trim();
@@ -396,7 +513,30 @@ export async function syndicateArticleToTarget(
     }
     const wpBase = siteRaw.startsWith('https://') ? siteRaw.replace(/\/+$/, '') : `https://${cleanSite}`;
     const basic = Buffer.from(`${username}:${appPassword}`).toString('base64');
-    const res = await f(`${wpBase}/wp-json/wp/v2/posts`, {
+
+    const mediaCache: Record<string, { id: number; url: string }> = { ...(existingMeta?.media ?? {}) };
+    let contentHtml = kit.excerptHtml;
+    const imgUrls = [
+      ...(article.coverImageUrl?.startsWith('https://') ? [article.coverImageUrl] : []),
+      ...extractMarkdownImages(article.markdown)
+        .map((m) => m.url)
+        .filter((u) => u.startsWith('https://')),
+    ];
+    let featuredMediaId: number | undefined;
+    for (const imgUrl of Array.from(new Set(imgUrls))) {
+      if (!mediaCache[imgUrl]) {
+        const uploaded = await sideloadWordPressMedia(wpBase, basic, imgUrl, article.title, f);
+        if (uploaded) mediaCache[imgUrl] = uploaded;
+      }
+      const mapped = mediaCache[imgUrl];
+      if (mapped) {
+        if (!featuredMediaId && imgUrl === article.coverImageUrl) featuredMediaId = mapped.id;
+        contentHtml = contentHtml.split(imgUrl).join(mapped.url);
+      }
+    }
+
+    const endpoint = existingId ? `${wpBase}/wp-json/wp/v2/posts/${encodeURIComponent(existingId)}` : `${wpBase}/wp-json/wp/v2/posts`;
+    const res = await f(endpoint, {
       method: 'POST',
       headers: {
         Authorization: `Basic ${basic}`,
@@ -404,8 +544,9 @@ export async function syndicateArticleToTarget(
       },
       body: JSON.stringify({
         title: article.title,
-        content: kit.excerptHtml,
+        content: contentHtml,
         excerpt: kit.summary,
+        ...(featuredMediaId ? { featured_media: featuredMediaId } : {}),
         status: 'publish',
       }),
     });
@@ -414,7 +555,14 @@ export async function syndicateArticleToTarget(
     if (!res.ok || !url) {
       throw new Error(maskSecretValue(`WordPress REST ${res.status}: ${String(body.message || body.code || res.statusText)}`, secret));
     }
-    return { target, ok: true, url, message: `Cross-posted teaser + backlink to WordPress (${url}).` };
+    return {
+      target,
+      ok: true,
+      url,
+      externalId: body.id ? String(body.id) : existingId,
+      ...(Object.keys(mediaCache).length > 0 ? { mediaCache } : {}),
+      message: `${existingId ? 'Updated' : 'Cross-posted teaser + backlink to'} WordPress (${url}).`,
+    };
   }
 
   if (target === 'blogger') {
@@ -434,8 +582,12 @@ export async function syndicateArticleToTarget(
     if (!googleToken) {
       throw new Error('Blogger requires a Google OAuth token (or connected Google Workspace token).');
     }
-    const res = await f(`https://www.googleapis.com/blogger/v3/blogs/${encodeURIComponent(blogId)}/posts/`, {
-      method: 'POST',
+    const isUpdate = Boolean(existingId);
+    const endpoint = isUpdate
+      ? `https://www.googleapis.com/blogger/v3/blogs/${encodeURIComponent(blogId)}/posts/${encodeURIComponent(existingId!)}`
+      : `https://www.googleapis.com/blogger/v3/blogs/${encodeURIComponent(blogId)}/posts/`;
+    const res = await f(endpoint, {
+      method: isUpdate ? 'PATCH' : 'POST',
       headers: {
         Authorization: `Bearer ${googleToken}`,
         'Content-Type': 'application/json',
@@ -454,7 +606,13 @@ export async function syndicateArticleToTarget(
       const msg = (body.error as { message?: string } | undefined)?.message || String(body.message || res.statusText);
       throw new Error(maskSecretValue(`Blogger API ${res.status}: ${msg}`, secret));
     }
-    return { target, ok: true, url, message: `Cross-posted teaser + backlink to Blogger (${url}).` };
+    return {
+      target,
+      ok: true,
+      url,
+      externalId: body.id ? String(body.id) : existingId,
+      message: `${isUpdate ? 'Updated copy on' : 'Cross-posted teaser + backlink to'} Blogger (${url}).`,
+    };
   }
 
   if (target === 'tumblr') {
@@ -468,8 +626,12 @@ export async function syndicateArticleToTarget(
     if (!blogId || !token) {
       throw new Error('Tumblr blog identifier and OAuth2 access token are required in Settings.');
     }
-    const res = await f(`https://api.tumblr.com/v2/blog/${encodeURIComponent(blogId)}/posts`, {
-      method: 'POST',
+    const isUpdate = Boolean(existingId);
+    const endpoint = isUpdate
+      ? `https://api.tumblr.com/v2/blog/${encodeURIComponent(blogId)}/posts/${encodeURIComponent(existingId!)}`
+      : `https://api.tumblr.com/v2/blog/${encodeURIComponent(blogId)}/posts`;
+    const res = await f(endpoint, {
+      method: isUpdate ? 'PUT' : 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
@@ -490,13 +652,117 @@ export async function syndicateArticleToTarget(
     });
     const body = await readJsonSafe(res);
     const responseData = body.response as { id_string?: string; id?: string | number } | undefined;
-    const postId = responseData?.id_string || (responseData?.id ? String(responseData.id) : '');
+    const postId = responseData?.id_string || (responseData?.id ? String(responseData.id) : existingId || '');
     if (!res.ok || !postId) {
       throw new Error(maskSecretValue(`Tumblr API ${res.status}: ${String(body.meta ? JSON.stringify(body.meta) : res.statusText)}`, secret));
     }
     const cleanHost = blogId.includes('.') ? blogId.split('.')[0] : blogId;
     const url = `https://www.tumblr.com/${cleanHost}/${postId}`;
-    return { target, ok: true, url, message: `Cross-posted teaser + backlink to Tumblr (${url}).` };
+    return {
+      target,
+      ok: true,
+      url,
+      externalId: postId,
+      message: `${isUpdate ? 'Updated copy on' : 'Cross-posted teaser + backlink to'} Tumblr (${url}).`,
+    };
+  }
+
+  if (target === 'telegraph') {
+    let accessToken = (secret?.accessToken || secret?.apiKey || '').trim();
+    let secretPatch: Partial<SyndicationTargetSecret> | undefined;
+    if (!accessToken) {
+      const acctRes = await f('https://api.telegra.ph/createAccount', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          short_name: (brand.slug || brand.name).slice(0, 32),
+          author_name: brand.name.slice(0, 128),
+          ...(brand.website?.startsWith('https://') ? { author_url: brand.website } : {}),
+        }),
+      });
+      const acctBody = await readJsonSafe(acctRes);
+      const tokenVal = (acctBody.result as { access_token?: string } | undefined)?.access_token;
+      if (!acctRes.ok || !acctBody.ok || !tokenVal) {
+        throw new Error(`Telegraph createAccount failed: ${String(acctBody.error || acctRes.statusText)}`);
+      }
+      accessToken = tokenVal;
+      secretPatch = {
+        accessToken,
+        enabled: true,
+        accountLabel: brand.name,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
+    const content = buildTelegraphNodes(article, brand.name, kit.trackedUrl);
+    const isUpdate = Boolean(existingId);
+    const endpoint = isUpdate ? 'https://api.telegra.ph/editPage' : 'https://api.telegra.ph/createPage';
+    const res = await f(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        access_token: accessToken,
+        ...(isUpdate ? { path: existingId } : {}),
+        title: article.title.slice(0, 256),
+        author_name: brand.name.slice(0, 128),
+        ...(brand.website?.startsWith('https://') ? { author_url: brand.website } : {}),
+        content,
+        return_content: false,
+      }),
+    });
+    const body = await readJsonSafe(res);
+    const pageResult = body.result as { path?: string; url?: string } | undefined;
+    if (!res.ok || !body.ok || !pageResult?.url) {
+      throw new Error(maskSecretValue(`Telegraph API error: ${String(body.error || res.statusText)}`, secret));
+    }
+    return {
+      target,
+      ok: true,
+      url: pageResult.url,
+      externalId: pageResult.path || existingId,
+      ...(secretPatch ? { secretPatch } : {}),
+      message: `${isUpdate ? 'Updated copy on' : 'Published PR article on'} Telegraph (${pageResult.url}).`,
+    };
+  }
+
+  if (target === 'gist') {
+    const ghToken = (secret?.apiKey || secret?.accessToken || options?.githubToken || '').trim();
+    if (!ghToken) {
+      throw new Error('GitHub Personal Access Token (gist scope) is required in Settings → Auto Cross-Posting.');
+    }
+    const filename = `${article.slug || toSlug(article.title) || 'guide'}.md`;
+    const isUpdate = Boolean(existingId);
+    const endpoint = isUpdate ? `https://api.github.com/gists/${encodeURIComponent(existingId!)}` : 'https://api.github.com/gists';
+    const res = await f(endpoint, {
+      method: isUpdate ? 'PATCH' : 'POST',
+      headers: {
+        Authorization: `Bearer ${ghToken}`,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+        'User-Agent': 'BrandStudio-Gist/1.0',
+      },
+      body: JSON.stringify({
+        description: `${article.title} — ${brand.name} (${kit.canonicalUrl})`,
+        public: true,
+        files: {
+          [filename]: {
+            content: `# ${article.title}\n\n${kit.fullMarkdown}`,
+          },
+        },
+      }),
+    });
+    const body = await readJsonSafe(res);
+    const url = typeof body.html_url === 'string' ? body.html_url : '';
+    if (!res.ok || !url) {
+      throw new Error(maskSecretValue(`GitHub Gist ${res.status}: ${String(body.message || res.statusText)}`, secret));
+    }
+    return {
+      target,
+      ok: true,
+      url,
+      externalId: body.id ? String(body.id) : existingId,
+      message: `${isUpdate ? 'Updated copy on' : 'Published PR backlink on'} GitHub Gist (${url}).`,
+    };
   }
 
   if (target === 'medium') {

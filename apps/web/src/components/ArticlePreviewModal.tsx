@@ -206,7 +206,7 @@ export default function ArticlePreviewModal({
           ) : (
             <div className="space-y-4 rounded-2xl border border-stone-200 bg-stone-50 p-5">
               <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Cross-post teaser sent to WordPress, Blogger, Substack &amp; Medium Importer
+                Cross-post teaser sent to WordPress, Blogger, Tumblr, Telegraph &amp; Medium Importer
               </p>
               <div className="space-y-3 text-sm leading-relaxed text-slate-800">
                 {teaserBlocks.map((block, i) => {

@@ -21,6 +21,8 @@ import type {
   FestivalEvent,
   GlobalRole,
   GoogleWorkspaceConfig,
+  MailCampaign,
+  MailSubscriber,
   ReportSnapshot,
   SocialConnectionSummary,
   SocialPlatform,
@@ -810,18 +812,84 @@ export async function cloudGenerateMonthlyReport(
   });
 }
 
+export interface ReportEmailInput {
+  recipients?: string[];
+  mode?: 'godaddy_smtp' | 'resend' | 'webhook';
+  endpointUrl?: string;
+  apiKey?: string;
+  fromEmail?: string;
+  fromName?: string;
+  replyTo?: string;
+  smtpHost?: string;
+  smtpPort?: number;
+  smtpUser?: string;
+  smtpPass?: string;
+  weeklyReportEnabled?: boolean;
+  dailyDigestEnabled?: boolean;
+  monthlyReportEnabled?: boolean;
+}
+
 export async function cloudSaveReportEmailConfig(
   brandId: string,
-  input: {
-    recipients?: string[];
-    mode?: 'resend' | 'webhook';
-    endpointUrl?: string;
-    apiKey?: string;
-    fromEmail?: string;
-  },
-): Promise<{ recipientsCount?: number; mode?: string }> {
+  input: ReportEmailInput,
+): Promise<{ recipientsCount?: number; mode?: string; mailConfig?: BrandProfile['mailConfig'] }> {
   return callCloudFunction('insightsApi', {
     action: 'set-report-email-config',
+    brandId,
+    ...input,
+  });
+}
+
+export async function cloudTestMailConfig(
+  brandId: string,
+  toEmail?: string,
+): Promise<{ sentTo: string[] }> {
+  return callCloudFunction('insightsApi', {
+    action: 'test-mail-config',
+    brandId,
+    ...(toEmail ? { toEmail } : {}),
+  });
+}
+
+export async function cloudListMailData(
+  brandId: string,
+): Promise<{ subscribers: MailSubscriber[]; campaigns: MailCampaign[] }> {
+  return callCloudFunction('insightsApi', {
+    action: 'list-mail-data',
+    brandId,
+  });
+}
+
+export async function cloudUpsertSubscribers(
+  brandId: string,
+  entries: { email: string; name?: string; tags?: string[] }[],
+): Promise<{ added: number }> {
+  return callCloudFunction('insightsApi', {
+    action: 'upsert-subscribers',
+    brandId,
+    entries,
+  });
+}
+
+export async function cloudToggleSubscriberStatus(
+  brandId: string,
+  subscriberId: string,
+  status: 'subscribed' | 'unsubscribed',
+): Promise<{ ok: boolean }> {
+  return callCloudFunction('insightsApi', {
+    action: 'toggle-subscriber-status',
+    brandId,
+    subscriberId,
+    status,
+  });
+}
+
+export async function cloudSendNewsletterCampaign(
+  brandId: string,
+  input: { subject: string; preheader?: string; htmlBody: string; tagFilter?: string },
+): Promise<{ campaign: MailCampaign; errors: string[] }> {
+  return callCloudFunction('insightsApi', {
+    action: 'send-newsletter-campaign',
     brandId,
     ...input,
   });

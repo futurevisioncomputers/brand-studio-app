@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ARTICLE_SYNDICATION_META,
+  ARTICLE_SYNDICATION_TARGETS,
   SEED_ARTICLES,
   SEED_BRANDS,
   SEED_ENQUIRIES,
@@ -10,6 +11,12 @@ import {
   aggregatePostInsights,
   buildArticleSyndicationKit,
   buildMonthlyReportSnapshot,
+  cleanApprovedFactLines,
+  computeAttributedReport,
+  detectReferrerChannel,
+  evaluateBrandArticleFacts,
+  filterSupportedArticleTargets,
+  formatSafeCsv,
   markdownToSafeHtml,
   parseArticleMarkdownBlocks,
   buildRecycledPostDraft,
@@ -582,5 +589,73 @@ describe('Phase 2 ROI & Growth Engine Helpers', () => {
     expect(metricsAgg.topPostsByRewards[0].savesPer100Reach).toBe(6);
     expect(metricsAgg.topPostsByRewards[0].sendsPer100Reach).toBe(4);
     expect(metricsAgg.topPostsByRewards[0].hookLine).toBe('Save this Python roadmap before 2027');
+  });
+
+  it('enforces numeric fact-check allowlist, filters retired no-API targets, detects AI referrers, and builds safe CSV & attribution funnel', () => {
+    const fv = SEED_BRANDS.find((b) => b.id === 'futurevision')!;
+    expect(ARTICLE_SYNDICATION_TARGETS).not.toContain('substack');
+    expect(ARTICLE_SYNDICATION_TARGETS).not.toContain('dailydev');
+    expect(ARTICLE_SYNDICATION_TARGETS).not.toContain('quora');
+    expect(ARTICLE_SYNDICATION_TARGETS).toContain('telegraph');
+    expect(ARTICLE_SYNDICATION_TARGETS).toContain('gist');
+    expect(filterSupportedArticleTargets(['hashnode', 'substack', 'telegraph', 'quora'])).toEqual(['hashnode', 'telegraph']);
+
+    const cleanedFacts = cleanApprovedFactLines('  95% placement assistance  \n\n  3 Surat centres \n  95% placement assistance ');
+    expect(cleanedFacts).toEqual(['95% placement assistance', '3 Surat centres']);
+
+    const badFacts = evaluateBrandArticleFacts(
+      {
+        title: 'Python Course in Surat',
+        markdown: 'Guaranteed ₹18 LPA starting salary and 99% placement.',
+        researchSources: [],
+      },
+      { approvedFacts: cleanedFacts },
+    );
+    expect(badFacts.state).toBe('held');
+    expect(badFacts.problems.length).toBeGreaterThanOrEqual(2);
+
+    const okFacts = evaluateBrandArticleFacts(
+      {
+        title: 'Python Course in Surat',
+        markdown: 'Training across our 3 Surat centres includes 95% placement assistance.',
+        researchSources: [],
+      },
+      { approvedFacts: cleanedFacts },
+    );
+    expect(okFacts.state).toBe('ready');
+
+    expect(detectReferrerChannel('https://chatgpt.com/')).toBe('chatgpt');
+    expect(detectReferrerChannel('https://www.perplexity.ai/search?q=surat')).toBe('perplexity');
+    expect(detectReferrerChannel('https://claude.ai/chat/123')).toBe('claude');
+    expect(detectReferrerChannel('https://gemini.google.com/')).toBe('gemini');
+    expect(detectReferrerChannel('https://copilot.microsoft.com/')).toBe('copilot');
+
+    const attr = computeAttributedReport(
+      fv,
+      30,
+      SEED_POSTS,
+      SEED_ARTICLES,
+      [
+        {
+          ...SEED_TRACKED_LINKS[0],
+          brandId: fv.id,
+          platform: 'linkedin',
+          clicks: 25,
+          referrerCounts: { chatgpt: 6, perplexity: 4, direct: 15 },
+          createdAt: '2026-12-09T10:00:00Z',
+        },
+      ],
+      [{ ...SEED_ENQUIRIES[0], brandId: fv.id, platform: 'linkedin', status: 'converted', createdAt: '2026-12-10T10:00:00Z' }],
+      [{ platform: 'instagram', connected: true, daysLeft: 4 }],
+      '2026-12-11T10:00:00Z',
+    );
+    expect(attr.aiReferrerClicks).toBe(10);
+    expect(attr.expiringTokens).toEqual([{ platform: 'instagram', daysLeft: 4 }]);
+    expect(attr.funnelBySource[0].converted).toBe(1);
+
+    const csv = formatSafeCsv(['Formula', 'Plain'], [['=SUM(A1:A2)', 'Hello, "World"']]);
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    expect(csv).toContain("'=SUM(A1:A2)");
+    expect(csv).toContain('"Hello, ""World"""');
   });
 });

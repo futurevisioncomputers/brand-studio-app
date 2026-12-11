@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   ARTICLE_SYNDICATION_META,
+  cleanApprovedFactLines,
   type ArticleSyndicationTarget,
   type WebsiteCmsType,
 } from '@brand-studio/shared';
@@ -49,6 +50,7 @@ export default function SettingsPage() {
     startSyndicationOAuth,
     saveShopifyWebhook,
     saveReportEmailConfig,
+    testMailConfig,
     saveGoogleWorkspaceConfig,
     provisionGoogleSheet,
     disconnectGoogleWorkspace,
@@ -64,6 +66,7 @@ export default function SettingsPage() {
     checkCliBridge,
     firebaseReady,
     resetLocalDemo,
+    updateBrand,
   } = useStudio();
 
   const brand = activeBrand ?? visibleBrands[0];
@@ -103,6 +106,7 @@ export default function SettingsPage() {
   const [synDailyTopics, setSynDailyTopics] = useState('');
   const [synGhRepo, setSynGhRepo] = useState('');
   const [synGhToken, setSynGhToken] = useState('');
+  const [approvedFactsInput, setApprovedFactsInput] = useState('');
   const [synSaving, setSynSaving] = useState(false);
 
   // Shopify webhook state
@@ -111,13 +115,23 @@ export default function SettingsPage() {
   const [webhookBusy, setWebhookBusy] = useState(false);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
 
-  // Report email config state
+  // Report email & domain SMTP config state
   const [recipientsInput, setRecipientsInput] = useState('');
-  const [emailMode, setEmailMode] = useState<'none' | 'resend' | 'webhook'>('none');
+  const [emailMode, setEmailMode] = useState<'none' | 'godaddy_smtp' | 'resend' | 'webhook'>('none');
   const [endpointUrl, setEndpointUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [fromEmail, setFromEmail] = useState('');
+  const [fromName, setFromName] = useState('');
+  const [replyTo, setReplyTo] = useState('');
+  const [smtpHost, setSmtpHost] = useState('smtpout.secureserver.net');
+  const [smtpPort, setSmtpPort] = useState('465');
+  const [smtpUser, setSmtpUser] = useState('');
+  const [smtpPass, setSmtpPass] = useState('');
+  const [weeklyDigestOn, setWeeklyDigestOn] = useState(true);
+  const [dailyDigestOn, setDailyDigestOn] = useState(false);
+  const [monthlyReportOn, setMonthlyReportOn] = useState(true);
   const [emailSaving, setEmailSaving] = useState(false);
+  const [emailTesting, setEmailTesting] = useState(false);
 
   // System CLI bridge state
   const [bridgeDraftUrl, setBridgeDraftUrl] = useState(cliBridgeUrl);
@@ -165,6 +179,7 @@ export default function SettingsPage() {
     setSynDailyTopics((brand.dailyArticleTopics ?? []).join(', '));
     setSynGhRepo(brand.githubActionsRepo ?? '');
     setSynGhToken('');
+    setApprovedFactsInput((brand.approvedFacts ?? []).join('\n'));
     setSynApiKey('');
     setSynPubId('');
     setSynSiteUrl('');
@@ -172,6 +187,17 @@ export default function SettingsPage() {
     setSynUsername('');
     setSynAccountLabel('');
     setRecipientsInput(brand.reportRecipients?.join(', ') ?? '');
+    setEmailMode(brand.mailConfig?.provider ?? 'none');
+    setFromEmail(brand.mailConfig?.fromEmail ?? '');
+    setFromName(brand.mailConfig?.fromName ?? brand.name);
+    setReplyTo(brand.mailConfig?.replyTo ?? '');
+    setSmtpHost(brand.mailConfig?.smtpHost ?? 'smtpout.secureserver.net');
+    setSmtpPort(String(brand.mailConfig?.smtpPort ?? 465));
+    setSmtpUser(brand.mailConfig?.smtpUser ?? '');
+    setSmtpPass('');
+    setWeeklyDigestOn(brand.mailConfig?.weeklyReportEnabled ?? true);
+    setDailyDigestOn(brand.mailConfig?.dailyDigestEnabled ?? false);
+    setMonthlyReportOn(brand.mailConfig?.monthlyReportEnabled ?? true);
     setSheetInput(brand.googleWorkspace?.spreadsheetUrl || brand.googleWorkspace?.spreadsheetId || '');
     setDriveInput(brand.googleWorkspace?.driveFolderUrl || brand.googleWorkspace?.driveFolderId || '');
     setGwRefreshToken('');
@@ -255,6 +281,7 @@ export default function SettingsPage() {
         githubActionsRepo: synGhRepo.trim(),
         ...(synGhToken.trim() ? { ghToken: synGhToken.trim() } : {}),
       });
+      await updateBrand(brand.id, { approvedFacts: cleanApprovedFactLines(approvedFactsInput) });
       setSynApiKey('');
       setSynClientId('');
       setSynClientSecret('');
@@ -300,10 +327,27 @@ export default function SettingsPage() {
         .filter(Boolean);
       await saveReportEmailConfig(brand.id, {
         recipients,
-        ...(emailMode !== 'none' ? { mode: emailMode, endpointUrl, apiKey, fromEmail } : {}),
+        ...(emailMode !== 'none'
+          ? {
+              mode: emailMode,
+              endpointUrl,
+              apiKey,
+              fromEmail,
+              fromName,
+              replyTo,
+              smtpHost,
+              smtpPort: Number(smtpPort) || 465,
+              smtpUser,
+              smtpPass,
+              weeklyReportEnabled: weeklyDigestOn,
+              dailyDigestEnabled: dailyDigestOn,
+              monthlyReportEnabled: monthlyReportOn,
+            }
+          : {}),
       });
       setApiKey('');
-      showToast({ message: `Saved ${recipients.length} client report email(s).` });
+      setSmtpPass('');
+      showToast({ message: `Saved ${recipients.length} client report email(s) & domain mail settings.` });
     } catch (err) {
       setSettingsErr(err instanceof Error ? err.message : 'Failed to save email settings.');
     } finally {
@@ -538,9 +582,9 @@ export default function SettingsPage() {
               </span>
             </div>
 
-            {(['hashnode', 'devto', 'wordpress', 'blogger', 'tumblr', 'medium'] as ArticleSyndicationTarget[]).length > 0 && (
+            {(['hashnode', 'devto', 'wordpress', 'blogger', 'tumblr', 'telegraph', 'gist', 'medium'] as ArticleSyndicationTarget[]).length > 0 && (
               <div className="flex flex-wrap gap-2">
-                {(['hashnode', 'devto', 'wordpress', 'blogger', 'tumblr', 'medium'] as ArticleSyndicationTarget[]).map((key) => {
+                {(['hashnode', 'devto', 'wordpress', 'blogger', 'tumblr', 'telegraph', 'gist', 'medium'] as ArticleSyndicationTarget[]).map((key) => {
                   const cfg = brand.syndicationTargets?.[key];
                   return (
                     <span
@@ -576,11 +620,13 @@ export default function SettingsPage() {
                 onChange={(e) => setSynTarget(e.target.value as ArticleSyndicationTarget)}
                 className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
               >
-                <option value="hashnode">Hashnode (GraphQL API — Canonical URL supported)</option>
-                <option value="devto">Dev.to (REST API — Canonical URL supported)</option>
-                <option value="wordpress">WordPress.com / Self-hosted WP REST (Opening + Tracked Link)</option>
-                <option value="blogger">Blogger (Google Blogger API v3 — Opening + Tracked Link)</option>
-                <option value="tumblr">Tumblr (v2 API — Source URL + Opening)</option>
+                <option value="hashnode">Hashnode (GraphQL API — Canonical URL &amp; Update)</option>
+                <option value="devto">Dev.to (REST API — Canonical URL &amp; Update)</option>
+                <option value="wordpress">WordPress.com / Self-hosted WP REST (Opening + Media Upload)</option>
+                <option value="blogger">Blogger (Google Blogger API v3 — Opening &amp; Update)</option>
+                <option value="tumblr">Tumblr (v2 API — Source URL &amp; Update)</option>
+                <option value="telegraph">Telegraph / teleg.ph (Instant Public PR Article API)</option>
+                <option value="gist">GitHub Gist (Public Markdown PR Backlink API)</option>
                 <option value="medium">Medium (Legacy Token optional; uses Importer / CLI Bridge)</option>
               </select>
             </Field>
@@ -790,6 +836,21 @@ export default function SettingsPage() {
                   placeholder="Optional github_pat_... with Actions write on nerdit-cloud-poster"
                   value={synGhToken}
                   onChange={(e) => setSynGhToken(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                />
+              </Field>
+
+              <Field
+                label="Approved numeric facts allowlist (1 fact per line — holds unsourced article stats)"
+                helpId="articles.keyword"
+                showHelpIcons={showHelpIcons}
+              >
+                <textarea
+                  rows={3}
+                  aria-label="Approved numeric facts"
+                  placeholder="e.g. Future Vision Computers has 3 Surat centres (Vesu, Citylight, Pal) and 20+ years experience"
+                  value={approvedFactsInput}
+                  onChange={(e) => setApprovedFactsInput(e.target.value)}
                   className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
                 />
               </Field>
@@ -1196,19 +1257,34 @@ export default function SettingsPage() {
 
       {showAutoGen && <AutoGenerateModal onClose={() => setShowAutoGen(false)} />}
 
-      {/* Report emails */}
+      {/* Report emails & Domain Mail Automation */}
       {currentSection === 'emails' && brand && (
         <form onSubmit={handleSaveEmails} className="max-w-2xl rounded-3xl border border-stone-200 bg-white p-6 lg:p-8 space-y-5">
-          <div className="flex items-center gap-1">
-            <h2 className="text-lg font-extrabold text-slate-900">Monthly report emails — {brand.name}</h2>
-            <InfoTip helpId="settings.reportEmails" label="Monthly report emails" visible={showHelpIcons} />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <h2 className="text-lg font-extrabold text-slate-900">Domain Mail &amp; Automated Reports — {brand.name}</h2>
+              <InfoTip helpId="settings.reportEmails" label="Monthly report emails" visible={showHelpIcons} />
+            </div>
+            {brand.mailConfig?.configured && (
+              <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">
+                {brand.mailConfig.provider === 'godaddy_smtp' ? 'GoDaddy Domain SMTP Connected' : `${brand.mailConfig.provider} Connected`}
+              </span>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-950 space-y-1">
+            <p className="font-bold">Domain Mail DNS Status (`futurevisioncomputers.com`)</p>
+            <p>
+              MX points to GoDaddy (`smtp.secureserver.net`) with strict `v=spf1 include:secureserver.net -all` and `p=reject` DMARC. Choose{' '}
+              <strong>GoDaddy Domain SMTP</strong> below with your `@futurevisioncomputers.com` mailbox so emails pass SPF/DMARC out of the box.
+            </p>
           </div>
 
           <Field
-            label="Client report email recipients"
+            label="Report email recipients (Daily / Weekly Monday Digest / Monthly ROI)"
             helpId="settings.emailRecipients"
             showHelpIcons={showHelpIcons}
-            hint="Comma-separated email addresses. Delivered on the 1st of every month at 9:00 AM IST."
+            hint="Comma-separated addresses receiving Monday 9:00 AM IST weekly digests and 1st-of-month ROI reports."
           >
             <input
               type="text"
@@ -1222,14 +1298,57 @@ export default function SettingsPage() {
           <Field label="Email delivery channel" helpId="settings.emailMode" showHelpIcons={showHelpIcons}>
             <select
               value={emailMode}
-              onChange={(e) => setEmailMode(e.target.value as 'none' | 'resend' | 'webhook')}
+              onChange={(e) => setEmailMode(e.target.value as 'none' | 'godaddy_smtp' | 'resend' | 'webhook')}
               className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
             >
               <option value="none">Keep existing server config / Recipients only</option>
-              <option value="resend">Resend API</option>
+              <option value="godaddy_smtp">GoDaddy Domain SMTP (smtpout.secureserver.net:465 — Future Vision Domain)</option>
+              <option value="resend">Resend API (requires Resend SPF + DKIM in DNS)</option>
               <option value="webhook">Custom HTTPS Webhook (Make / Zapier / Apps Script)</option>
             </select>
           </Field>
+
+          {emailMode === 'godaddy_smtp' && (
+            <div className="grid gap-4 sm:grid-cols-2 rounded-2xl border border-stone-200 bg-stone-50 p-4">
+              <Field label="SMTP Host" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
+                <input
+                  value={smtpHost}
+                  onChange={(e) => setSmtpHost(e.target.value)}
+                  placeholder="smtpout.secureserver.net"
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                />
+              </Field>
+              <Field label="SMTP Port (465 SSL)" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
+                <input
+                  value={smtpPort}
+                  onChange={(e) => setSmtpPort(e.target.value)}
+                  placeholder="465"
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                />
+              </Field>
+              <Field label="Domain Mailbox Email (SMTP Username)" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
+                <input
+                  type="email"
+                  value={smtpUser}
+                  onChange={(e) => {
+                    setSmtpUser(e.target.value);
+                    if (!fromEmail) setFromEmail(e.target.value);
+                  }}
+                  placeholder="info@futurevisioncomputers.com"
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                />
+              </Field>
+              <Field label="Mailbox Password (leave blank to keep saved)" helpId="settings.emailSecret" showHelpIcons={showHelpIcons}>
+                <input
+                  type="password"
+                  value={smtpPass}
+                  onChange={(e) => setSmtpPass(e.target.value)}
+                  placeholder="••••••••••••"
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                />
+              </Field>
+            </div>
+          )}
 
           {emailMode === 'webhook' && (
             <Field label="Webhook HTTPS URL" helpId="settings.emailWebhook" showHelpIcons={showHelpIcons}>
@@ -1243,19 +1362,39 @@ export default function SettingsPage() {
             </Field>
           )}
 
-          {emailMode === 'resend' && (
-            <Field label="From email" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
-              <input
-                type="text"
-                placeholder={HELP_TEXT['settings.emailFrom'].placeholder}
-                value={fromEmail}
-                onChange={(e) => setFromEmail(e.target.value)}
-                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
-              />
-            </Field>
+          {(emailMode === 'resend' || emailMode === 'godaddy_smtp') && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Sender Name" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
+                <input
+                  type="text"
+                  placeholder={brand.name}
+                  value={fromName}
+                  onChange={(e) => setFromName(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                />
+              </Field>
+              <Field label="From Email" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
+                <input
+                  type="text"
+                  placeholder="info@futurevisioncomputers.com"
+                  value={fromEmail}
+                  onChange={(e) => setFromEmail(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                />
+              </Field>
+              <Field label="Reply-To Email (optional)" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
+                <input
+                  type="email"
+                  placeholder="support@futurevisioncomputers.com"
+                  value={replyTo}
+                  onChange={(e) => setReplyTo(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
+                />
+              </Field>
+            </div>
           )}
 
-          {emailMode !== 'none' && (
+          {(emailMode === 'resend' || emailMode === 'webhook') && (
             <Field
               label={emailMode === 'resend' ? 'Resend API Key' : 'Optional Bearer Secret'}
               helpId="settings.emailSecret"
@@ -1271,13 +1410,56 @@ export default function SettingsPage() {
             </Field>
           )}
 
-          <button
-            type="submit"
-            disabled={emailSaving}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            {emailSaving ? 'Saving…' : 'Save report email settings'}
-          </button>
+          <div className="space-y-2 rounded-2xl border border-stone-200 bg-stone-50 p-4 text-xs font-semibold text-slate-800">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={weeklyDigestOn}
+                onChange={(e) => setWeeklyDigestOn(e.target.checked)}
+                className="h-4 w-4 accent-teal-700"
+              />
+              <span>Send Monday 9:00 AM IST Weekly Performance &amp; Token-Health Digest</span>
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={monthlyReportOn}
+                onChange={(e) => setMonthlyReportOn(e.target.checked)}
+                className="h-4 w-4 accent-teal-700"
+              />
+              <span>Send 1st-of-month Full Client ROI Snapshot Report</span>
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="submit"
+              disabled={emailSaving}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {emailSaving ? 'Saving…' : 'Save report email settings'}
+            </button>
+            <button
+              type="button"
+              disabled={emailTesting || !brand.mailConfig?.configured}
+              onClick={async () => {
+                setEmailTesting(true);
+                setSettingsErr('');
+                try {
+                  const res = await testMailConfig(brand.id);
+                  showToast({ message: `Test email sent to ${res.sentTo.join(', ')}.` });
+                } catch (err) {
+                  setSettingsErr(err instanceof Error ? err.message : 'Test mail failed.');
+                } finally {
+                  setEmailTesting(false);
+                }
+              }}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-800 hover:bg-stone-50 disabled:opacity-45"
+            >
+              <Mail className="h-4 w-4" />
+              {emailTesting ? 'Sending test…' : 'Send Test Email'}
+            </button>
+          </div>
         </form>
       )}
 
@@ -1287,6 +1469,14 @@ export default function SettingsPage() {
           <div className="flex items-center gap-1">
             <h2 className="text-lg font-extrabold text-slate-900">System &amp; Local AI Bridge</h2>
             <InfoTip helpId="settings.systemBridge" label="System & AI bridge" visible={showHelpIcons} />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-950">
+            <div>
+              <p className="font-extrabold">Cloud AI Fallback: NVIDIA NIM Free Key Active (••••pMH7)</p>
+              <p className="text-emerald-800">Automatically generates daily articles &amp; posts via Kimi K3.1 / GLM 5.3 / MiniMax / Nemotron when per-brand Gemini key is omitted or throttled.</p>
+            </div>
+            <span className="rounded-full bg-white px-2.5 py-1 font-bold text-emerald-800">Live in Cloud</span>
           </div>
 
           <div

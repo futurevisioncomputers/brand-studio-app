@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react';
 import {
   SOCIAL_PLATFORMS,
+  evaluateSocialPostRules,
   resolvePlatformPostUrl,
   shouldRouteToManualQueue,
   toIstDatetimeLocalValue,
   toIstIsoString,
+  type SocialFormat,
   type SocialPlatform,
   type SocialPost,
   type SocialPostStatus,
@@ -80,7 +82,10 @@ export default function CalendarQueuePage() {
   const [calendarMonth, setCalendarMonth] = useState(() => istMonthKeyOffset(0));
   const [drawerRescheduleAt, setDrawerRescheduleAt] = useState('');
   const [platformFilter, setPlatformFilter] = useState<'all' | SocialPlatform>('all');
+  const [formatFilter, setFormatFilter] = useState<'all' | SocialFormat>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | SocialPostStatus>('all');
+  const [bulkApproving, setBulkApproving] = useState(false);
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
@@ -114,12 +119,29 @@ export default function CalendarQueuePage() {
   );
 
   const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     return brandScoped.filter((p) => {
       if (platformFilter !== 'all' && !p.platforms.includes(platformFilter)) return false;
+      if (formatFilter !== 'all' && p.format !== formatFilter) return false;
       if (statusFilter !== 'all' && p.status !== statusFilter) return false;
+      if (q) {
+        const hay = `${p.title} ${p.instagramCaption} ${p.facebookText} ${p.linkedinText} ${p.searchKeyword || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return true;
     });
-  }, [brandScoped, platformFilter, statusFilter]);
+  }, [brandScoped, platformFilter, formatFilter, statusFilter, searchQuery]);
+
+  const approvablePending = useMemo(
+    () =>
+      filtered.filter((p) => {
+        if (p.status !== 'pending' || !can('approve_schedule', p.brandId)) return false;
+        const postBrand = allBrands.find((b) => b.id === p.brandId);
+        if (!postBrand) return false;
+        return evaluateSocialPostRules(p, postBrand, brandScoped).hardErrors.length === 0;
+      }),
+    [filtered, can, allBrands, brandScoped],
+  );
 
   const selectedPost = useMemo(
     () => (selectedPostId ? posts.find((p) => p.id === selectedPostId) ?? null : null),
@@ -409,35 +431,89 @@ export default function CalendarQueuePage() {
         </div>
       )}
 
-      {/* Single row of status filter pills (duplicate dropdown removed) */}
-      <div role="tablist" aria-label="Filter posts by status" className="flex flex-wrap gap-2">
-        {STATUS_FILTERS.map((f) => {
-          const count = f.id === 'all' ? brandScoped.length : brandScoped.filter((p) => p.status === f.id).length;
-          const active = statusFilter === f.id;
-          return (
-            <button
-              key={f.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setStatusFilter(f.id)}
-              className={`inline-flex min-h-10 items-center gap-2 rounded-full border px-4 py-1.5 text-xs font-bold transition ${
-                active
-                  ? 'border-slate-900 bg-slate-900 text-white'
-                  : 'border-stone-200 bg-white text-slate-700 hover:bg-stone-50'
-              }`}
-            >
-              <span>{f.label}</span>
-              <span
-                className={`rounded-full px-2 py-0.5 text-xs font-extrabold ${
-                  active ? 'bg-teal-400 text-slate-950' : 'bg-stone-100 text-slate-600'
+      {/* Single row of status filter pills + search/format filters & bulk approve */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div role="tablist" aria-label="Filter posts by status" className="flex flex-wrap gap-2">
+          {STATUS_FILTERS.map((f) => {
+            const count = f.id === 'all' ? brandScoped.length : brandScoped.filter((p) => p.status === f.id).length;
+            const active = statusFilter === f.id;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setStatusFilter(f.id)}
+                className={`inline-flex min-h-10 items-center gap-2 rounded-full border px-4 py-1.5 text-xs font-bold transition ${
+                  active
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-stone-200 bg-white text-slate-700 hover:bg-stone-50'
                 }`}
               >
-                {count}
-              </span>
+                <span>{f.label}</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-xs font-extrabold ${
+                    active ? 'bg-teal-400 text-slate-950' : 'bg-stone-100 text-slate-600'
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            aria-label="Search posts"
+            placeholder="Search title or caption…"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="min-h-10 w-48 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800"
+          />
+          <select
+            aria-label="Filter by format"
+            value={formatFilter}
+            onChange={(e) => setFormatFilter(e.target.value as 'all' | SocialFormat)}
+            className="min-h-10 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800"
+          >
+            <option value="all">All formats</option>
+            <option value="feed">Feed</option>
+            <option value="carousel">Carousel</option>
+            <option value="reel">Reel</option>
+            <option value="story">Story</option>
+          </select>
+          {approvablePending.length > 1 && (
+            <button
+              type="button"
+              disabled={bulkApproving}
+              onClick={async () => {
+                setBulkApproving(true);
+                setPublishErr(null);
+                let approvedCount = 0;
+                try {
+                  for (const post of approvablePending) {
+                    const postBrand = allBrands.find((b) => b.id === post.brandId);
+                    if (!postBrand) continue;
+                    const forceManual = shouldRouteToManualQueue(post, postBrand);
+                    await approvePost(post.id, post.scheduledAt, forceManual);
+                    approvedCount += 1;
+                  }
+                  showToast({ message: `Approved ${approvedCount} pending post(s) cleanly.` });
+                } catch (err) {
+                  setPublishErr(err instanceof Error ? err.message : 'Bulk approve failed.');
+                } finally {
+                  setBulkApproving(false);
+                }
+              }}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-50"
+            >
+              <Check className="h-3.5 w-3.5" />
+              {bulkApproving ? 'Approving…' : `Approve all (${approvablePending.length})`}
             </button>
-          );
-        })}
+          )}
+        </div>
       </div>
 
       {publishErr && (

@@ -42,17 +42,24 @@ import { unwiredPublishAdapter } from '../src/index';
 import {
   createPublicBioCache,
   deliverReportEmail,
+  dispatchNewsletterToSubscribers,
   evaluatePeriodicSchedulerTasks,
   fetchFacebookPostInsights,
   runIsolatedMonthlyReports,
+  sendConfiguredEmail,
   syncInsightsForPosts,
 } from '../src/insights';
 import {
+  PinVideoPendingError,
+  buildPublishUtmUrl,
   createLivePublishAdapter,
   escapeLinkedInText,
   instagramApiBase,
   parseStorageObjectLocation,
+  publishToPinterest,
+  publishToYouTube,
 } from '../src/livePublisher';
+import { callNvidiaWithFallback, generateStructuredJsonWithCloudFallback } from '../src/llmProviders';
 import {
   backupPostsMediaToDrive,
   buildDailyScheduledArticle,
@@ -730,17 +737,19 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     // One-job periodic scheduler gate (daily insights & 1st-of-month >= 09:00 IST report)
     const janFirstMorning = new Date('2027-01-01T09:15:00+05:30');
     const janFirstEarly = new Date('2027-01-01T08:45:00+05:30');
-    expect(evaluatePeriodicSchedulerTasks(undefined, janFirstEarly)).toEqual({
+    expect(evaluatePeriodicSchedulerTasks(undefined, janFirstEarly)).toMatchObject({
       istDateKey: '2027-01-01',
       prevMonthKey: '2026-12',
       runDailyInsights: true,
       runMonthlyReports: false,
+      runWeeklyDigest: false,
     });
-    expect(evaluatePeriodicSchedulerTasks(undefined, janFirstMorning)).toEqual({
+    expect(evaluatePeriodicSchedulerTasks(undefined, janFirstMorning)).toMatchObject({
       istDateKey: '2027-01-01',
       prevMonthKey: '2026-12',
       runDailyInsights: true,
       runMonthlyReports: true,
+      runWeeklyDigest: false,
     });
     expect(
       evaluatePeriodicSchedulerTasks(
@@ -1846,5 +1855,232 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
       },
     );
     expect(saToken).toBe('sheets-sa-tok');
+  });
+
+  it('falls back across NVIDIA NIM models, publishes/updates Telegraph & GitHub Gist, resumes Pinterest video, and dispatches domain newsletters', async () => {
+    const fv = SEED_BRANDS.find((b) => b.id === 'futurevision')!;
+    const nerdit = SEED_BRANDS.find((b) => b.id === 'nerdit')!;
+
+    // 1. NVIDIA NIM multi-model fallback + <think> stripping
+    let nvAttempts = 0;
+    const nvRes = await callNvidiaWithFallback(
+      'nvapi-test-key',
+      [{ role: 'user', content: 'Draft JSON' }],
+      {
+        fetch: (async () => {
+          nvAttempts += 1;
+          if (nvAttempts === 1) return new Response(JSON.stringify({ error: { message: 'Rate limited' } }), { status: 429 });
+          return new Response(
+            JSON.stringify({
+              choices: [{ message: { content: '<think>reasoning trace</think>\n```json\n{"title":"OK"}\n```' } }],
+            }),
+            { status: 200 },
+          );
+        }) as typeof fetch,
+      },
+    );
+    expect(nvRes.ok).toBe(true);
+    expect(nvAttempts).toBe(2);
+
+    const jsonFallback = await generateStructuredJsonWithCloudFallback<{ title: string }>('Give JSON', {
+      nvidiaApiKey: 'nvapi-test-key',
+      fetch: (async () =>
+        new Response(
+          JSON.stringify({ choices: [{ message: { content: '<think>plan</think>{"title":"NVIDIA Fallback Title"}' } }] }),
+          { status: 200 },
+        )) as typeof fetch,
+    });
+    expect(jsonFallback?.engine).toBe('nvidia_cloud');
+    expect(jsonFallback?.data.title).toBe('NVIDIA Fallback Title');
+
+    // 2. Telegraph createAccount + createPage + editPage update
+    const tphCalls: string[] = [];
+    const tphFetch = (async (url: string, init?: RequestInit) => {
+      tphCalls.push(`${url}:${String(init?.body || '')}`);
+      if (url.endsWith('/createAccount')) {
+        return new Response(JSON.stringify({ ok: true, result: { access_token: 'tph-auto-tok' } }), { status: 200 });
+      }
+      if (url.endsWith('/createPage')) {
+        return new Response(
+          JSON.stringify({ ok: true, result: { path: 'Python-Roadmap-12', url: 'https://telegra.ph/Python-Roadmap-12' } }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/editPage')) {
+        return new Response(
+          JSON.stringify({ ok: true, result: { path: 'Python-Roadmap-12', url: 'https://telegra.ph/Python-Roadmap-12' } }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    const art = { ...SEED_ARTICLES[0], coverImageUrl: 'https://cdn.nerdit.in/c.png' };
+    const tphCreate = await syndicateArticleToTarget(nerdit, art, 'telegraph', undefined, { fetchImpl: tphFetch });
+    expect(tphCreate.ok).toBe(true);
+    expect(tphCreate.url).toBe('https://telegra.ph/Python-Roadmap-12');
+    expect(tphCreate.externalId).toBe('Python-Roadmap-12');
+    expect(tphCreate.secretPatch?.accessToken).toBe('tph-auto-tok');
+
+    const tphUpdate = await syndicateArticleToTarget(
+      nerdit,
+      { ...art, syndicationMeta: { telegraph: { externalId: 'Python-Roadmap-12' } } },
+      'telegraph',
+      { target: 'telegraph', enabled: true, accessToken: 'tph-auto-tok', updatedAt: '2026-12-11T00:00:00Z' },
+      { fetchImpl: tphFetch },
+    );
+    expect(tphUpdate.message).toContain('Updated copy');
+    expect(tphCalls.some((c) => c.includes('/editPage'))).toBe(true);
+
+    // 3. GitHub Gist create + PATCH update
+    const gistRes = await syndicateArticleToTarget(
+      nerdit,
+      { ...art, syndicationMeta: { gist: { externalId: 'gist-abc' } } },
+      'gist',
+      undefined,
+      {
+        githubToken: 'ghp_test',
+        fetchImpl: (async (url: string, init?: RequestInit) => {
+          expect(url).toBe('https://api.github.com/gists/gist-abc');
+          expect(init?.method).toBe('PATCH');
+          return new Response(JSON.stringify({ id: 'gist-abc', html_url: 'https://gist.github.com/gist-abc' }), { status: 200 });
+        }) as typeof fetch,
+      },
+    );
+    expect(gistRes.ok).toBe(true);
+    expect(gistRes.url).toBe('https://gist.github.com/gist-abc');
+
+    // 4. Publish-time UTM tagging, Pinterest video pending resume & YouTube syntheticMedia
+    expect(buildPublishUtmUrl('https://futurevisioncomputers.com/python', fv, SEED_POSTS[0], 'pinterest')).toContain(
+      'utm_source=pinterest',
+    );
+    expect(buildPublishUtmUrl('https://fv-brand-studio.web.app/l/fv-py', fv, SEED_POSTS[0], 'pinterest')).toBe(
+      'https://fv-brand-studio.web.app/l/fv-py',
+    );
+
+    await expect(
+      publishToPinterest(
+        fv,
+        { ...SEED_POSTS[0], format: 'reel', mediaUrls: ['https://cdn.test/r.mp4'] },
+        { accessToken: 'pin-tok', boardId: 'board-1', mode: 'standard', updatedAt: '2026-12-11' },
+        {
+          sleep: async () => {},
+          fetch: (async (url: string, init?: RequestInit) => {
+            if (url === 'https://cdn.test/r.mp4') return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+            if (url.endsWith('/media') && init?.method === 'POST') {
+              return new Response(JSON.stringify({ media_id: 'm-99', upload_url: 'https://up.pin.test' }), { status: 200 });
+            }
+            if (url === 'https://up.pin.test') return new Response(null, { status: 204 });
+            if (url.includes('/media/m-99')) return new Response(JSON.stringify({ status: 'processing' }), { status: 200 });
+            return new Response('{}', { status: 404 });
+          }) as typeof fetch,
+        },
+      ),
+    ).rejects.toBeInstanceOf(PinVideoPendingError);
+
+    let uploadedOnResume = false;
+    const resumedPin = await publishToPinterest(
+      fv,
+      {
+        ...SEED_POSTS[0],
+        format: 'reel',
+        mediaUrls: ['https://cdn.test/r.mp4'],
+        results: { pinterest: { status: 'failed', at: '2026-12-11', error: 'Pinterest video (m-99) is still processing.' } },
+      },
+      { accessToken: 'pin-tok', boardId: 'board-1', mode: 'standard', updatedAt: '2026-12-11' },
+      {
+        sleep: async () => {},
+        fetch: (async (url: string, init?: RequestInit) => {
+          if (url === 'https://up.pin.test') uploadedOnResume = true;
+          if (url.includes('/media/m-99')) return new Response(JSON.stringify({ status: 'succeeded' }), { status: 200 });
+          if (url.endsWith('/pins') && init?.method === 'POST') {
+            return new Response(JSON.stringify({ id: 'pin-555' }), { status: 200 });
+          }
+          return new Response('{}', { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    expect(uploadedOnResume).toBe(false);
+    expect(resumedPin.postId).toBe('pin-555');
+
+    let ytMeta: Record<string, unknown> = {};
+    const ytRes = await publishToYouTube(
+      { ...SEED_POSTS[0], format: 'reel', youtubeSyntheticMedia: true, youtubeSpokenLanguage: 'hi', mediaUrls: ['https://cdn.test/y.mp4'] },
+      { accessToken: 'yt-tok', updatedAt: '2026-12-11' },
+      {
+        fetch: (async (url: string, init?: RequestInit) => {
+          if (url === 'https://cdn.test/y.mp4') return new Response(new Uint8Array([1, 2]), { status: 200 });
+          if (url.includes('uploadType=resumable')) {
+            ytMeta = JSON.parse(String(init?.body || '{}'));
+            return new Response('', { status: 200, headers: { location: 'https://yt.up.test/session' } });
+          }
+          if (url === 'https://yt.up.test/session') return new Response(JSON.stringify({ id: 'yt-vid-9' }), { status: 200 });
+          return new Response('{}', { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    expect(ytRes.postId).toBe('yt-vid-9');
+    expect((ytMeta.status as { containsSyntheticMedia?: boolean }).containsSyntheticMedia).toBe(true);
+    expect((ytMeta.snippet as { defaultAudioLanguage?: string }).defaultAudioLanguage).toBe('hi');
+
+    // 5. Newsletter dispatch (active-only, List-Unsubscribe + footer) & Monday weekly scheduler check
+    const sentPayloads: { to: string[]; subject: string; html: string; headers?: Record<string, string> }[] = [];
+    const nlOut = await dispatchNewsletterToSubscribers(
+      fv,
+      {
+        id: 'camp-1',
+        brandId: fv.id,
+        subject: 'New Batch Open',
+        htmlBody: '<p>Join now!</p>',
+        status: 'sending',
+        recipientCount: 2,
+        sentCount: 0,
+        failedCount: 0,
+        createdBy: 'u-admin',
+        createdAt: '2026-12-11T00:00:00Z',
+      },
+      [
+        {
+          id: 's1',
+          brandId: fv.id,
+          email: 'a@example.com',
+          tags: ['students'],
+          source: 'manual',
+          status: 'subscribed',
+          unsubscribeToken: 'tok1',
+          subscribedAt: '2026-12-01T00:00:00Z',
+        },
+        {
+          id: 's2',
+          brandId: fv.id,
+          email: 'b@example.com',
+          tags: ['students'],
+          source: 'manual',
+          status: 'unsubscribed',
+          unsubscribeToken: 'tok2',
+          subscribedAt: '2026-12-01T00:00:00Z',
+        },
+      ],
+      { mode: 'resend', apiKey: 're_test', fromEmail: 'info@futurevisioncomputers.com', updatedAt: '2026-12-11T00:00:00Z' },
+      'https://asia-south1-fv-brand-studio.cloudfunctions.net/unsubscribeMail',
+      (async (_url: string, init?: RequestInit) => {
+        sentPayloads.push(JSON.parse(String(init?.body || '{}')));
+        return new Response(JSON.stringify({ id: 'em-1' }), { status: 200 });
+      }) as typeof fetch,
+    );
+    expect(nlOut.sentCount).toBe(1);
+    expect(sentPayloads[0].to).toEqual(['a@example.com']);
+    expect(sentPayloads[0].headers?.['List-Unsubscribe']).toContain('token=tok1');
+    expect(sentPayloads[0].html).toContain('Unsubscribe in 1 click');
+
+    // Monday 2026-12-14 09:15 IST === 03:45 UTC
+    const mondayPlan = evaluatePeriodicSchedulerTasks(undefined, new Date('2026-12-14T03:45:00Z'));
+    expect(mondayPlan.runWeeklyDigest).toBe(true);
+    const webhookRes = await sendConfiguredEmail(
+      { to: ['owner@futurevisioncomputers.com'], subject: 'Test', html: '<p>OK</p>' },
+      { mode: 'webhook', endpointUrl: 'https://hook.test/mail', updatedAt: '2026-12-11T00:00:00Z' },
+      (async () => new Response('ok', { status: 200 })) as typeof fetch,
+    );
+    expect(webhookRes.status).toBe('sent');
   });
 });

@@ -16,6 +16,9 @@ import {
   SOCIAL_PLATFORMS,
   buildArticleSyndicationKit,
   buildMonthlyReportSnapshot,
+  computeAttributedReport,
+  detectReferrerChannel,
+  filterSupportedArticleTargets,
   istDayAndTime,
   projectPublicBioData,
   toSlug,
@@ -26,6 +29,8 @@ import {
   type BrandScopedRole,
   type Enquiry,
   type GlobalRole,
+  type MailCampaign,
+  type MailSubscriber,
   type ReportSnapshot,
   type SocialPlatform,
   type SocialPost,
@@ -89,8 +94,11 @@ import {
 import {
   createPublicBioCache,
   deliverReportEmail,
+  dispatchNewsletterToSubscribers,
   evaluatePeriodicSchedulerTasks,
+  renderWeeklyDigestEmailHtml,
   runIsolatedMonthlyReports,
+  sendConfiguredEmail,
   syncInsightsForPosts,
   type PeriodicSchedulerState,
   type ReportEmailSecret,
@@ -520,13 +528,15 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
       if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
       const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
 
-      const [articlesSnap, wsSecret] = await Promise.all([
+      const [articlesSnap, wsSecret, nvidiaApiKey] = await Promise.all([
         db().collection('articles').where('brandId', '==', brandId).get(),
         loadGoogleWorkspaceSecret(brandId),
+        loadNvidiaApiKey(),
       ]);
       const existingArticles = articlesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BrandArticle, 'id'>) }));
       const article = await buildDailyScheduledArticle(brand, existingArticles, {
         geminiApiKey: wsSecret?.geminiApiKey,
+        nvidiaApiKey: nvidiaApiKey ?? undefined,
         createdBy: user.uid,
       });
       await db().doc(`articles/${article.id}`).set(article);
@@ -542,7 +552,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
       const repo = String(req.body?.repo || brand.githubActionsRepo || '').trim();
       const workflows = Array.isArray(req.body?.workflows)
         ? req.body.workflows.map((w: unknown) => String(w || '').trim()).filter(Boolean)
-        : ['hashnode-post.yml', 'substack-post.yml', 'dailydev-post.yml'];
+        : ['hashnode-post.yml'];
       if (!/^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)$/.test(repo)) {
         throw new HttpError(400, 'Configure GitHub Actions repo (owner/repo) first.');
       }
@@ -579,10 +589,11 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
       const force = Boolean(req.body?.force);
       if (!articleId) throw new HttpError(400, 'articleId is required.');
 
-      const [brandSnap, articleSnap, synSecretSnap] = await Promise.all([
+      const [brandSnap, articleSnap, synSecretSnap, ghSecretSnap] = await Promise.all([
         db().doc(`brands/${brandId}`).get(),
         db().doc(`articles/${articleId}`).get(),
         db().doc(`brands/${brandId}/integrationSecrets/syndicationTargets`).get(),
+        db().doc(`brands/${brandId}/integrationSecrets/githubActions`).get(),
       ]);
       if (!brandSnap.exists || !articleSnap.exists) throw new HttpError(404, 'Brand or article not found.');
 
@@ -591,6 +602,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
       if (article.brandId !== brandId) throw new HttpError(403, 'Article does not belong to this brand.');
 
       const secretsMap = (synSecretSnap.exists ? synSecretSnap.data() : {}) as BrandSyndicationSecretsMap;
+      const ghToken = String((ghSecretSnap.data() as { ghToken?: string } | undefined)?.ghToken || process.env.CROSSPOST_GH_TOKEN || '').trim();
       const googleSecret = await loadGoogleWorkspaceSecret(brandId);
       const requestedTargets: ArticleSyndicationTarget[] = [];
       if (targetParam === 'all') {
@@ -627,6 +639,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
       }
 
       const nextLinks: Partial<Record<ArticleSyndicationTarget, string>> = { ...(article.syndicationLinks ?? {}) };
+      const nextMeta: NonNullable<BrandArticle['syndicationMeta']> = { ...(article.syndicationMeta ?? {}) };
       const results: SyndicationExecutionResult[] = [];
       for (const t of requestedTargets) {
         if (!force && nextLinks[t]) {
@@ -634,10 +647,26 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
           continue;
         }
         try {
-          const outcome = await syndicateOneTargetWithSocialFallback(brand, article, t, secretsMap, googleSecret);
+          const outcome = await syndicateOneTargetWithSocialFallback(
+            brand,
+            article,
+            t,
+            secretsMap,
+            googleSecret,
+            ghToken,
+          );
           results.push(outcome);
           if (outcome.ok && outcome.url) {
             nextLinks[t] = outcome.url;
+            nextMeta[t] = {
+              ...(outcome.externalId ? { externalId: outcome.externalId } : nextMeta[t]?.externalId ? { externalId: nextMeta[t]!.externalId } : {}),
+              url: outcome.url,
+              ...(outcome.mediaCache ? { media: outcome.mediaCache } : nextMeta[t]?.media ? { media: nextMeta[t]!.media } : {}),
+              updatedAt: new Date().toISOString(),
+            };
+          }
+          if (outcome.secretPatch) {
+            await mergeSyndicationTargetSecret(brand.id, t, outcome.secretPatch);
           }
         } catch (err) {
           results.push({ target: t, ok: false, message: err instanceof Error ? err.message : `Failed on ${t}.` });
@@ -648,6 +677,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
       const anyPosted = Object.keys(nextLinks).length > 0;
       await articleSnap.ref.update({
         syndicationLinks: nextLinks,
+        syndicationMeta: nextMeta,
         ...(anyPosted && article.status === 'published_site' ? { status: 'syndicated' } : {}),
         updatedAt: nowIso,
       });
@@ -668,16 +698,18 @@ export const brandApi = onRequest({ cors: true, invoker: 'public' }, async (req,
 
     if (req.body?.action === 'generate-daily-post') {
       const { user } = await requireAction(req.headers.authorization, 'propose_draft', brandId);
-      const [brandSnap, postsSnap, wsSecret] = await Promise.all([
+      const [brandSnap, postsSnap, wsSecret, nvidiaApiKey] = await Promise.all([
         db().doc(`brands/${brandId}`).get(),
         db().collection('socialPosts').where('brandId', '==', brandId).get(),
         loadGoogleWorkspaceSecret(brandId),
+        loadNvidiaApiKey(),
       ]);
       if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
       const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
       const existingPosts = postsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
       const built = await buildDailyScheduledPost(brand, existingPosts, {
         geminiApiKey: wsSecret?.geminiApiKey,
+        nvidiaApiKey: nvidiaApiKey ?? undefined,
         createdBy: user.uid,
       });
       if (built.post) {
@@ -1102,8 +1134,10 @@ export const runScheduledSocialPosts = onSchedule(
       const markerRef = db().doc('systemState/schedulerJobs');
       const nowDate = new Date();
       let doDailyInsights = false;
+      let doWeeklyDigest = false;
       let doMonthlyReports = false;
       let prevMonthKey = '';
+      let istWeekKey = '';
       let istDateKey = '';
       let schedulerState: PeriodicSchedulerState | undefined;
 
@@ -1113,6 +1147,7 @@ export const runScheduledSocialPosts = onSchedule(
         schedulerState = state;
         const plan = evaluatePeriodicSchedulerTasks(state, nowDate);
         istDateKey = plan.istDateKey;
+        istWeekKey = plan.istWeekKey;
         if (plan.runDailyInsights) {
           tx.set(
             markerRef,
@@ -1123,6 +1158,17 @@ export const runScheduledSocialPosts = onSchedule(
             { merge: true },
           );
           doDailyInsights = true;
+        }
+        if (plan.runWeeklyDigest) {
+          tx.set(
+            markerRef,
+            {
+              lastWeeklyReportWeek: plan.istWeekKey,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true },
+          );
+          doWeeklyDigest = true;
         }
         if (plan.runMonthlyReports) {
           doMonthlyReports = true;
@@ -1146,9 +1192,13 @@ export const runScheduledSocialPosts = onSchedule(
                 (a) => a.createdBy === 'scheduler-daily-article' && a.createdAt.startsWith(istDateKey),
               );
               if (!alreadyToday) {
-                const wsSec = await loadGoogleWorkspaceSecret(b.id);
+                const [wsSec, nvidiaApiKey] = await Promise.all([
+                  loadGoogleWorkspaceSecret(b.id),
+                  loadNvidiaApiKey(),
+                ]);
                 const dailyArticle = await buildDailyScheduledArticle(b, existingArts, {
                   geminiApiKey: wsSec?.geminiApiKey,
+                  nvidiaApiKey: nvidiaApiKey ?? undefined,
                   istDateKey,
                 });
                 await db().doc(`articles/${dailyArticle.id}`).set(dailyArticle);
@@ -1177,6 +1227,7 @@ export const runScheduledSocialPosts = onSchedule(
                 const driveFiles = b.googleWorkspace.driveFolderId
                   ? await listDriveMediaFiles(token, b.googleWorkspace.driveFolderId, fetch, secret)
                   : [];
+                const nvidiaApiKey = await loadNvidiaApiKey();
                 const gen = await generateAutomatedCampaignContent({
                   brand: b,
                   existingPosts,
@@ -1187,6 +1238,7 @@ export const runScheduledSocialPosts = onSchedule(
                   driveFiles,
                   sheetBriefs: readyBriefs,
                   geminiApiKey: secret.geminiApiKey,
+                  nvidiaApiKey: nvidiaApiKey ?? undefined,
                 });
                 const batch = db().batch();
                 for (const p of gen.posts) batch.set(db().doc(`socialPosts/${p.id}`), p);
@@ -1236,9 +1288,13 @@ export const runScheduledSocialPosts = onSchedule(
                   istDayAndTime(String(d.data()?.createdAt || ''))?.dateKey === istDateKey,
               );
             if (!alreadyToday) {
-              const wsSec = await loadGoogleWorkspaceSecret(b.id);
+              const [wsSec, nvidiaApiKey] = await Promise.all([
+                loadGoogleWorkspaceSecret(b.id),
+                loadNvidiaApiKey(),
+              ]);
               const built = await buildDailyScheduledPost(b, existingPosts, {
                 geminiApiKey: wsSec?.geminiApiKey,
+                nvidiaApiKey: nvidiaApiKey ?? undefined,
                 istDateKey,
               });
               if (built.post) await db().doc(`socialPosts/${built.post.id}`).set(built.post);
@@ -1324,6 +1380,57 @@ export const runScheduledSocialPosts = onSchedule(
           },
         );
       }
+      if (doWeeklyDigest && Date.now() < startMs + SCHEDULER_BUDGET_MS) {
+        const weekBrandsSnap = await db().collection('brands').where('active', '==', true).get();
+        for (const bd of weekBrandsSnap.docs) {
+          const b = { id: bd.id, ...(bd.data() as Omit<BrandProfile, 'id'>) };
+          if (!(b.reportRecipients?.length ?? 0)) continue;
+          try {
+            const [emailSnap, postsSnap, artsSnap, linksSnap, enqSnap, secretsSnap] = await Promise.all([
+              db().doc(`brands/${b.id}/integrationSecrets/reportEmail`).get(),
+              db().collection('socialPosts').where('brandId', '==', b.id).get(),
+              db().collection('articles').where('brandId', '==', b.id).get(),
+              db().collection('trackedLinks').where('brandId', '==', b.id).get(),
+              db().collection('enquiries').where('brandId', '==', b.id).get(),
+              db().collection(`brands/${b.id}/socialSecrets`).get(),
+            ]);
+            const emailCfg = emailSnap.exists ? (emailSnap.data() as ReportEmailSecret) : null;
+            if (!emailCfg || emailCfg.weeklyReportEnabled === false) continue;
+            const conns = secretsSnap.docs.map((sd) =>
+              maskSecretSummary(sd.id as SocialPlatform, sd.data() as SecretPayload),
+            );
+            const report7 = computeAttributedReport(
+              b,
+              7,
+              postsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) })),
+              artsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BrandArticle, 'id'>) })),
+              linksSnap.docs.map((d) => ({ code: d.id, ...(d.data() as Omit<TrackedLink, 'code'>) })),
+              enqSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Enquiry, 'id'>) })),
+              conns,
+            );
+            await sendConfiguredEmail(
+              {
+                brandId: b.id,
+                brandName: b.name,
+                to: b.reportRecipients!,
+                subject: `${b.name} — Weekly Operations & Traffic Digest (${istWeekKey})`,
+                html: renderWeeklyDigestEmailHtml(b, {
+                  weekLabel: istWeekKey,
+                  postsPublished: report7.postsPublished,
+                  articlesPublished: report7.articlesPublished,
+                  totalClicks: report7.totalClicks,
+                  totalEnquiries: report7.totalEnquiries,
+                  aiReferrerClicks: report7.aiReferrerClicks,
+                  alerts: report7.alerts,
+                }),
+              },
+              emailCfg,
+            );
+          } catch (err) {
+            console.warn(`Weekly digest failed for ${b.id}:`, err instanceof Error ? err.message : err);
+          }
+        }
+      }
     }
   },
 );
@@ -1348,8 +1455,12 @@ export const trackRedirect = onRequest({ invoker: 'public' }, async (req, res) =
     const nowIso = new Date().toISOString();
     const dailyId = dailyClickDocId(code, nowIso);
     const date = dailyId.slice(code.length + 1);
+    const channel = detectReferrerChannel(String(req.headers.referer || req.headers.referrer || ''));
     await Promise.all([
-      linkSnap.ref.update({ clicks: FieldValue.increment(1) }),
+      linkSnap.ref.update({
+        clicks: FieldValue.increment(1),
+        [`referrerCounts.${channel}`]: FieldValue.increment(1),
+      }),
       db()
         .doc(`dailyLinkClicks/${dailyId}`)
         .set(
@@ -1360,6 +1471,7 @@ export const trackRedirect = onRequest({ invoker: 'public' }, async (req, res) =
             ...(clickEvent.postId ? { postId: clickEvent.postId } : {}),
             ...(clickEvent.platform ? { platform: clickEvent.platform } : {}),
             clicks: FieldValue.increment(1),
+            [`referrerCounts.${channel}`]: FieldValue.increment(1),
             updatedAt: nowIso,
           },
           { merge: true },
@@ -1830,6 +1942,14 @@ async function generateAndPersistMonthlyReport(
   return { snapshot, emailError };
 }
 
+/** Reads optional shared NVIDIA NIM free-tier key from `systemSecrets/nvidia`. */
+async function loadNvidiaApiKey(): Promise<string | null> {
+  const snap = await db().doc('systemSecrets/nvidia').get();
+  if (!snap.exists) return null;
+  const key = String((snap.data() as { apiKey?: string } | undefined)?.apiKey || '').trim();
+  return key || null;
+}
+
 async function loadGoogleWorkspaceSecret(brandId: string): Promise<GoogleWorkspaceSecret | null> {
   const [wsSnap, ytSnap] = await Promise.all([
     db().doc(`brands/${brandId}/integrationSecrets/googleWorkspace`).get(),
@@ -1896,6 +2016,7 @@ async function syndicateOneTargetWithSocialFallback(
   t: ArticleSyndicationTarget,
   secretsMap: BrandSyndicationSecretsMap,
   googleSecret: GoogleWorkspaceSecret | null,
+  githubToken?: string,
 ): Promise<SyndicationExecutionResult> {
   if ((t === 'linkedin' || t === 'pinterest') && !secretsMap[t]?.apiKey && !secretsMap[t]?.accessToken) {
     const socialSnap = await db().doc(`brands/${brand.id}/socialSecrets/${t}`).get();
@@ -1939,6 +2060,7 @@ async function syndicateOneTargetWithSocialFallback(
   }
   return syndicateArticleToTarget(brand, article, t, secretsMap[t], {
     googleWorkspaceSecret: googleSecret,
+    githubToken,
     onGoogleRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(brand.id, patch),
     onTargetRefresh: (patch) => mergeSyndicationTargetSecret(brand.id, t, patch),
   });
@@ -1955,15 +2077,18 @@ async function executePublishArticle(
     throw new HttpError(400, validation.hardErrors.join(' '));
   }
 
-  const [secretSnap, synSecretSnap] = await Promise.all([
+  const [secretSnap, synSecretSnap, ghSecretSnap] = await Promise.all([
     db().doc(`brands/${brand.id}/integrationSecrets/websiteCms`).get(),
     db().doc(`brands/${brand.id}/integrationSecrets/syndicationTargets`).get(),
+    db().doc(`brands/${brand.id}/integrationSecrets/githubActions`).get(),
   ]);
   const secret = secretSnap.exists ? (secretSnap.data() as WebsiteCmsSecret) : null;
+  const ghToken = String((ghSecretSnap.data() as { ghToken?: string } | undefined)?.ghToken || process.env.CROSSPOST_GH_TOKEN || '').trim();
   const result = await publishArticleViaConnector(brand, article, secret);
   const nowIso = new Date().toISOString();
 
   const nextLinks: Partial<Record<ArticleSyndicationTarget, string>> = { ...(article.syndicationLinks ?? {}) };
+  const nextMeta: NonNullable<BrandArticle['syndicationMeta']> = { ...(article.syndicationMeta ?? {}) };
   const syndicationResults: SyndicationExecutionResult[] = [];
 
   if (brand.indexNowKey && result.canonicalUrl && !result.viaDraftImport) {
@@ -1974,13 +2099,31 @@ async function executePublishArticle(
     const secretsMap = (synSecretSnap.exists ? synSecretSnap.data() : {}) as BrandSyndicationSecretsMap;
     const googleSecret = await loadGoogleWorkspaceSecret(brand.id);
     const articleWithUrl: BrandArticle = { ...article, canonicalUrl: result.canonicalUrl };
-    for (const t of ARTICLE_SYNDICATION_TARGETS) {
+    for (const t of filterSupportedArticleTargets(brand.articleTargets)) {
       const tSecret = secretsMap[t];
       if (!tSecret?.enabled || !tSecret.autoPostOnPublish || nextLinks[t]) continue;
       try {
-        const outcome = await syndicateOneTargetWithSocialFallback(brand, articleWithUrl, t, secretsMap, googleSecret);
+        const outcome = await syndicateOneTargetWithSocialFallback(
+          brand,
+          articleWithUrl,
+          t,
+          secretsMap,
+          googleSecret,
+          ghToken,
+        );
         syndicationResults.push(outcome);
-        if (outcome.ok && outcome.url) nextLinks[t] = outcome.url;
+        if (outcome.ok && outcome.url) {
+          nextLinks[t] = outcome.url;
+          nextMeta[t] = {
+            ...(outcome.externalId ? { externalId: outcome.externalId } : {}),
+            url: outcome.url,
+            ...(outcome.mediaCache ? { media: outcome.mediaCache } : {}),
+            updatedAt: nowIso,
+          };
+        }
+        if (outcome.secretPatch) {
+          await mergeSyndicationTargetSecret(brand.id, t, outcome.secretPatch);
+        }
       } catch (err) {
         syndicationResults.push({ target: t, ok: false, message: err instanceof Error ? err.message : `Failed on ${t}` });
       }
@@ -1992,6 +2135,7 @@ async function executePublishArticle(
     status: hasSyndicated ? 'syndicated' : 'published_site',
     canonicalUrl: result.canonicalUrl,
     syndicationLinks: nextLinks,
+    syndicationMeta: nextMeta,
     ...(result.externalId && brand.websiteCms.type === 'shopify_blog'
       ? { shopifyArticleId: result.externalId }
       : {}),
@@ -2157,6 +2301,7 @@ export const insightsApi = onRequest(
         await requireAction(req.headers.authorization, 'manage_connections', brandId);
         const brandSnap = await db().doc(`brands/${brandId}`).get();
         if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+        const existingBrand = brandSnap.data() as BrandProfile;
 
         const nowIso = new Date().toISOString();
         const rawRecipients = Array.isArray(req.body?.recipients)
@@ -2165,36 +2310,267 @@ export const insightsApi = onRequest(
               .filter((r) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r))
           : null;
 
-        if (rawRecipients) {
-          await brandSnap.ref.update({ reportRecipients: rawRecipients, updatedAt: nowIso });
-        }
+        const mode =
+          req.body?.mode === 'godaddy_smtp' || req.body?.mode === 'resend' || req.body?.mode === 'webhook'
+            ? (req.body.mode as 'godaddy_smtp' | 'resend' | 'webhook')
+            : null;
+        const secretRef = db().doc(`brands/${brandId}/integrationSecrets/reportEmail`);
+        const prevSecret = (await secretRef.get()).data() as Partial<ReportEmailSecret> | undefined;
 
-        const mode = req.body?.mode === 'resend' || req.body?.mode === 'webhook' ? req.body.mode : null;
+        const weeklyReportEnabled =
+          req.body?.weeklyReportEnabled !== undefined
+            ? Boolean(req.body.weeklyReportEnabled)
+            : (prevSecret?.weeklyReportEnabled ?? true);
+        const dailyDigestEnabled =
+          req.body?.dailyDigestEnabled !== undefined
+            ? Boolean(req.body.dailyDigestEnabled)
+            : (prevSecret?.dailyDigestEnabled ?? false);
+        const monthlyReportEnabled =
+          req.body?.monthlyReportEnabled !== undefined
+            ? Boolean(req.body.monthlyReportEnabled)
+            : (prevSecret?.monthlyReportEnabled ?? true);
+
+        const fromEmailInput = String(req.body?.fromEmail || '').trim();
+        const fromNameInput = String(req.body?.fromName || '').trim();
+        const replyToInput = String(req.body?.replyTo || '').trim();
+
+        let mailConfigPatch = existingBrand.mailConfig;
         if (mode) {
-          const endpointUrl = String(req.body?.endpointUrl || '').trim();
-          const apiKey = String(req.body?.apiKey || '').trim();
-          const fromEmail = String(req.body?.fromEmail || '').trim();
+          const endpointUrl = String(req.body?.endpointUrl ?? prevSecret?.endpointUrl ?? '').trim();
+          const apiKey = String(req.body?.apiKey || prevSecret?.apiKey || '').trim();
+          const smtpHost = String(req.body?.smtpHost || prevSecret?.smtpHost || 'smtpout.secureserver.net').trim();
+          const smtpPort = Number(req.body?.smtpPort || prevSecret?.smtpPort || 465);
+          const smtpUser = String(req.body?.smtpUser || fromEmailInput || prevSecret?.smtpUser || '').trim();
+          const smtpPass = String(req.body?.smtpPass || prevSecret?.smtpPass || '').trim();
+          const fromEmail = fromEmailInput || smtpUser || prevSecret?.fromEmail || '';
+
           if (mode === 'webhook') {
             if (!endpointUrl.startsWith('https://')) {
               throw new HttpError(400, 'Webhook URL must start with https://');
             }
-          } else if (!apiKey) {
-            throw new HttpError(400, 'Resend API key is required.');
+          } else if (mode === 'resend') {
+            if (!apiKey) throw new HttpError(400, 'Resend API key is required.');
+          } else if (mode === 'godaddy_smtp') {
+            if (!smtpUser || !smtpPass) {
+              throw new HttpError(400, 'Domain SMTP mailbox email and password are required.');
+            }
           }
+
           const secretDoc: ReportEmailSecret = {
             mode,
             ...(endpointUrl ? { endpointUrl } : {}),
             ...(apiKey ? { apiKey } : {}),
             ...(fromEmail ? { fromEmail } : {}),
+            ...(fromNameInput || prevSecret?.fromName ? { fromName: fromNameInput || prevSecret?.fromName } : {}),
+            ...(replyToInput || prevSecret?.replyTo ? { replyTo: replyToInput || prevSecret?.replyTo } : {}),
+            ...(mode === 'godaddy_smtp' ? { smtpHost, smtpPort, smtpUser, smtpPass } : {}),
+            weeklyReportEnabled,
+            dailyDigestEnabled,
+            monthlyReportEnabled,
             updatedAt: nowIso,
           };
-          await db().doc(`brands/${brandId}/integrationSecrets/reportEmail`).set(secretDoc, { merge: true });
+          await secretRef.set(secretDoc, { merge: true });
+          mailConfigPatch = {
+            provider: mode,
+            fromEmail,
+            ...(secretDoc.fromName ? { fromName: secretDoc.fromName } : {}),
+            ...(secretDoc.replyTo ? { replyTo: secretDoc.replyTo } : {}),
+            ...(smtpUser ? { smtpUser } : {}),
+            ...(mode === 'godaddy_smtp' ? { smtpHost, smtpPort } : {}),
+            weeklyReportEnabled,
+            dailyDigestEnabled,
+            monthlyReportEnabled,
+            configured: true,
+          };
         }
+
+        await brandSnap.ref.update({
+          ...(rawRecipients ? { reportRecipients: rawRecipients } : {}),
+          ...(mailConfigPatch ? { mailConfig: mailConfigPatch } : {}),
+          updatedAt: nowIso,
+        });
 
         res.status(200).json({
           ok: true,
           recipientsCount: rawRecipients ? rawRecipients.length : undefined,
           mode: mode ?? undefined,
+          mailConfig: mailConfigPatch,
+        });
+        return;
+      }
+
+      if (action === 'test-mail-config') {
+        const { user } = await requireAction(req.headers.authorization, 'manage_connections', brandId);
+        const [brandSnap, secretSnap] = await Promise.all([
+          db().doc(`brands/${brandId}`).get(),
+          db().doc(`brands/${brandId}/integrationSecrets/reportEmail`).get(),
+        ]);
+        if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+        const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+        const cfg = secretSnap.exists ? (secretSnap.data() as ReportEmailSecret) : null;
+        const targetEmail = String(req.body?.toEmail || brand.reportRecipients?.[0] || user.email || '').trim();
+        if (!targetEmail) throw new HttpError(400, 'Specify a recipient email address to send the test message.');
+        const delivery = await sendConfiguredEmail(
+          {
+            brandId: brand.id,
+            brandName: brand.name,
+            to: [targetEmail],
+            subject: `${brand.name} — Domain Mail Connection Verified`,
+            html: `<p>Your Brand Studio mail channel (<strong>${cfg?.mode || 'unconfigured'}</strong>) for <strong>${brand.name}</strong> is live and delivering cleanly.</p>`,
+          },
+          cfg,
+        );
+        if (delivery.status !== 'sent') {
+          throw new HttpError(400, delivery.error || 'Mail delivery failed or channel is not configured yet.');
+        }
+        res.status(200).json({ ok: true, sentTo: delivery.sentTo });
+        return;
+      }
+
+      if (action === 'list-mail-data') {
+        await requireAction(req.headers.authorization, 'view_reports', brandId);
+        const [subsSnap, campsSnap] = await Promise.all([
+          db().collection('mailSubscribers').where('brandId', '==', brandId).get(),
+          db().collection('mailCampaigns').where('brandId', '==', brandId).get(),
+        ]);
+        const subscribers = subsSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<MailSubscriber, 'id'>) }))
+          .sort((a, b) => b.subscribedAt.localeCompare(a.subscribedAt));
+        const campaigns = campsSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<MailCampaign, 'id'>) }))
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        res.status(200).json({ ok: true, subscribers, campaigns });
+        return;
+      }
+
+      if (action === 'upsert-subscribers') {
+        await requireAction(req.headers.authorization, 'edit_brand_settings', brandId);
+        const rows = Array.isArray(req.body?.entries) ? (req.body.entries as { email?: string; name?: string; tags?: string[] }[]) : [];
+        if (rows.length === 0) throw new HttpError(400, 'Provide at least one subscriber email.');
+        const nowIso = new Date().toISOString();
+        const existingSnap = await db().collection('mailSubscribers').where('brandId', '==', brandId).get();
+        const byEmail = new Map<string, string>();
+        for (const d of existingSnap.docs) {
+          byEmail.set(String((d.data() as MailSubscriber).email || '').toLowerCase(), d.id);
+        }
+        const batch = db().batch();
+        let added = 0;
+        for (const item of rows.slice(0, 200)) {
+          const email = String(item.email || '').trim().toLowerCase();
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) continue;
+          const existingId = byEmail.get(email);
+          const id = existingId || `sub-${randomBytes(6).toString('hex')}`;
+          const tags = Array.isArray(item.tags) ? item.tags.map((t) => String(t).trim()).filter(Boolean) : [];
+          if (existingId) {
+            batch.set(
+              db().doc(`mailSubscribers/${id}`),
+              {
+                ...(item.name ? { name: item.name.trim() } : {}),
+                ...(tags.length > 0 ? { tags } : {}),
+              },
+              { merge: true },
+            );
+          } else {
+            const sub: MailSubscriber = {
+              id,
+              brandId,
+              email,
+              ...(item.name ? { name: item.name.trim() } : {}),
+              tags,
+              source: 'manual',
+              status: 'subscribed',
+              unsubscribeToken: randomBytes(12).toString('hex'),
+              subscribedAt: nowIso,
+            };
+            batch.set(db().doc(`mailSubscribers/${id}`), sub);
+            added += 1;
+          }
+        }
+        await batch.commit();
+        res.status(200).json({ ok: true, added });
+        return;
+      }
+
+      if (action === 'toggle-subscriber-status') {
+        await requireAction(req.headers.authorization, 'edit_brand_settings', brandId);
+        const subId = String(req.body?.subscriberId || '').trim();
+        const status = req.body?.status === 'unsubscribed' ? 'unsubscribed' : 'subscribed';
+        if (!subId) throw new HttpError(400, 'subscriberId is required.');
+        const subRef = db().doc(`mailSubscribers/${subId}`);
+        const subSnap = await subRef.get();
+        if (!subSnap.exists || (subSnap.data() as MailSubscriber).brandId !== brandId) {
+          throw new HttpError(404, 'Subscriber not found.');
+        }
+        await subRef.update({
+          status,
+          ...(status === 'unsubscribed' ? { unsubscribedAt: new Date().toISOString() } : { unsubscribedAt: FieldValue.delete() }),
+        });
+        res.status(200).json({ ok: true });
+        return;
+      }
+
+      if (action === 'send-newsletter-campaign') {
+        const { user } = await requireAction(req.headers.authorization, 'publish_article', brandId);
+        const subject = String(req.body?.subject || '').trim();
+        const preheader = String(req.body?.preheader || '').trim();
+        const htmlBody = String(req.body?.htmlBody || '').trim();
+        const tagFilter = String(req.body?.tagFilter || '').trim();
+        if (!subject || !htmlBody) {
+          throw new HttpError(400, 'Newsletter subject and body HTML are required.');
+        }
+
+        const [brandSnap, secretSnap, subsSnap] = await Promise.all([
+          db().doc(`brands/${brandId}`).get(),
+          db().doc(`brands/${brandId}/integrationSecrets/reportEmail`).get(),
+          db().collection('mailSubscribers').where('brandId', '==', brandId).get(),
+        ]);
+        if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+        const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+        const cfg = secretSnap.exists ? (secretSnap.data() as ReportEmailSecret) : null;
+        if (!cfg) {
+          throw new HttpError(400, 'Configure GoDaddy SMTP, Resend, or Webhook in Settings → Report emails first.');
+        }
+
+        let targetSubs = subsSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<MailSubscriber, 'id'>) }))
+          .filter((s) => s.status === 'subscribed');
+        if (tagFilter) {
+          targetSubs = targetSubs.filter((s) => s.tags.some((t) => t.toLowerCase() === tagFilter.toLowerCase()));
+        }
+        if (targetSubs.length === 0) {
+          throw new HttpError(400, 'No active subscribed contacts match this campaign filter.');
+        }
+
+        const nowIso = new Date().toISOString();
+        const campId = `camp-${Date.now().toString(36)}`;
+        const campaign: MailCampaign = {
+          id: campId,
+          brandId,
+          subject,
+          ...(preheader ? { preheader } : {}),
+          htmlBody,
+          ...(tagFilter ? { tagFilter } : {}),
+          status: 'sending',
+          recipientCount: targetSubs.length,
+          sentCount: 0,
+          failedCount: 0,
+          createdBy: user.uid,
+          createdAt: nowIso,
+        };
+
+        const unsubBaseUrl = 'https://asia-south1-fv-brand-studio.cloudfunctions.net/unsubscribeMail';
+        const outcome = await dispatchNewsletterToSubscribers(brand, campaign, targetSubs, cfg, unsubBaseUrl);
+        campaign.sentCount = outcome.sentCount;
+        campaign.failedCount = outcome.failedCount;
+        campaign.status = outcome.failedCount === 0 ? 'sent' : outcome.sentCount > 0 ? 'partial' : 'draft';
+        campaign.sentAt = new Date().toISOString();
+        await db().doc(`mailCampaigns/${campId}`).set(campaign);
+        await brandSnap.ref.set({ mailConfig: { ...(brand.mailConfig ?? {}), lastSentAt: campaign.sentAt } }, { merge: true });
+
+        res.status(200).json({
+          ok: outcome.sentCount > 0,
+          campaign,
+          errors: outcome.errors,
         });
         return;
       }
@@ -2429,6 +2805,7 @@ export const workspaceApi = onRequest(
           }
         }
 
+        const nvidiaApiKey = await loadNvidiaApiKey();
         const generated = await generateAutomatedCampaignContent({
           brand,
           existingPosts,
@@ -2439,6 +2816,7 @@ export const workspaceApi = onRequest(
           driveFiles,
           sheetBriefs,
           geminiApiKey: secret?.geminiApiKey,
+          nvidiaApiKey: nvidiaApiKey ?? undefined,
         });
 
         const batch = db().batch();
@@ -2551,3 +2929,30 @@ export const articleOAuth = onRequest(
     }
   },
 );
+
+/** Public RFC-8058 one-click newsletter unsubscribe handler. */
+export const unsubscribeMail = onRequest({ cors: true, invoker: 'public' }, async (req, res) => {
+  const brandId = String(req.query.brandId || req.body?.brandId || '').trim();
+  const subId = String(req.query.subId || req.body?.subId || '').trim();
+  const token = String(req.query.token || req.body?.token || '').trim();
+  if (!brandId || !subId || !token) {
+    res.status(400).send('Invalid unsubscribe link.');
+    return;
+  }
+  const subRef = db().doc(`mailSubscribers/${subId}`);
+  const snap = await subRef.get();
+  if (!snap.exists) {
+    res.status(404).send('Subscriber not found.');
+    return;
+  }
+  const sub = snap.data() as MailSubscriber;
+  if (sub.brandId !== brandId || sub.unsubscribeToken !== token) {
+    res.status(403).send('Invalid unsubscribe token.');
+    return;
+  }
+  await subRef.update({ status: 'unsubscribed', unsubscribedAt: new Date().toISOString() });
+  res
+    .status(200)
+    .type('html')
+    .send('<!doctype html><html><body style="font-family:sans-serif;padding:40px;text-align:center;"><h2>Unsubscribed</h2><p>You have been removed from future emails.</p></body></html>');
+});

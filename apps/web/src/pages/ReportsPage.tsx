@@ -1,24 +1,35 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  AI_REFERRER_CHANNELS,
   SOCIAL_PLATFORMS,
   aggregatePostInsights,
+  computeAttributedReport,
   computePackageQuota,
+  formatSafeCsv,
   scorePostForRecycling,
+  type MailCampaign,
+  type MailSubscriber,
   type SocialFormat,
 } from '@brand-studio/shared';
 import {
+  AlertTriangle,
   BarChart3,
+  Bot,
   CheckCircle2,
+  Download,
   ExternalLink,
   Eye,
   Inbox,
+  Mail,
   MoreHorizontal,
   MousePointerClick,
   Printer,
   RefreshCw,
   Repeat2,
+  Send,
   Sparkles,
   Table2,
+  UserPlus,
 } from 'lucide-react';
 import { PLATFORM_DISPLAY_META } from '../components/SocialPlatformBadge';
 import { BrandAvatar } from '../components/ui/BrandAvatar';
@@ -32,6 +43,7 @@ export default function ReportsPage() {
   const {
     visibleBrands,
     activeBrand,
+    connections,
     posts,
     articles,
     trackedLinks,
@@ -46,15 +58,70 @@ export default function ReportsPage() {
     generateMonthlyReport,
     syncBrandToGoogleSheets,
     recycleWinnerPost,
+    listMailData,
+    upsertSubscribers,
+    toggleSubscriberStatus,
+    sendNewsletterCampaign,
+    setActiveTab,
+    setSettingsSection,
   } = useStudio();
 
   const brand = activeBrand ?? visibleBrands[0];
   const [selectedMonth, setSelectedMonth] = useState(() => istMonthKeyOffset(0));
+  const [periodDays, setPeriodDays] = useState<7 | 30 | 90>(30);
   const [rankBy, setRankBy] = useState<'rewards' | 'reach'>('rewards');
   const [busyAction, setBusyAction] = useState<'sync' | 'snapshot' | 'sheets' | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Domain mailing / newsletter hub state
+  const [subscribers, setSubscribers] = useState<MailSubscriber[]>([]);
+  const [campaigns, setCampaigns] = useState<MailCampaign[]>([]);
+  const [mailLoading, setMailLoading] = useState(false);
+  const [subBulkInput, setSubBulkInput] = useState('');
+  const [subTagInput, setSubTagInput] = useState('newsletter');
+  const [campSubject, setCampSubject] = useState('');
+  const [campPreheader, setCampPreheader] = useState('');
+  const [campHtml, setCampHtml] = useState('');
+  const [campTagFilter, setCampTagFilter] = useState('');
+  const [sendingMail, setSendingMail] = useState(false);
+
+  useEffect(() => {
+    if (!brand) return;
+    let cancelled = false;
+    setMailLoading(true);
+    listMailData(brand.id)
+      .then((res) => {
+        if (!cancelled) {
+          setSubscribers(res.subscribers);
+          setCampaigns(res.campaigns);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setMailLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [brand?.id]);
+
+  const attributed = useMemo(
+    () =>
+      brand
+        ? computeAttributedReport(
+            brand,
+            periodDays,
+            posts,
+            articles,
+            trackedLinks,
+            enquiries,
+            connections[brand.id] ?? [],
+          )
+        : null,
+    [brand, periodDays, posts, articles, trackedLinks, enquiries, connections],
+  );
 
   if (!brand) return null;
 
@@ -151,6 +218,45 @@ export default function ReportsPage() {
     const msg = `Added ${insights.bestTimeSlot} to ${brand.name} rules (v${rb.version + 1}).`;
     setFeedback(msg);
     showToast({ message: msg });
+  }
+
+  function downloadBlob(filename: string, content: string, mimeType: string) {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function handleExportCsv() {
+    if (!brand || !attributed) return;
+    const rows = attributed.funnelBySource.map((row) => [
+      row.source,
+      row.clicks,
+      row.enquiries,
+      row.converted,
+      `${row.conversionRate}%`,
+    ]);
+    const csv = formatSafeCsv(['Source / Platform', 'Tracked Clicks', 'Leads / Enquiries', 'Converted', 'Conversion %'], rows);
+    downloadBlob(`${brand.slug}-funnel-${periodDays}d-${selectedMonth}.csv`, csv, 'text/csv;charset=utf-8');
+    showToast({ message: `Exported ${periodDays}-day attribution CSV for ${brand.name}.` });
+  }
+
+  function handleExportHtml() {
+    if (!brand || !attributed) return;
+    const rowsHtml = attributed.funnelBySource
+      .map(
+        (r) =>
+          `<tr><td>${r.source}</td><td>${r.clicks}</td><td>${r.enquiries}</td><td>${r.converted}</td><td>${r.conversionRate}%</td></tr>`,
+      )
+      .join('');
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${brand.name} — Performance Report (${periodDays}d)</title><style>body{font-family:system-ui,sans-serif;max-width:860px;margin:32px auto;padding:0 16px;color:#0f172a}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{padding:10px;border-bottom:1px solid #e2e8f0;text-align:left}</style></head><body><h1>${brand.name} — ${periodDays}-Day Attribution &amp; ROI Report</h1><p>Month: ${selectedMonth} · Published Posts: ${attributed.postsPublished} · Articles: ${attributed.articlesPublished} · Clicks: ${attributed.totalClicks} · Enquiries: ${attributed.totalEnquiries} (${attributed.convertedEnquiries} converted) · AI Referrer Clicks: ${attributed.aiReferrerClicks}</p><table><thead><tr><th>Source</th><th>Clicks</th><th>Leads</th><th>Won</th><th>Conv %</th></tr></thead><tbody>${rowsHtml}</tbody></table></body></html>`;
+    downloadBlob(`${brand.slug}-report-${periodDays}d-${selectedMonth}.html`, html, 'text/html;charset=utf-8');
+    showToast({ message: `Exported standalone HTML report for ${brand.name}.` });
   }
 
   const postsThisMonth = quota.posts.used + quota.reels.used;
@@ -258,6 +364,28 @@ export default function ReportsPage() {
                     </button>
                     <InfoTip helpId="results.saveSnapshot" label="Save this month’s report" visible={showHelpIcons} />
                   </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        handleExportCsv();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-bold text-slate-800 hover:bg-stone-100"
+                    >
+                      <Download className="h-4 w-4 text-slate-700" />
+                      Export CSV ({periodDays}d Funnel)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        handleExportHtml();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-bold text-slate-800 hover:bg-stone-100"
+                    >
+                      <Download className="h-4 w-4 text-teal-700" />
+                      Export HTML Report
+                    </button>
                   {brand.googleWorkspace?.spreadsheetId && (
                     <button
                       type="button"
@@ -609,6 +737,314 @@ export default function ReportsPage() {
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {/* NERDIT Parity: 7/30/90d Funnel, AI Referrer Visibility & Token Health */}
+      {attributed && (
+        <div className="rounded-3xl border border-stone-200 bg-white p-6 space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-extrabold text-slate-900">
+                Conversion Funnel &amp; AI Answer-Engine Attribution
+              </h2>
+              <p className="text-xs text-slate-500">
+                Rolling window tracking social clicks, ChatGPT/Perplexity/Claude/Gemini referrals, and token health.
+              </p>
+            </div>
+            <div className="inline-flex rounded-xl border border-stone-200 bg-stone-50 p-1 text-xs font-bold print:hidden">
+              {([7, 30, 90] as const).map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  onClick={() => setPeriodDays(days)}
+                  className={`rounded-lg px-3 py-1.5 transition ${
+                    periodDays === days ? 'bg-slate-900 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  {days}d
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {attributed.alerts.length > 0 && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 space-y-1.5 text-xs text-amber-950">
+              <p className="flex items-center gap-1.5 font-extrabold">
+                <AlertTriangle className="h-4 w-4 text-amber-700" /> Operational Alerts &amp; Token Health
+              </p>
+              <ul className="list-disc pl-5 space-y-0.5">
+                {attributed.alerts.map((al) => (
+                  <li key={al}>{al}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="grid gap-4 lg:grid-cols-3">
+            <div className="rounded-2xl border border-stone-200 bg-stone-50/70 p-4 space-y-2">
+              <p className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                <Bot className="h-4 w-4 text-teal-700" /> AI Search Referrals ({attributed.aiReferrerClicks})
+              </p>
+              <div className="grid grid-cols-2 gap-1.5 text-xs">
+                {AI_REFERRER_CHANNELS.map((ch) => (
+                  <div key={ch} className="flex items-center justify-between rounded-xl bg-white px-2.5 py-1.5 border border-stone-200">
+                    <span className="capitalize font-semibold text-slate-700">{ch}</span>
+                    <span className="font-extrabold text-slate-900">{attributed.referrerBreakdown[ch] ?? 0}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="lg:col-span-2 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-stone-200 text-slate-500">
+                    <th className="py-2 pr-3 font-bold">Channel / Source</th>
+                    <th className="py-2 pr-3 font-bold">Clicks</th>
+                    <th className="py-2 pr-3 font-bold">Enquiries</th>
+                    <th className="py-2 pr-3 font-bold">Won</th>
+                    <th className="py-2 font-bold">Click → Lead %</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {attributed.funnelBySource.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-4 text-slate-500">
+                        No tracked clicks or enquiries in the last {periodDays} days yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    attributed.funnelBySource.map((row) => (
+                      <tr key={row.source} className="border-b border-stone-100">
+                        <td className="py-2.5 pr-3 font-bold capitalize text-slate-900">{row.source}</td>
+                        <td className="py-2.5 pr-3 text-slate-700">{row.clicks}</td>
+                        <td className="py-2.5 pr-3 text-slate-700">{row.enquiries}</td>
+                        <td className="py-2.5 pr-3 font-bold text-emerald-700">{row.converted}</td>
+                        <td className="py-2.5 font-extrabold text-teal-800">{row.conversionRate}%</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mailchimp-style Domain Mailing & Newsletter Hub */}
+      {canManageSettings && (
+        <div className="rounded-3xl border border-stone-200 bg-white p-6 space-y-6 print:hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
+                <Mail className="h-5 w-5 text-teal-700" />
+                Domain Mail &amp; Newsletter Campaigns — {brand.name}
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Send branded updates &amp; course launches using your domain ({brand.mailConfig?.fromEmail || brand.website || 'configure GoDaddy SMTP'}) with 1-click unsubscribe.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsSection('emails');
+                setActiveTab('settings');
+              }}
+              className="rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-stone-50"
+            >
+              {brand.mailConfig?.configured ? `SMTP: ${brand.mailConfig.provider}` : 'Setup Domain SMTP'}
+            </button>
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            {/* Audience / Subscribers */}
+            <div className="rounded-2xl border border-stone-200 bg-stone-50/70 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                  Subscribers ({subscribers.filter((s) => s.status === 'subscribed').length} active / {subscribers.length} total)
+                </p>
+                {mailLoading && <span className="text-[11px] text-slate-500">Loading…</span>}
+              </div>
+
+              <div className="space-y-2">
+                <textarea
+                  rows={2}
+                  aria-label="Add or import subscriber emails"
+                  placeholder="Add emails (comma or newline separated, optional: Name <email@domain.com>)"
+                  value={subBulkInput}
+                  onChange={(e) => setSubBulkInput(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    aria-label="Subscriber tag"
+                    placeholder="Tag (e.g. students)"
+                    value={subTagInput}
+                    onChange={(e) => setSubTagInput(e.target.value)}
+                    className="w-36 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const tokens = subBulkInput
+                        .split(/[\n,;]+/)
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                      const entries = tokens
+                        .map((tok) => {
+                          const angle = /^([^<]+)<([^>]+)>$/.exec(tok);
+                          if (angle) {
+                            return { name: angle[1].trim(), email: angle[2].trim(), tags: subTagInput ? [subTagInput] : [] };
+                          }
+                          return { email: tok, tags: subTagInput ? [subTagInput] : [] };
+                        })
+                        .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e.email));
+                      if (entries.length === 0) {
+                        setErrorMsg('Enter at least one valid email address.');
+                        return;
+                      }
+                      try {
+                        const res = await upsertSubscribers(brand.id, entries);
+                        setSubBulkInput('');
+                        const refreshed = await listMailData(brand.id);
+                        setSubscribers(refreshed.subscribers);
+                        showToast({ message: `Added/updated ${res.added} subscriber(s).` });
+                      } catch (err) {
+                        setErrorMsg(err instanceof Error ? err.message : 'Failed to add subscribers.');
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" /> Add Subscribers
+                  </button>
+                </div>
+              </div>
+
+              <div className="max-h-44 overflow-y-auto space-y-1.5 pt-1">
+                {subscribers.map((sub) => (
+                  <div
+                    key={sub.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-bold text-slate-900">{sub.email}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {sub.name ? `${sub.name} · ` : ''}{sub.tags.join(', ') || 'general'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const nextStatus = sub.status === 'subscribed' ? 'unsubscribed' : 'subscribed';
+                        await toggleSubscriberStatus(brand.id, sub.id, nextStatus);
+                        setSubscribers((prev) =>
+                          prev.map((s) => (s.id === sub.id ? { ...s, status: nextStatus } : s)),
+                        );
+                      }}
+                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                        sub.status === 'subscribed'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-stone-200 text-slate-600'
+                      }`}
+                    >
+                      {sub.status === 'subscribed' ? 'Subscribed' : 'Unsubscribed'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Newsletter Campaign Composer */}
+            <div className="rounded-2xl border border-stone-200 bg-stone-50/70 p-4 space-y-3">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                Compose Newsletter / Promotional Mail
+              </p>
+              <input
+                type="text"
+                aria-label="Campaign subject"
+                placeholder="Email Subject (e.g. New Batch Alert: Python & Agentic AI in Surat)"
+                value={campSubject}
+                onChange={(e) => setCampSubject(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-semibold"
+              />
+              <div className="grid gap-2 sm:grid-cols-2">
+                <input
+                  type="text"
+                  aria-label="Preheader text"
+                  placeholder="Preview / Preheader line (optional)"
+                  value={campPreheader}
+                  onChange={(e) => setCampPreheader(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                />
+                <input
+                  type="text"
+                  aria-label="Filter by subscriber tag"
+                  placeholder="Optional tag filter (e.g. students)"
+                  value={campTagFilter}
+                  onChange={(e) => setCampTagFilter(e.target.value)}
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                />
+              </div>
+              <textarea
+                rows={4}
+                aria-label="Newsletter HTML or text body"
+                placeholder="<p>Hello!</p><p>Admissions are open for our upcoming Python &amp; AI cohort across Vesu, Citylight &amp; Pal.</p>"
+                value={campHtml}
+                onChange={(e) => setCampHtml(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-mono"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-500">Includes List-Unsubscribe + 1-click footer automatically.</span>
+                <button
+                  type="button"
+                  disabled={sendingMail || !campSubject.trim() || !campHtml.trim()}
+                  onClick={async () => {
+                    setSendingMail(true);
+                    setErrorMsg(null);
+                    try {
+                      const res = await sendNewsletterCampaign(brand.id, {
+                        subject: campSubject.trim(),
+                        preheader: campPreheader.trim(),
+                        htmlBody: campHtml.trim(),
+                        tagFilter: campTagFilter.trim(),
+                      });
+                      setCampaigns((prev) => [res.campaign, ...prev]);
+                      setCampSubject('');
+                      setCampPreheader('');
+                      setCampHtml('');
+                      showToast({
+                        message: `Campaign dispatched: ${res.campaign.sentCount} sent, ${res.campaign.failedCount} failed.`,
+                      });
+                    } catch (err) {
+                      setErrorMsg(err instanceof Error ? err.message : 'Failed to send newsletter.');
+                    } finally {
+                      setSendingMail(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-50"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {sendingMail ? 'Sending…' : 'Send Newsletter Now'}
+                </button>
+              </div>
+
+              {campaigns.length > 0 && (
+                <div className="pt-2 space-y-1">
+                  <p className="text-[11px] font-bold uppercase text-slate-500">Recent Campaigns</p>
+                  {campaigns.slice(0, 4).map((c) => (
+                    <div key={c.id} className="flex items-center justify-between rounded-xl bg-white px-3 py-1.5 text-xs border border-stone-200">
+                      <span className="truncate font-semibold text-slate-800">{c.subject}</span>
+                      <span className="shrink-0 font-bold text-emerald-700">
+                        {c.sentCount}/{c.recipientCount} sent
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -1,6 +1,7 @@
 import { getApps } from 'firebase-admin/app';
 import { getStorage } from 'firebase-admin/storage';
 import {
+  buildUtmUrl,
   isVideoMediaUrl,
   resolvePlatformPostUrl,
   type BrandProfile,
@@ -21,6 +22,30 @@ export interface PublisherDeps {
   sleep?: (ms: number) => Promise<void>;
   signMediaUrl?: (urlOrPath: string) => Promise<string>;
   onSecretRefresh?: (patch: Partial<SecretPayload>) => Promise<void>;
+  pinterestMediaId?: string;
+}
+
+/** Typed error raised when Pinterest finishes uploading a video but is still transcoding. */
+export class PinVideoPendingError extends Error {
+  readonly mediaId: string;
+  constructor(mediaId: string) {
+    super(`Pinterest video (${mediaId}) is still processing. Retry Publish Now shortly to resume.`);
+    this.name = 'PinVideoPendingError';
+    this.mediaId = mediaId;
+  }
+}
+
+/** Adds campaign UTM tags on publish when linking directly to a brand page (leaves /l/ shortlinks clean). */
+export function buildPublishUtmUrl(
+  rawUrl: string | undefined,
+  brand: Pick<BrandProfile, 'slug'>,
+  post: Pick<SocialPost, 'id' | 'format'>,
+  platform: SocialPlatform,
+): string | undefined {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return undefined;
+  if (/\/l\/[A-Za-z0-9_-]+$/.test(clean) || /[?&]utm_source=/i.test(clean)) return clean;
+  return buildUtmUrl(clean, { brandSlug: brand.slug, postId: post.id, platform, format: post.format });
 }
 
 /** Parses gs://, firebasestorage.googleapis.com, storage.googleapis.com, or bare `brands/...` Storage refs. */
@@ -627,26 +652,29 @@ export async function publishToPinterest(
 
   const title = (post.pinterestTitle || post.title).slice(0, 100);
   const description = (post.pinterestText || post.instagramCaption || post.title).slice(0, 500);
-  const link = post.url || brand.website || undefined;
+  const link = buildPublishUtmUrl(post.url || brand.website, brand, post, 'pinterest');
 
   let mediaSource: Record<string, unknown>;
   if (post.format === 'reel' || isVideoUrl(mediaUrls[0], post)) {
-    const videoBytes = await downloadBuffer(mediaUrls[0], f);
-    const regRes = await f(`${base}/media`, {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({ media_type: 'video' }),
-    });
-    const regBody = await readJson(regRes);
-    if (!regRes.ok || !regBody.media_id || !regBody.upload_url) throw apiError('Pinterest', regRes, regBody, secret);
-    const form = new FormData();
-    for (const [k, v] of Object.entries((regBody.upload_parameters as Record<string, unknown>) || {})) {
-      form.append(k, String(v));
+    let mediaId = (deps.pinterestMediaId || post.results?.pinterest?.error?.match(/\(([^)]+)\)/)?.[1] || '').trim();
+    if (!mediaId) {
+      const videoBytes = await downloadBuffer(mediaUrls[0], f);
+      const regRes = await f(`${base}/media`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ media_type: 'video' }),
+      });
+      const regBody = await readJson(regRes);
+      if (!regRes.ok || !regBody.media_id || !regBody.upload_url) throw apiError('Pinterest', regRes, regBody, secret);
+      const form = new FormData();
+      for (const [k, v] of Object.entries((regBody.upload_parameters as Record<string, unknown>) || {})) {
+        form.append(k, String(v));
+      }
+      form.append('file', new Blob([videoBytes as unknown as BlobPart], { type: 'video/mp4' }), 'video.mp4');
+      const upRes = await f(String(regBody.upload_url), { method: 'POST', body: form });
+      if (!upRes.ok) throw new Error(`Pinterest video upload failed (HTTP ${upRes.status}).`);
+      mediaId = String(regBody.media_id);
     }
-    form.append('file', new Blob([videoBytes as unknown as BlobPart], { type: 'video/mp4' }), 'video.mp4');
-    const upRes = await f(String(regBody.upload_url), { method: 'POST', body: form });
-    if (!upRes.ok) throw new Error(`Pinterest video upload failed (HTTP ${upRes.status}).`);
-    const mediaId = String(regBody.media_id);
     let ready = false;
     for (let i = 0; i < 20; i++) {
       const stRes = await f(`${base}/media/${encodeURIComponent(mediaId)}`, {
@@ -660,7 +688,7 @@ export async function publishToPinterest(
       if (stBody.status === 'failed') throw new Error('Pinterest could not process the uploaded video.');
       await sleep(5000);
     }
-    if (!ready) throw new Error('Pinterest video is still processing. Retry Publish Now shortly.');
+    if (!ready) throw new PinVideoPendingError(mediaId);
     mediaSource = {
       source_type: 'video_id',
       media_id: mediaId,
@@ -742,9 +770,21 @@ export async function publishToYouTube(
   const videoBytes = await downloadBuffer(videoUrl, f);
   const title = (post.youtubeTitle || post.title).slice(0, 100);
   const description = (post.youtubeText || post.instagramCaption || post.title).slice(0, 4500);
+  const lang = (post.youtubeSpokenLanguage || 'en').trim();
   const metadata = {
-    snippet: { title, description, categoryId: '27', defaultLanguage: 'en' },
-    status: { privacyStatus: 'public', selfDeclaredMadeForKids: false, embeddable: true },
+    snippet: {
+      title,
+      description,
+      categoryId: '27',
+      defaultLanguage: lang,
+      defaultAudioLanguage: lang,
+    },
+    status: {
+      privacyStatus: 'public',
+      selfDeclaredMadeForKids: false,
+      embeddable: true,
+      ...(post.youtubeSyntheticMedia !== undefined ? { containsSyntheticMedia: Boolean(post.youtubeSyntheticMedia) } : {}),
+    },
   };
 
   const start = await f(

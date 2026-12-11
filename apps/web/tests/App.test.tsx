@@ -739,4 +739,35 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getByText(/Collab: @nerdit\.in/i)).toBeInTheDocument();
     expect(screen.getByText(/SEO: computer classes in Surat/i)).toBeInTheDocument();
   });
+
+  it('supports Calendar search/format filters, API-only PR backlinks, 7/30/90d Funnel + Newsletter Hub, and GoDaddy SMTP settings', async () => {
+    render(<App />);
+    const nav = getSidebarNav();
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'nerdit' } });
+
+    // 1. Calendar search & format filter
+    fireEvent.click(within(nav).getByRole('button', { name: /^Calendar/i }));
+    expect(screen.getByLabelText(/Search posts/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Filter by format/i)).toBeInTheDocument();
+
+    // 2. Articles shows API targets (Telegraph & GitHub Gist) with zero Substack/daily.dev/Quora
+    fireEvent.click(within(nav).getByRole('button', { name: /^Articles/i }));
+    expect(screen.getAllByText(/Telegraph \(teleg\.ph\)/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/GitHub Gist/i).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Browser Kit/i)).not.toBeInTheDocument();
+
+    // 3. Reports shows 7/30/90d Funnel, AI Referrer box, CSV/HTML Export & Domain Newsletter Composer
+    fireEvent.click(within(nav).getByRole('button', { name: /^Results/i }));
+    expect(screen.getByText(/AI Search Referrals/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^7d$/i }));
+    expect(screen.getByLabelText(/Add or import subscriber emails/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Campaign subject/i)).toBeInTheDocument();
+
+    // 4. Settings shows GoDaddy SMTP option & NVIDIA NIM Cloud AI status
+    fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Report emails/i }));
+    expect(screen.getAllByText(/GoDaddy Domain SMTP/i).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('tab', { name: /^System$/i }));
+    expect(screen.getByText(/NVIDIA NIM Free Key Active/i)).toBeInTheDocument();
+  });
 });

@@ -8,6 +8,7 @@ import type {
   ReportSnapshot,
   ReportTopPost,
   ShopifyProductInput,
+  SocialConnectionSummary,
   SocialFormat,
   SocialPlatform,
   SocialPost,
@@ -521,4 +522,180 @@ export function buildRecycledPostDraft(
   };
 
   return { post, newLink };
+}
+
+/** Classifies HTTP Referer URLs into AI answer engines, search engines, social platforms, or direct. */
+export function detectReferrerChannel(referrer?: string): string {
+  const raw = String(referrer || '').trim().toLowerCase();
+  if (!raw) return 'direct';
+  if (/chatgpt\.com|chat\.openai\.com/.test(raw)) return 'chatgpt';
+  if (/perplexity\.ai/.test(raw)) return 'perplexity';
+  if (/claude\.ai/.test(raw)) return 'claude';
+  if (/gemini\.google\.com|bard\.google\.com/.test(raw)) return 'gemini';
+  if (/copilot\.microsoft\.com|bing\.com\/chat/.test(raw)) return 'copilot';
+  if (/google\./.test(raw)) return 'google';
+  if (/bing\.com/.test(raw)) return 'bing';
+  if (/instagram\.com|l\.instagram\.com/.test(raw)) return 'instagram';
+  if (/facebook\.com|lm\.facebook\.com|l\.facebook\.com/.test(raw)) return 'facebook';
+  if (/linkedin\.com|lnkd\.in/.test(raw)) return 'linkedin';
+  if (/pinterest\./.test(raw)) return 'pinterest';
+  if (/youtube\.com|youtu\.be/.test(raw)) return 'youtube';
+  return 'referral';
+}
+
+export const AI_REFERRER_CHANNELS = ['chatgpt', 'perplexity', 'claude', 'gemini', 'copilot'] as const;
+
+/** Escapes CSV values with UTF-8 BOM + spreadsheet formula-injection neutralization (NERDIT operational export parity). */
+export function formatSafeCsv(
+  headers: readonly string[],
+  rows: readonly (readonly (string | number | boolean | null | undefined)[])[],
+): string {
+  const escapeCell = (val: string | number | boolean | null | undefined): string => {
+    let text = val === null || val === undefined ? '' : String(val);
+    if (/^[=+\-@\t\r]/.test(text)) {
+      text = `'${text}`;
+    }
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  const lines = [headers.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))];
+  return `\uFEFF${lines.join('\r\n')}`;
+}
+
+export interface AttributedFunnelRow {
+  source: string;
+  clicks: number;
+  enquiries: number;
+  converted: number;
+  conversionRate: number;
+}
+
+export interface AttributedReportMetrics {
+  periodDays: 7 | 30 | 90;
+  postsPublished: number;
+  articlesPublished: number;
+  totalClicks: number;
+  totalEnquiries: number;
+  convertedEnquiries: number;
+  aiReferrerClicks: number;
+  referrerBreakdown: Record<string, number>;
+  funnelBySource: AttributedFunnelRow[];
+  expiringTokens: { platform: SocialPlatform; daysLeft: number }[];
+  expiredTokens: SocialPlatform[];
+  alerts: string[];
+}
+
+/**
+ * Computes NERDIT-style rolling 7/30/90-day attribution funnel, AI referrer visibility,
+ * token expiry warnings (<= 7d), and scheduling coverage checks for a brand.
+ */
+export function computeAttributedReport(
+  brand: BrandProfile,
+  periodDays: 7 | 30 | 90,
+  posts: readonly SocialPost[],
+  articles: readonly BrandArticle[],
+  trackedLinks: readonly TrackedLink[],
+  enquiries: readonly Enquiry[],
+  connections: readonly SocialConnectionSummary[] = [],
+  nowIso: string = new Date().toISOString(),
+): AttributedReportMetrics {
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const cutoffMs = nowMs - periodDays * 86_400_000;
+  const inWindow = (iso?: string): boolean => {
+    if (!iso) return false;
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) && ms >= cutoffMs;
+  };
+
+  const brandPosts = posts.filter((p) => p.brandId === brand.id);
+  const postsPublished = brandPosts.filter(
+    (p) => (p.status === 'posted' || p.status === 'partial') && inWindow(p.scheduledAt || p.updatedAt || p.createdAt),
+  ).length;
+  const articlesPublished = articles.filter(
+    (a) => a.brandId === brand.id && (a.status === 'published_site' || a.status === 'syndicated') && inWindow(a.updatedAt || a.createdAt),
+  ).length;
+
+  const brandLinks = trackedLinks.filter((l) => l.brandId === brand.id);
+  const windowLinks = brandLinks.filter((l) => inWindow(l.createdAt));
+  const linksToScan = windowLinks.length > 0 ? windowLinks : brandLinks;
+  const totalClicks = linksToScan.reduce((sum, l) => sum + (l.clicks || 0), 0);
+
+  const referrerBreakdown: Record<string, number> = {};
+  for (const link of linksToScan) {
+    for (const [channel, count] of Object.entries(link.referrerCounts ?? {})) {
+      referrerBreakdown[channel] = (referrerBreakdown[channel] ?? 0) + (count || 0);
+    }
+  }
+  const aiReferrerClicks = AI_REFERRER_CHANNELS.reduce((sum, ch) => sum + (referrerBreakdown[ch] ?? 0), 0);
+
+  const brandEnquiries = enquiries.filter((e) => e.brandId === brand.id && inWindow(e.createdAt));
+  const convertedEnquiries = brandEnquiries.filter((e) => e.status === 'converted').length;
+
+  const funnelMap = new Map<string, { clicks: number; enquiries: number; converted: number }>();
+  const touchFunnel = (key: string) => {
+    const existing = funnelMap.get(key);
+    if (existing) return existing;
+    const fresh = { clicks: 0, enquiries: 0, converted: 0 };
+    funnelMap.set(key, fresh);
+    return fresh;
+  };
+
+  for (const link of linksToScan) {
+    const key = link.platform || link.targetType || 'link';
+    touchFunnel(key).clicks += link.clicks || 0;
+  }
+  for (const enq of brandEnquiries) {
+    const key = enq.platform || enq.source || 'direct';
+    const row = touchFunnel(key);
+    row.enquiries += 1;
+    if (enq.status === 'converted') row.converted += 1;
+  }
+
+  const funnelBySource: AttributedFunnelRow[] = Array.from(funnelMap.entries())
+    .map(([source, stat]) => ({
+      source,
+      clicks: stat.clicks,
+      enquiries: stat.enquiries,
+      converted: stat.converted,
+      conversionRate:
+        stat.clicks > 0
+          ? Math.round((stat.enquiries / stat.clicks) * 1000) / 10
+          : stat.enquiries > 0
+            ? Math.round((stat.converted / stat.enquiries) * 1000) / 10
+            : 0,
+    }))
+    .sort((a, b) => b.enquiries - a.enquiries || b.clicks - a.clicks);
+
+  const expiringTokens: { platform: SocialPlatform; daysLeft: number }[] = [];
+  const expiredTokens: SocialPlatform[] = [];
+  for (const conn of connections) {
+    if (!conn.connected || typeof conn.daysLeft !== 'number') continue;
+    if (conn.daysLeft <= 0) expiredTokens.push(conn.platform);
+    else if (conn.daysLeft <= 7) expiringTokens.push({ platform: conn.platform, daysLeft: conn.daysLeft });
+  }
+
+  const upcomingScheduled = brandPosts.filter(
+    (p) => p.status === 'scheduled' && p.scheduledAt && Date.parse(p.scheduledAt) > nowMs,
+  );
+  const heldFactArticles = articles.filter((a) => a.brandId === brand.id && a.factCheckStatus === 'held').length;
+
+  const alerts: string[] = [];
+  if (expiredTokens.length > 0) alerts.push(`Expired token(s): ${expiredTokens.join(', ')}. Reconnect immediately.`);
+  for (const exp of expiringTokens) alerts.push(`${exp.platform} token expires in ${exp.daysLeft} day(s).`);
+  if (upcomingScheduled.length < 2) alerts.push('Fewer than 2 scheduled social posts ahead in queue — generate or approve drafts.');
+  if (heldFactArticles > 0) alerts.push(`${heldFactArticles} article(s) held by numeric fact guard pending source verification.`);
+
+  return {
+    periodDays,
+    postsPublished,
+    articlesPublished,
+    totalClicks,
+    totalEnquiries: brandEnquiries.length,
+    convertedEnquiries,
+    aiReferrerClicks,
+    referrerBreakdown,
+    funnelBySource,
+    expiringTokens,
+    expiredTokens,
+    alerts,
+  };
 }

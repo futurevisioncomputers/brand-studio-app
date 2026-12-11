@@ -1,4 +1,5 @@
 import {
+  evaluateBrandArticleFacts,
   evaluateSocialPostRules,
   isVideoMediaUrl,
   istDayAndTime,
@@ -15,6 +16,7 @@ import {
   type SocialPost,
 } from '@brand-studio/shared';
 import type { FetchLike } from './livePublisher';
+import { generateStructuredJsonWithCloudFallback } from './llmProviders';
 
 export const BRAND_STUDIO_BOT_EMAIL = '205262658166-compute@developer.gserviceaccount.com';
 
@@ -877,12 +879,13 @@ export interface AutoGenerationInput {
   driveFiles?: readonly DriveFileInfo[];
   sheetBriefs?: readonly SheetBriefRow[];
   geminiApiKey?: string;
+  nvidiaApiKey?: string;
   fetch?: FetchLike;
   nowIso?: string;
 }
 
 export interface AutoGenerationResult {
-  engine: 'gemini_cloud' | 'rulebook_briefs';
+  engine: 'gemini_cloud' | 'nvidia_cloud' | 'rulebook_briefs';
   posts: SocialPost[];
   designRequests: DesignRequest[];
   articles: BrandArticle[];
@@ -902,13 +905,14 @@ async function validateOrRegenerateArticleBody(
   keyword: string,
   body: string,
   geminiApiKey: string | undefined,
+  nvidiaApiKey: string | undefined,
   f: FetchLike,
 ): Promise<{ markdown: string; needsWriting: boolean; needsWritingReason?: string }> {
   let md = sanitizeBannedText(body.trim(), brand.creative.bannedPhrases);
   const minWords = brand.creative.rulebook.articles.minWords || 600;
   const countWords = (text: string) => (text.trim() ? text.trim().split(/\s+/).length : 0);
 
-  if (countWords(md) < minWords && geminiApiKey?.trim()) {
+  if (countWords(md) < minWords && (geminiApiKey?.trim() || nvidiaApiKey?.trim())) {
     try {
       const retryPrompt = [
         `Write a complete, non-repetitive Markdown guide titled "${title}" for ${brand.name} (${brand.industryLabel}).`,
@@ -916,30 +920,13 @@ async function validateOrRegenerateArticleBody(
         'Include distinct, practical sections (implementation walkthrough, real examples, comparison table, and FAQs). Never repeat paragraphs.',
         'Return ONLY JSON: {"markdown":"# ..."}',
       ].join('\n');
-      const retryRes = await f(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiApiKey.trim())}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: retryPrompt }] }],
-            generationConfig: { responseMimeType: 'application/json' },
-          }),
-        },
-      );
-      if (retryRes.ok) {
-        const retryBody = await readJsonSafe(retryRes);
-        const candidates = Array.isArray(retryBody.candidates)
-          ? (retryBody.candidates as { content?: { parts?: { text?: string }[] } }[])
-          : [];
-        const raw = candidates[0]?.content?.parts?.[0]?.text || '';
-        const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-        if (cleaned.startsWith('{')) {
-          const parsed = JSON.parse(cleaned) as { markdown?: string };
-          if (parsed.markdown && countWords(parsed.markdown) > countWords(md)) {
-            md = sanitizeBannedText(parsed.markdown.trim(), brand.creative.bannedPhrases);
-          }
-        }
+      const retryResult = await generateStructuredJsonWithCloudFallback<{ markdown?: string }>(retryPrompt, {
+        geminiApiKey,
+        nvidiaApiKey,
+        fetch: f,
+      });
+      if (retryResult?.data?.markdown && countWords(retryResult.data.markdown) > countWords(md)) {
+        md = sanitizeBannedText(retryResult.data.markdown.trim(), brand.creative.bannedPhrases);
       }
     } catch {
       // Keep original non-padded draft and mark needsWriting below.
@@ -1013,7 +1000,7 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
 
   let engine: AutoGenerationResult['engine'] = 'rulebook_briefs';
 
-  if (input.geminiApiKey?.trim()) {
+  if (input.geminiApiKey?.trim() || input.nvidiaApiKey?.trim()) {
     const prompt = [
       `You are creating structured multi-platform content for ${input.brand.name} (${input.brand.industryLabel}).`,
       `Website: ${input.brand.website || 'N/A'} | CTA: ${input.brand.cta} | Branches: ${input.brand.branches || 'N/A'}`,
@@ -1028,32 +1015,14 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
       '{"posts":[{"title":"...","format":"carousel|reel|feed|story","instagramCaption":"...","facebookText":"...","linkedinText":"...","manualMusicCue":"..."}],"article":{"title":"...","kind":"buying guide","targetKeyword":"...","secondaryKeywords":["..."],"markdown":"# ..."}}',
     ].join('\n');
 
-    try {
-      const gemRes = await f(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(input.geminiApiKey.trim())}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { responseMimeType: 'application/json' },
-          }),
-        },
-      );
-      if (gemRes.ok) {
-        const gemBody = await readJsonSafe(gemRes);
-        const candidates = Array.isArray(gemBody.candidates)
-          ? (gemBody.candidates as { content?: { parts?: { text?: string }[] } }[])
-          : [];
-        const rawText = candidates[0]?.content?.parts?.[0]?.text || '';
-        const cleaned = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-        if (cleaned.startsWith('{')) {
-          aiItems = JSON.parse(cleaned) as AiCampaignJson;
-          engine = 'gemini_cloud';
-        }
-      }
-    } catch {
-      // Fallback cleanly to deterministic rulebook synthesis below.
+    const aiResult = await generateStructuredJsonWithCloudFallback<AiCampaignJson>(prompt, {
+      geminiApiKey: input.geminiApiKey,
+      nvidiaApiKey: input.nvidiaApiKey,
+      fetch: f,
+    });
+    if (aiResult?.data) {
+      aiItems = aiResult.data;
+      engine = aiResult.engine;
     }
   }
 
@@ -1149,7 +1118,15 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
       keyword,
       rawMd,
       input.geminiApiKey,
+      input.nvidiaApiKey,
       f,
+    );
+    const researchSources = input.brand.website
+      ? [{ url: input.brand.website, quote: `${input.brand.name} official reference` }]
+      : [];
+    const factCheck = evaluateBrandArticleFacts(
+      { title: artTitle, markdown: checkedBody.markdown, researchSources },
+      input.brand,
     );
     generatedArticles.push({
       id: `art-auto-${Date.now().toString(36)}`,
@@ -1159,11 +1136,13 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
       kind: aiArt?.kind || 'buying guide',
       targetKeyword: keyword,
       secondaryKeywords: Array.isArray(aiArt?.secondaryKeywords) ? aiArt.secondaryKeywords.slice(0, 6) : [input.brand.name, input.brand.industryLabel],
-      researchSources: input.brand.website ? [{ url: input.brand.website, quote: `${input.brand.name} official reference` }] : [],
+      researchSources,
       markdown: checkedBody.markdown,
       ...(checkedBody.needsWriting
         ? { needsWriting: true, needsWritingReason: checkedBody.needsWritingReason }
         : {}),
+      factCheckStatus: factCheck.state,
+      ...(factCheck.problems.length > 0 ? { factCheckProblems: factCheck.problems } : {}),
       status: 'proposed',
       rulebookVersion: input.brand.creative.rulebook.version,
       syndicationLinks: {},
@@ -1210,6 +1189,7 @@ export async function buildDailyScheduledArticle(
   existingArticles: readonly Pick<BrandArticle, 'title' | 'slug' | 'targetKeyword' | 'createdAt'>[],
   options: {
     geminiApiKey?: string;
+    nvidiaApiKey?: string;
     istDateKey?: string;
     createdBy?: string;
     nowIso?: string;
@@ -1238,6 +1218,7 @@ export async function buildDailyScheduledArticle(
     includeArticle: true,
     createdBy: options.createdBy || 'scheduler-daily-article',
     geminiApiKey: options.geminiApiKey,
+    nvidiaApiKey: options.nvidiaApiKey,
     nowIso,
     fetch: options.fetch,
   });
@@ -1287,6 +1268,7 @@ export async function buildDailyScheduledPost(
   existingPosts: readonly SocialPost[],
   options: {
     geminiApiKey?: string;
+    nvidiaApiKey?: string;
     istDateKey?: string;
     createdBy?: string;
     nowIso?: string;
@@ -1332,6 +1314,7 @@ export async function buildDailyScheduledPost(
         }
       : {}),
     geminiApiKey: options.geminiApiKey,
+    nvidiaApiKey: options.nvidiaApiKey,
     nowIso,
     fetch: options.fetch,
   });

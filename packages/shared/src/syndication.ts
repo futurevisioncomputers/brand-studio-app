@@ -66,23 +66,23 @@ export const ARTICLE_SYNDICATION_META: Record<ArticleSyndicationTarget, ArticleS
     credentialHint: 'Legacy Medium Integration Token (optional — Medium stopped issuing new tokens; use Importer or Local Bridge otherwise)',
     modeNote: 'API-posts if legacy token saved; otherwise one-click Medium Importer preserves canonical URL.',
   },
-  substack: {
-    target: 'substack',
-    label: 'Substack',
-    supportsApi: false,
+  telegraph: {
+    target: 'telegraph',
+    label: 'Telegraph (teleg.ph)',
+    supportsApi: true,
     supportsCanonical: false,
-    composeUrl: 'https://substack.com/home',
-    credentialHint: 'Browser / CLI Bridge posting (no public write API)',
-    modeNote: 'Copies clean ~250-word HTML teaser + tracked Read More link.',
+    composeUrl: 'https://telegra.ph/',
+    credentialHint: 'Optional teleg.ph access_token (leave blank to auto-create one on first post)',
+    modeNote: 'Instant public PR article API with clean HTML formatting & indexed editorial backlink (auto-updates via editPage).',
   },
-  dailydev: {
-    target: 'dailydev',
-    label: 'daily.dev Squad',
-    supportsApi: false,
+  gist: {
+    target: 'gist',
+    label: 'GitHub Gist',
+    supportsApi: true,
     supportsCanonical: false,
-    composeUrl: 'https://app.daily.dev/squads',
-    credentialHint: 'Browser / CLI Bridge share into your Squad',
-    modeNote: 'Copies tracked link + summary note for one-click Squad link share.',
+    composeUrl: 'https://gist.github.com/',
+    credentialHint: 'GitHub Personal Access Token (gist scope)',
+    modeNote: 'Publishes public Markdown guide + tracked backlink Gist via GitHub REST API (supports PATCH updates).',
   },
   linkedin: {
     target: 'linkedin',
@@ -102,16 +102,28 @@ export const ARTICLE_SYNDICATION_META: Record<ArticleSyndicationTarget, ArticleS
     credentialHint: 'Uses connected Pinterest account + Board ID from Settings → Connected accounts',
     modeNote: 'Pins article cover image + tracked backlink directly via your connected Pinterest account.',
   },
-  quora: {
-    target: 'quora',
-    label: 'Quora',
-    supportsApi: false,
-    supportsCanonical: false,
-    composeUrl: 'https://www.quora.com/',
-    credentialHint: 'Manual/assisted Space or Q&A share',
-    modeNote: 'Copies high-value summary excerpt + tracked link for Space sharing.',
-  },
 };
+
+const VALID_ARTICLE_TARGETS = new Set<string>([
+  'hashnode',
+  'devto',
+  'wordpress',
+  'blogger',
+  'tumblr',
+  'telegraph',
+  'gist',
+  'medium',
+  'linkedin',
+  'pinterest',
+]);
+
+/** Filters out retired no-public-API targets stored in older Firestore brand documents. */
+export function filterSupportedArticleTargets(
+  targets?: readonly string[] | null,
+): ArticleSyndicationTarget[] {
+  const clean = (targets ?? []).filter((t): t is ArticleSyndicationTarget => VALID_ARTICLE_TARGETS.has(t));
+  return clean.length > 0 ? Array.from(new Set(clean)) : ['hashnode', 'devto', 'wordpress', 'blogger', 'tumblr', 'telegraph', 'gist', 'medium', 'linkedin', 'pinterest'];
+}
 
 export function escapeSyndicationHtml(text: string): string {
   return String(text || '')
@@ -221,7 +233,7 @@ export function extractArticleSummary(article: Pick<BrandArticle, 'markdown' | '
   return candidate.replace(/[*_`[\]()]/g, '').slice(0, 155);
 }
 
-/** Extracts the clean opening section (~maxWords) for excerpt syndication (WordPress/Blogger/Substack/Tumblr). */
+/** Extracts the clean opening section (~maxWords) for excerpt syndication (WordPress/Blogger/Tumblr/Telegraph). */
 export function extractArticleOpeningMarkdown(markdown: string, maxWords = 240): string {
   const blocks = String(markdown || '')
     .trim()

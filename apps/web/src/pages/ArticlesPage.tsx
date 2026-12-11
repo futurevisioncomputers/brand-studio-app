@@ -4,6 +4,7 @@ import {
   buildArticleSyndicationKit,
   buildUtmUrl,
   extractMarkdownImages,
+  filterSupportedArticleTargets,
   toIstDatetimeLocalValue,
   toIstIsoString,
   toSlug,
@@ -264,12 +265,12 @@ export default function ArticlesPage() {
     }
   }
 
-  async function handleSyndicate(articleId: string, target: ArticleSyndicationTarget | 'all') {
+  async function handleSyndicate(articleId: string, target: ArticleSyndicationTarget | 'all', force = false) {
     const key = `${articleId}:${target}`;
     setSyndicatingKey(key);
     setPubErr(null);
     try {
-      const res = await syndicateArticle(articleId, target);
+      const res = await syndicateArticle(articleId, target, force);
       showToast({ message: res.message });
     } catch (err) {
       setPubErr(err instanceof Error ? err.message : 'Cross-post failed.');
@@ -283,7 +284,7 @@ export default function ArticlesPage() {
     const b = visibleBrands.find((item) => item.id === art?.brandId) ?? brand;
     if (!art || !b) return;
     const kit = buildArticleSyndicationKit(art, b, target);
-    const textToCopy = target === 'medium' ? kit.canonicalUrl : target === 'dailydev' || target === 'pinterest' ? `${kit.trackedUrl}\n\n${kit.summary}` : kit.excerptMarkdown;
+    const textToCopy = target === 'medium' ? kit.canonicalUrl : target === 'pinterest' ? `${kit.trackedUrl}\n\n${kit.summary}` : kit.excerptMarkdown;
     navigator.clipboard?.writeText(textToCopy).catch(() => {});
     window.open(kit.composeUrl, '_blank', 'noopener,noreferrer');
     showToast({
@@ -615,23 +616,29 @@ export default function ArticlesPage() {
                   )}
                 </div>
 
-                {/* Target Matrix matching NERDIT Article Poster workflow */}
+                {/* Target Matrix matching NERDIT Article Poster workflow (API-capable PR & syndication sites) */}
                 <div className="grid gap-2 sm:grid-cols-2">
-                  {Array.from(
-                    new Set<ArticleSyndicationTarget>([
-                      ...(artBrand?.articleTargets ?? ['medium', 'hashnode', 'devto', 'wordpress', 'blogger', 'linkedin']),
-                      ...(Object.keys(art.syndicationLinks ?? {}) as ArticleSyndicationTarget[]),
-                    ]),
-                  ).map((t) => {
+                  {filterSupportedArticleTargets([
+                    ...(artBrand?.articleTargets ?? []),
+                    ...(Object.keys(art.syndicationLinks ?? {}) as ArticleSyndicationTarget[]),
+                  ]).map((t) => {
                     const meta = ARTICLE_SYNDICATION_META[t];
                     const liveUrl = art.syndicationLinks?.[t];
                     const socialConnected =
                       (t === 'linkedin' || t === 'pinterest') &&
                       Boolean(connections[art.brandId]?.some((c) => c.platform === t && c.connected));
-                    const apiConfigured = Boolean(artBrand?.syndicationTargets?.[t]?.configured) || socialConnected;
+                    const apiConfigured =
+                      Boolean(artBrand?.syndicationTargets?.[t]?.configured) ||
+                      socialConnected ||
+                      t === 'telegraph';
                     const ghConfigured =
-                      (t === 'substack' || t === 'dailydev' || t === 'hashnode') && Boolean(artBrand?.githubActionsRepo);
+                      (t === 'hashnode' || t === 'gist') && Boolean(artBrand?.githubActionsRepo);
                     const rowBusy = syndicatingKey === `${art.id}:${t}`;
+                    const canUpdateInPlace = Boolean(
+                      liveUrl &&
+                        apiConfigured &&
+                        ['hashnode', 'devto', 'wordpress', 'blogger', 'tumblr', 'telegraph', 'gist'].includes(t),
+                    );
                     return (
                       <div
                         key={t}
@@ -657,22 +664,32 @@ export default function ArticlesPage() {
                                   ? 'API Ready'
                                   : ghConfigured
                                     ? 'Cloud Action'
-                                    : meta?.supportsApi
-                                      ? 'Kit / Setup'
-                                      : 'Browser Kit'}
+                                    : 'Setup API'}
                             </span>
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
                           {liveUrl ? (
-                            <a
-                              href={liveUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 font-bold text-teal-800 border border-stone-200 hover:bg-stone-100"
-                            >
-                              View <ExternalLink className="h-3 w-3" />
-                            </a>
+                            <>
+                              <a
+                                href={liveUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 font-bold text-teal-800 border border-stone-200 hover:bg-stone-100"
+                              >
+                                View <ExternalLink className="h-3 w-3" />
+                              </a>
+                              {canUpdateInPlace && can('publish_article', art.brandId) && (
+                                <button
+                                  type="button"
+                                  disabled={rowBusy}
+                                  onClick={() => void handleSyndicate(art.id, t, true)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2 py-1 font-bold text-slate-700 hover:bg-stone-100 disabled:opacity-50"
+                                >
+                                  {rowBusy ? 'Updating…' : 'Update copy'}
+                                </button>
+                              )}
+                            </>
                           ) : (
                             can('publish_article', art.brandId) && (
                               <>
@@ -717,10 +734,10 @@ export default function ArticlesPage() {
                       }
                       className="rounded-xl border border-stone-300 px-3 py-2 font-semibold"
                     >
-                      {(artBrand?.articleTargets ?? ['medium', 'hashnode', 'substack', 'linkedin', 'pinterest', 'blogger']).map(
+                      {filterSupportedArticleTargets(artBrand?.articleTargets).map(
                         (t) => (
                           <option key={t} value={t}>
-                            {t}
+                            {ARTICLE_SYNDICATION_META[t]?.label || t}
                           </option>
                         ),
                       )}

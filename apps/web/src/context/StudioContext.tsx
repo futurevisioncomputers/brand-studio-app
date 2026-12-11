@@ -33,6 +33,8 @@ import {
   type Enquiry,
   type EnquirySource,
   type EnquiryStatus,
+  type MailCampaign,
+  type MailSubscriber,
   type FestivalEvent,
   type GoogleWorkspaceConfig,
   type ReportSnapshot,
@@ -67,6 +69,7 @@ import {
   cloudGenerateDailyPost,
   cloudGenerateInviteLink,
   cloudGenerateMonthlyReport,
+  cloudListMailData,
   cloudMarkManualPosted,
   cloudProvisionGoogleSheet,
   cloudPublishArticleToSite,
@@ -78,12 +81,15 @@ import {
   cloudSaveReportEmailConfig,
   cloudSaveShopifyWebhook,
   cloudSaveSyndicationConfig,
+  cloudSendNewsletterCampaign,
   cloudStartSyndicationOAuth,
   cloudSeedStarterWorkspace,
   cloudSyndicateArticle,
   cloudSyncGoogleSheets,
   cloudSyncInsights,
   cloudTestDmPermissions,
+  cloudTestMailConfig,
+  cloudToggleSubscriberStatus,
   cloudTriggerGithubCrosspost,
   cloudUpdateArticle,
   cloudUpdateBrand,
@@ -91,7 +97,9 @@ import {
   cloudUpdateEnquiryStatus,
   cloudUpdatePost,
   cloudUpdateTrackedLinkShowInBio,
+  cloudUpsertSubscribers,
   cloudUpsertUser,
+  type ReportEmailInput,
   emptyCloudWorkspaceData,
   subscribeToBrandConnections,
   subscribeToCloudWorkspace,
@@ -368,10 +376,12 @@ interface StudioContextValue {
     errors: { postId: string; platform: SocialPlatform; error: string }[];
   }>;
   generateMonthlyReport: (brandId: string, month: string, sendEmail?: boolean) => Promise<{ snapshot: ReportSnapshot; emailError?: string }>;
-  saveReportEmailConfig: (
-    brandId: string,
-    input: { recipients: string[]; mode?: 'resend' | 'webhook'; endpointUrl?: string; apiKey?: string; fromEmail?: string },
-  ) => Promise<void>;
+  saveReportEmailConfig: (brandId: string, input: ReportEmailInput) => Promise<void>;
+  testMailConfig: (brandId: string, toEmail?: string) => Promise<{ sentTo: string[] }>;
+  listMailData: (brandId: string) => Promise<{ subscribers: MailSubscriber[]; campaigns: MailCampaign[] }>;
+  upsertSubscribers: (brandId: string, entries: { email: string; name?: string; tags?: string[] }[]) => Promise<{ added: number }>;
+  toggleSubscriberStatus: (brandId: string, subscriberId: string, status: 'subscribed' | 'unsubscribed') => Promise<void>;
+  sendNewsletterCampaign: (brandId: string, input: { subject: string; preheader?: string; htmlBody: string; tagFilter?: string }) => Promise<{ campaign: MailCampaign; errors: string[] }>;
   saveGoogleWorkspaceConfig: (
     brandId: string,
     input: {
@@ -1394,7 +1404,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }
     const brand = brands.find((b) => b.id === brandId);
     const repo = brand?.githubActionsRepo || 'futurevisioncomputers/nerdit-cloud-poster';
-    const wfs = workflows ?? ['hashnode-post.yml', 'substack-post.yml', 'dailydev-post.yml'];
+    const wfs = workflows ?? ['hashnode-post.yml'];
     return {
       ok: true,
       dispatched: wfs,
@@ -1693,19 +1703,99 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return { snapshot };
   }
 
-  async function saveReportEmailConfig(
-    brandId: string,
-    input: { recipients: string[]; mode?: 'resend' | 'webhook'; endpointUrl?: string; apiKey?: string; fromEmail?: string },
-  ): Promise<void> {
-    const cleanRecipients = input.recipients
+  async function saveReportEmailConfig(brandId: string, input: ReportEmailInput): Promise<void> {
+    const cleanRecipients = (input.recipients ?? [])
       .map((r) => r.trim().toLowerCase())
       .filter((r) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r));
     if (isFirebaseConfigured) {
-      await cloudSaveReportEmailConfig(brandId, { ...input, recipients: cleanRecipients });
-      setBrands((prev) => prev.map((b) => (b.id === brandId ? { ...b, reportRecipients: cleanRecipients } : b)));
+      const res = await cloudSaveReportEmailConfig(brandId, { ...input, ...(input.recipients ? { recipients: cleanRecipients } : {}) });
+      setBrands((prev) =>
+        prev.map((b) =>
+          b.id === brandId
+            ? {
+                ...b,
+                ...(input.recipients ? { reportRecipients: cleanRecipients } : {}),
+                ...(res.mailConfig ? { mailConfig: res.mailConfig } : {}),
+              }
+            : b,
+        ),
+      );
       return;
     }
-    updateBrand(brandId, { reportRecipients: cleanRecipients });
+    updateBrand(brandId, {
+      ...(input.recipients ? { reportRecipients: cleanRecipients } : {}),
+      ...(input.mode
+        ? {
+            mailConfig: {
+              provider: input.mode,
+              fromEmail: input.fromEmail || input.smtpUser || 'info@futurevisioncomputers.com',
+              fromName: input.fromName,
+              replyTo: input.replyTo,
+              smtpUser: input.smtpUser,
+              smtpHost: input.smtpHost || 'smtpout.secureserver.net',
+              smtpPort: input.smtpPort || 465,
+              weeklyReportEnabled: input.weeklyReportEnabled,
+              dailyDigestEnabled: input.dailyDigestEnabled,
+              monthlyReportEnabled: input.monthlyReportEnabled,
+              configured: true,
+            },
+          }
+        : {}),
+    });
+  }
+
+  async function testMailConfig(brandId: string, toEmail?: string) {
+    if (isFirebaseConfigured) {
+      return cloudTestMailConfig(brandId, toEmail);
+    }
+    return { sentTo: [toEmail || 'demo@futurevisioncomputers.com'] };
+  }
+
+  async function listMailData(brandId: string): Promise<{ subscribers: MailSubscriber[]; campaigns: MailCampaign[] }> {
+    if (isFirebaseConfigured) {
+      return cloudListMailData(brandId);
+    }
+    return { subscribers: [], campaigns: [] };
+  }
+
+  async function upsertSubscribers(brandId: string, entries: { email: string; name?: string; tags?: string[] }[]) {
+    if (isFirebaseConfigured) {
+      return cloudUpsertSubscribers(brandId, entries);
+    }
+    return { added: entries.length };
+  }
+
+  async function toggleSubscriberStatus(brandId: string, subscriberId: string, status: 'subscribed' | 'unsubscribed') {
+    if (isFirebaseConfigured) {
+      await cloudToggleSubscriberStatus(brandId, subscriberId, status);
+    }
+  }
+
+  async function sendNewsletterCampaign(
+    brandId: string,
+    input: { subject: string; preheader?: string; htmlBody: string; tagFilter?: string },
+  ): Promise<{ campaign: MailCampaign; errors: string[] }> {
+    if (isFirebaseConfigured) {
+      return cloudSendNewsletterCampaign(brandId, input);
+    }
+    return {
+      campaign: {
+        id: `camp-${Date.now().toString(36)}`,
+        brandId,
+        subject: input.subject,
+        preheader: input.preheader,
+        htmlBody: input.htmlBody,
+        tagFilter: input.tagFilter,
+        status: 'sent',
+        recipientCount: 1,
+        sentCount: 1,
+        failedCount: 0,
+        sentAt: new Date().toISOString(),
+        createdBy: 'demo',
+        createdAt: new Date().toISOString(),
+      },
+      errors: [],
+    };
   }
 
   async function saveGoogleWorkspaceConfig(
@@ -2365,6 +2455,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         syncBrandInsights,
         generateMonthlyReport,
         saveReportEmailConfig,
+        testMailConfig,
+        listMailData,
+        upsertSubscribers,
+        toggleSubscriberStatus,
+        sendNewsletterCampaign,
         saveGoogleWorkspaceConfig,
         provisionGoogleSheet,
         disconnectGoogleWorkspace,
