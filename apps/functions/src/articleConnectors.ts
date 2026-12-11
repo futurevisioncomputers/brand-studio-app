@@ -251,12 +251,21 @@ function buildHomeFutureVisionPostHtml(
     .replace(/<h1>[\s\S]*?<\/h1>\s*/i, '')
     .trim();
 
+  const h2Titles: string[] = [];
   // Give every <h2> a clean anchor id so build-blog.py builds #fvToc automatically
   bodyHtml = bodyHtml.replace(/<h2>([\s\S]*?)<\/h2>/gi, (_m, inner: string) => {
     const cleanText = inner.replace(/<[^>]+>/g, '').trim();
+    if (cleanText && h2Titles.length < 4 && !/faq|source/i.test(cleanText)) {
+      h2Titles.push(cleanText);
+    }
     const id = toSlug(cleanText) || 'section';
     return `<h2 id="${id}">${inner}</h2>`;
   });
+
+  // Upgrade plain Markdown tables & ordered lists into styled Future Vision editorial blocks
+  bodyHtml = bodyHtml
+    .replace(/<table>([\s\S]*?)<\/table>/gi, '<div class="fv-tw"><table>$1</table></div>\n<p class="fv-hint">Swipe the table sideways to see everything &rarr;</p>')
+    .replace(/<ol>/gi, '<ol class="fv-steps">');
 
   if (!/class="fv-answer"/i.test(bodyHtml)) {
     const firstP = bodyHtml.match(/<p>([\s\S]*?)<\/p>/i);
@@ -266,6 +275,31 @@ function buildHomeFutureVisionPostHtml(
     } else {
       bodyHtml = `<div class="fv-answer" id="answer">\n  <p><strong>Short answer.</strong> ${escapeHtml(dek)}</p>\n</div>\n\n${bodyHtml}`;
     }
+  }
+
+  // Auto-inject a lightweight visual SVG roadmap when an article lacks charts/figures so no post renders as text-only
+  if (!/<svg\b|<figure\b/i.test(bodyHtml) && h2Titles.length >= 2) {
+    const steps = h2Titles.slice(0, 3);
+    const colW = 200;
+    const boxes = steps
+      .map((label, idx) => {
+        const x = 18 + idx * colW;
+        const short = escapeHtml(label.length > 26 ? `${label.slice(0, 24)}...` : label);
+        const arrow = idx < steps.length - 1 ? `<path d="M${x + 178} 66 L${x + 196} 66" stroke="#0f766e" stroke-width="2.5" marker-end="url(#fvArr)" />` : '';
+        return `<rect x="${x}" y="28" width="176" height="76" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5" /><circle cx="${x + 24}" cy="52" r="11" fill="#0f766e" /><text x="${x + 24}" y="56" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">${idx + 1}</text><text x="${x + 16}" y="84" font-size="11.5" font-weight="700" fill="#0f172a">${short}</text>${arrow}`;
+      })
+      .join('');
+    const svgFigure = [
+      '<figure class="fv-fig">',
+      `  <svg viewBox="0 0 640 128" width="640" height="128" role="img" aria-label="Article workflow roadmap" style="width:100%;height:auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;">`,
+      '    <defs><marker id="fvArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e" /></marker></defs>',
+      `    <text x="18" y="18" font-size="11" font-weight="700" fill="#475569">STEP-BY-STEP FLOW CHART — ${escapeHtml(brand.name.toUpperCase())}</text>`,
+      `    ${boxes}`,
+      '  </svg>',
+      `  <figcaption>Visual roadmap across the ${steps.length} core stages covered in this guide.</figcaption>`,
+      '</figure>',
+    ].join('\n');
+    bodyHtml = bodyHtml.replace(/(<\/div>\s*\n)/, `$1\n${svgFigure}\n\n`);
   }
 
   if (!/class="fv-cta"/i.test(bodyHtml)) {

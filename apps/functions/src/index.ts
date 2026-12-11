@@ -98,6 +98,7 @@ import {
   evaluatePeriodicSchedulerTasks,
   renderWeeklyDigestEmailHtml,
   runIsolatedMonthlyReports,
+  sanitizeEmailSignatureHtml,
   sendConfiguredEmail,
   syncInsightsForPosts,
   type PeriodicSchedulerState,
@@ -118,6 +119,7 @@ import {
 } from './phase2';
 import {
   maskPaidAnalyticsSummary,
+  normalizeGtmContainerPath,
   runLiveConversionTrackingAudit,
   syncBrandPaidAnalytics,
   type PaidAnalyticsSecret,
@@ -2339,8 +2341,14 @@ export const insightsApi = onRequest(
         const fromEmailInput = String(req.body?.fromEmail || '').trim();
         const fromNameInput = String(req.body?.fromName || '').trim();
         const replyToInput = String(req.body?.replyTo || '').trim();
+        const signatureInput =
+          typeof req.body?.signatureHtml === 'string'
+            ? sanitizeEmailSignatureHtml(req.body.signatureHtml)
+            : undefined;
+        const applyToAllBrands = Boolean(req.body?.applyToAllBrands);
 
         let mailConfigPatch = existingBrand.mailConfig;
+        let savedSecretDoc: ReportEmailSecret | null = null;
         if (mode) {
           const endpointUrl = String(req.body?.endpointUrl ?? prevSecret?.endpointUrl ?? '').trim();
           const apiKey = String(req.body?.apiKey || prevSecret?.apiKey || '').trim();
@@ -2349,6 +2357,7 @@ export const insightsApi = onRequest(
           const smtpUser = String(req.body?.smtpUser || fromEmailInput || prevSecret?.smtpUser || '').trim();
           const smtpPass = String(req.body?.smtpPass || prevSecret?.smtpPass || '').trim();
           const fromEmail = fromEmailInput || smtpUser || prevSecret?.fromEmail || '';
+          const signatureHtml = signatureInput !== undefined ? signatureInput : prevSecret?.signatureHtml;
 
           if (mode === 'webhook') {
             if (!endpointUrl.startsWith('https://')) {
@@ -2362,7 +2371,7 @@ export const insightsApi = onRequest(
             }
           }
 
-          const secretDoc: ReportEmailSecret = {
+          savedSecretDoc = {
             mode,
             ...(endpointUrl ? { endpointUrl } : {}),
             ...(apiKey ? { apiKey } : {}),
@@ -2370,24 +2379,31 @@ export const insightsApi = onRequest(
             ...(fromNameInput || prevSecret?.fromName ? { fromName: fromNameInput || prevSecret?.fromName } : {}),
             ...(replyToInput || prevSecret?.replyTo ? { replyTo: replyToInput || prevSecret?.replyTo } : {}),
             ...(mode === 'godaddy_smtp' ? { smtpHost, smtpPort, smtpUser, smtpPass } : {}),
+            ...(signatureHtml !== undefined ? { signatureHtml } : {}),
             weeklyReportEnabled,
             dailyDigestEnabled,
             monthlyReportEnabled,
             updatedAt: nowIso,
           };
-          await secretRef.set(secretDoc, { merge: true });
+          await secretRef.set(savedSecretDoc, { merge: true });
           mailConfigPatch = {
             provider: mode,
             fromEmail,
-            ...(secretDoc.fromName ? { fromName: secretDoc.fromName } : {}),
-            ...(secretDoc.replyTo ? { replyTo: secretDoc.replyTo } : {}),
+            ...(savedSecretDoc.fromName ? { fromName: savedSecretDoc.fromName } : {}),
+            ...(savedSecretDoc.replyTo ? { replyTo: savedSecretDoc.replyTo } : {}),
             ...(smtpUser ? { smtpUser } : {}),
             ...(mode === 'godaddy_smtp' ? { smtpHost, smtpPort } : {}),
+            ...(signatureHtml !== undefined ? { signatureHtml } : {}),
             weeklyReportEnabled,
             dailyDigestEnabled,
             monthlyReportEnabled,
             configured: true,
           };
+        } else if (signatureInput !== undefined) {
+          await secretRef.set({ signatureHtml: signatureInput, updatedAt: nowIso }, { merge: true });
+          if (mailConfigPatch) {
+            mailConfigPatch = { ...mailConfigPatch, signatureHtml: signatureInput };
+          }
         }
 
         await brandSnap.ref.update({
@@ -2396,11 +2412,48 @@ export const insightsApi = onRequest(
           updatedAt: nowIso,
         });
 
+        const appliedBrandIds: string[] = [brandId];
+        if (applyToAllBrands && savedSecretDoc && mailConfigPatch) {
+          const allBrandsSnap = await db().collection('brands').where('active', '==', true).get();
+          for (const otherDoc of allBrandsSnap.docs) {
+            if (otherDoc.id === brandId) continue;
+            const otherBrand = otherDoc.data() as BrandProfile;
+            const perBrandRecipients =
+              otherBrand.reportRecipients && otherBrand.reportRecipients.length > 0
+                ? otherBrand.reportRecipients
+                : rawRecipients;
+            const otherSecretRef = db().doc(`brands/${otherDoc.id}/integrationSecrets/reportEmail`);
+            const otherPrevSecret = (await otherSecretRef.get()).data() as Partial<ReportEmailSecret> | undefined;
+            const sharedSecretDoc: ReportEmailSecret = {
+              ...savedSecretDoc,
+              fromName: otherBrand.name || savedSecretDoc.fromName,
+              ...(otherPrevSecret?.signatureHtml ? { signatureHtml: otherPrevSecret.signatureHtml } : {}),
+            };
+            const sharedMailConfig = {
+              ...mailConfigPatch,
+              fromName: otherBrand.name || mailConfigPatch.fromName,
+              ...(otherPrevSecret?.signatureHtml
+                ? { signatureHtml: otherPrevSecret.signatureHtml }
+                : otherBrand.mailConfig?.signatureHtml
+                  ? { signatureHtml: otherBrand.mailConfig.signatureHtml }
+                  : {}),
+            };
+            await otherSecretRef.set(sharedSecretDoc, { merge: true });
+            await otherDoc.ref.update({
+              ...(perBrandRecipients && perBrandRecipients.length > 0 ? { reportRecipients: perBrandRecipients } : {}),
+              mailConfig: sharedMailConfig,
+              updatedAt: nowIso,
+            });
+            appliedBrandIds.push(otherDoc.id);
+          }
+        }
+
         res.status(200).json({
           ok: true,
           recipientsCount: rawRecipients ? rawRecipients.length : undefined,
           mode: mode ?? undefined,
           mailConfig: mailConfigPatch,
+          appliedBrandIds,
         });
         return;
       }
@@ -2416,13 +2469,16 @@ export const insightsApi = onRequest(
         const cfg = secretSnap.exists ? (secretSnap.data() as ReportEmailSecret) : null;
         const targetEmail = String(req.body?.toEmail || brand.reportRecipients?.[0] || user.email || '').trim();
         if (!targetEmail) throw new HttpError(400, 'Specify a recipient email address to send the test message.');
+        const testSig = sanitizeEmailSignatureHtml(cfg?.signatureHtml ?? brand.mailConfig?.signatureHtml);
         const delivery = await sendConfiguredEmail(
           {
             brandId: brand.id,
             brandName: brand.name,
             to: [targetEmail],
             subject: `${brand.name} — Domain Mail Connection Verified`,
-            html: `<p>Your Brand Studio mail channel (<strong>${cfg?.mode || 'unconfigured'}</strong>) for <strong>${brand.name}</strong> is live and delivering cleanly.</p>`,
+            html: `<p>Your Brand Studio mail channel (<strong>${cfg?.mode || 'unconfigured'}</strong>) for <strong>${brand.name}</strong> is live and delivering cleanly.</p>${
+              cfg?.replyTo ? `<p style="font-size:12px;color:#475569;">Reply-To: ${cfg.replyTo}</p>` : ''
+            }${testSig ? `<div style="margin-top:16px;padding-top:12px;border-top:1px solid #e2e8f0;">${testSig}</div>` : ''}`,
           },
           cfg,
         );
@@ -2597,44 +2653,83 @@ export const insightsApi = onRequest(
         const prev = (prevSnap.exists ? prevSnap.data() : {}) as Partial<PaidAnalyticsSecret>;
         const str = (v: unknown, fallback?: string) => (v !== undefined ? String(v || '').trim() : (fallback || ''));
 
+        const clearMetaToken = Boolean(req.body?.clearMetaAccessToken);
+        const clearGoogleAdsDevToken = Boolean(req.body?.clearGoogleAdsDeveloperToken);
+        const clearGoogleToken = Boolean(req.body?.clearGoogleRefreshToken);
+
+        const rawGtmPathInput = req.body?.gtmContainerPath !== undefined ? String(req.body.gtmContainerPath || '').trim() : prev.gtmContainerPath;
+        let validatedGtmPath = '';
+        if (rawGtmPathInput) {
+          try {
+            validatedGtmPath = normalizeGtmContainerPath(rawGtmPathInput);
+          } catch (err) {
+            throw new HttpError(400, err instanceof Error ? err.message : 'Invalid GTM Container API Path.');
+          }
+        }
+
+        const rawCurrency =
+          req.body?.currency !== undefined
+            ? String(req.body.currency || '').trim().toUpperCase()
+            : (existingBrand.paidAnalytics?.currency || 'INR');
+        if (!/^[A-Z]{3}$/.test(rawCurrency)) {
+          throw new HttpError(400, 'Currency must be a 3-letter ISO code such as INR or USD.');
+        }
+
+        const rawTargetCpaInput = req.body?.targetCpa;
+        let targetCpa: number | undefined = existingBrand.paidAnalytics?.targetCpa;
+        if (rawTargetCpaInput !== undefined) {
+          if (rawTargetCpaInput === null || rawTargetCpaInput === '') {
+            targetCpa = undefined;
+          } else {
+            const parsedTargetCpa = Number(rawTargetCpaInput);
+            if (!Number.isFinite(parsedTargetCpa) || parsedTargetCpa <= 0 || parsedTargetCpa > 10_000_000) {
+              throw new HttpError(400, 'Target CPA must be a positive number up to 10,000,000.');
+            }
+            targetCpa = Math.round(parsedTargetCpa * 100) / 100;
+          }
+        }
+
+        const rawWasteInput = req.body?.wasteMinSpend;
+        let wasteMinSpend: number = existingBrand.paidAnalytics?.wasteMinSpend ?? 500;
+        if (rawWasteInput !== undefined) {
+          const parsedWaste = Number(rawWasteInput);
+          if (!Number.isFinite(parsedWaste) || parsedWaste < 0 || parsedWaste > 10_000_000) {
+            throw new HttpError(400, 'Minimum waste threshold must be between 0 and 10,000,000.');
+          }
+          wasteMinSpend = Math.round(parsedWaste * 100) / 100;
+        }
+
+        const nextMetaToken = clearMetaToken ? '' : str(req.body?.metaAccessToken, prev.metaAccessToken);
+        const nextGoogleAdsDevToken = clearGoogleAdsDevToken
+          ? ''
+          : str(req.body?.googleAdsDeveloperToken, prev.googleAdsDeveloperToken);
+        const nextGoogleRefreshToken = clearGoogleToken ? '' : str(req.body?.googleRefreshToken, prev.googleRefreshToken);
+
         const nextSecret: PaidAnalyticsSecret = {
           ...(str(req.body?.metaAdAccountId, prev.metaAdAccountId) ? { metaAdAccountId: str(req.body?.metaAdAccountId, prev.metaAdAccountId) } : {}),
-          ...(str(req.body?.metaAccessToken, prev.metaAccessToken) ? { metaAccessToken: str(req.body?.metaAccessToken, prev.metaAccessToken) } : {}),
+          ...(nextMetaToken ? { metaAccessToken: nextMetaToken } : {}),
           ...(str(req.body?.googleAdsCustomerId, prev.googleAdsCustomerId)
             ? { googleAdsCustomerId: str(req.body?.googleAdsCustomerId, prev.googleAdsCustomerId) }
             : {}),
           ...(str(req.body?.googleAdsLoginCustomerId, prev.googleAdsLoginCustomerId)
             ? { googleAdsLoginCustomerId: str(req.body?.googleAdsLoginCustomerId, prev.googleAdsLoginCustomerId) }
             : {}),
-          ...(str(req.body?.googleAdsDeveloperToken, prev.googleAdsDeveloperToken)
-            ? { googleAdsDeveloperToken: str(req.body?.googleAdsDeveloperToken, prev.googleAdsDeveloperToken) }
-            : {}),
+          ...(nextGoogleAdsDevToken ? { googleAdsDeveloperToken: nextGoogleAdsDevToken } : {}),
           ...(str(req.body?.ga4PropertyId, prev.ga4PropertyId) ? { ga4PropertyId: str(req.body?.ga4PropertyId, prev.ga4PropertyId) } : {}),
           ...(str(req.body?.gtmContainerId, prev.gtmContainerId) ? { gtmContainerId: str(req.body?.gtmContainerId, prev.gtmContainerId) } : {}),
-          ...(str(req.body?.gtmContainerPath, prev.gtmContainerPath)
-            ? { gtmContainerPath: str(req.body?.gtmContainerPath, prev.gtmContainerPath) }
-            : {}),
-          ...(str(req.body?.googleRefreshToken, prev.googleRefreshToken)
-            ? { googleRefreshToken: str(req.body?.googleRefreshToken, prev.googleRefreshToken) }
-            : {}),
-          ...(str(req.body?.googleClientId, prev.googleClientId)
-            ? { googleClientId: str(req.body?.googleClientId, prev.googleClientId) }
-            : {}),
-          ...(str(req.body?.googleClientSecret, prev.googleClientSecret)
-            ? { googleClientSecret: str(req.body?.googleClientSecret, prev.googleClientSecret) }
-            : {}),
-          ...(prev.googleAccessToken ? { googleAccessToken: prev.googleAccessToken } : {}),
-          ...(prev.googleExpiresAt ? { googleExpiresAt: prev.googleExpiresAt } : {}),
+          ...(validatedGtmPath ? { gtmContainerPath: validatedGtmPath } : {}),
+          ...(nextGoogleRefreshToken ? { googleRefreshToken: nextGoogleRefreshToken } : {}),
+          ...(clearGoogleToken ? {} : str(req.body?.googleClientId, prev.googleClientId) ? { googleClientId: str(req.body?.googleClientId, prev.googleClientId) } : {}),
+          ...(clearGoogleToken ? {} : str(req.body?.googleClientSecret, prev.googleClientSecret) ? { googleClientSecret: str(req.body?.googleClientSecret, prev.googleClientSecret) } : {}),
+          ...(!clearGoogleToken && prev.googleAccessToken ? { googleAccessToken: prev.googleAccessToken } : {}),
+          ...(!clearGoogleToken && prev.googleExpiresAt ? { googleExpiresAt: prev.googleExpiresAt } : {}),
           updatedAt: nowIso,
         };
-        await secretRef.set(nextSecret, { merge: true });
-
-        const targetCpa = Number(req.body?.targetCpa ?? existingBrand.paidAnalytics?.targetCpa ?? 0) || undefined;
-        const wasteMinSpend = Number(req.body?.wasteMinSpend ?? existingBrand.paidAnalytics?.wasteMinSpend ?? 500) || 500;
-        const currency = String(req.body?.currency || existingBrand.paidAnalytics?.currency || 'INR').trim().toUpperCase();
+        // Full overwrite (without merge) ensures cleared IDs and removed tokens are genuinely deleted from Firestore.
+        await secretRef.set(nextSecret);
 
         const summary = maskPaidAnalyticsSummary(
-          { ...existingBrand.paidAnalytics, currency, targetCpa, wasteMinSpend },
+          { currency: rawCurrency, targetCpa, wasteMinSpend, updatedAt: nowIso },
           nextSecret,
           Boolean(fbSnap.exists && (fbSnap.data() as { accessToken?: string })?.accessToken),
           Boolean(wsSecret && (wsSecret.accessToken || wsSecret.refreshToken)),
@@ -2644,8 +2739,24 @@ export const insightsApi = onRequest(
         return;
       }
 
+      if (action === 'get-paid-analytics-reports') {
+        await requireAction(req.headers.authorization, 'view_paid_analytics', brandId);
+        const [auditSnap, paidSnap, brandSnap] = await Promise.all([
+          db().doc(`brands/${brandId}/analyticsReports/trackingAudit`).get(),
+          db().doc(`brands/${brandId}/analyticsReports/paidSnapshot`).get(),
+          db().doc(`brands/${brandId}`).get(),
+        ]);
+        const legacyBrand = brandSnap.exists ? (brandSnap.data() as BrandProfile) : null;
+        res.status(200).json({
+          ok: true,
+          audit: auditSnap.exists ? auditSnap.data() : (legacyBrand?.latestTrackingAudit ?? null),
+          snapshot: paidSnap.exists ? paidSnap.data() : (legacyBrand?.latestPaidSnapshot ?? null),
+        });
+        return;
+      }
+
       if (action === 'run-tracking-audit') {
-        await requireAction(req.headers.authorization, 'view_reports', brandId);
+        await requireAction(req.headers.authorization, 'view_paid_analytics', brandId);
         const [brandSnap, secretSnap, wsSecret] = await Promise.all([
           db().doc(`brands/${brandId}`).get(),
           db().doc(`brands/${brandId}/integrationSecrets/paidAnalytics`).get(),
@@ -2661,21 +2772,34 @@ export const insightsApi = onRequest(
             await db().doc(`brands/${brandId}/integrationSecrets/paidAnalytics`).set(patch, { merge: true });
           },
         });
-        await brandSnap.ref.update({ latestTrackingAudit: audit, updatedAt: new Date().toISOString() });
+        await Promise.all([
+          db().doc(`brands/${brandId}/analyticsReports/trackingAudit`).set(audit),
+          brandSnap.ref.update({
+            latestTrackingAudit: FieldValue.delete(),
+            updatedAt: new Date().toISOString(),
+          }),
+        ]);
         res.status(200).json({ ok: true, audit });
         return;
       }
 
       if (action === 'sync-paid-analytics') {
-        await requireAction(req.headers.authorization, 'view_reports', brandId);
+        await requireAction(req.headers.authorization, 'view_paid_analytics', brandId);
         const daysNum = Number(req.body?.periodDays || 30);
         const periodDays: 7 | 30 | 90 = daysNum === 7 ? 7 : daysNum === 90 ? 90 : 30;
+        const cutoffIso = new Date(Date.now() - periodDays * 86_400_000).toISOString();
         const [brandSnap, secretSnap, fbSnap, wsSecret, enqSnap] = await Promise.all([
           db().doc(`brands/${brandId}`).get(),
           db().doc(`brands/${brandId}/integrationSecrets/paidAnalytics`).get(),
           db().doc(`brands/${brandId}/socialSecrets/facebook`).get(),
           loadGoogleWorkspaceSecret(brandId),
-          db().collection('enquiries').where('brandId', '==', brandId).get(),
+          db()
+            .collection('enquiries')
+            .where('brandId', '==', brandId)
+            .where('createdAt', '>=', cutoffIso)
+            .orderBy('createdAt', 'asc')
+            .limit(1000)
+            .get(),
         ]);
         if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
         const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
@@ -2693,7 +2817,13 @@ export const insightsApi = onRequest(
             await db().doc(`brands/${brandId}/integrationSecrets/paidAnalytics`).set(patch, { merge: true });
           },
         });
-        await brandSnap.ref.update({ latestPaidSnapshot: snapshot, updatedAt: new Date().toISOString() });
+        await Promise.all([
+          db().doc(`brands/${brandId}/analyticsReports/paidSnapshot`).set(snapshot),
+          brandSnap.ref.update({
+            latestPaidSnapshot: FieldValue.delete(),
+            updatedAt: new Date().toISOString(),
+          }),
+        ]);
         res.status(200).json({ ok: true, snapshot });
         return;
       }

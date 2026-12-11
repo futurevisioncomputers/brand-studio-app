@@ -139,8 +139,14 @@ export interface MarkdownImageRef {
 }
 
 export type ArticleRenderBlock =
-  | { type: 'h1' | 'h2' | 'h3' | 'p'; text: string }
+  | { type: 'h1'; text: string }
+  | { type: 'h2'; text: string }
+  | { type: 'h3'; text: string }
+  | { type: 'p'; text: string }
   | { type: 'ul'; items: string[] }
+  | { type: 'ol'; items: string[] }
+  | { type: 'blockquote'; text: string }
+  | { type: 'table'; headers: string[]; rows: string[][] }
   | { type: 'image'; alt: string; url: string };
 
 const SAFE_IMAGE_URL_RE = /^!\[([^\]]*)\]\(((?:https?:\/\/|local-asset:\/\/)[^)\s]+)\)$/;
@@ -162,42 +168,80 @@ export function parseArticleMarkdownBlocks(md: string): ArticleRenderBlock[] {
   const lines = String(md || '').split(/\r?\n/);
   const blocks: ArticleRenderBlock[] = [];
   let listItems: string[] | null = null;
+  let orderedItems: string[] | null = null;
+  let tableLines: string[] | null = null;
 
-  const flushList = () => {
+  const parsePipeRow = (row: string): string[] =>
+    row
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split('|')
+      .map((cell) => cell.trim());
+
+  const flushListsAndTable = () => {
     if (listItems && listItems.length > 0) {
       blocks.push({ type: 'ul', items: listItems });
     }
     listItems = null;
+    if (orderedItems && orderedItems.length > 0) {
+      blocks.push({ type: 'ol', items: orderedItems });
+    }
+    orderedItems = null;
+    if (tableLines && tableLines.length >= 2) {
+      const headers = parsePipeRow(tableLines[0]);
+      const dataStart = /^\|?[\s:-]+\|[\s|:-]*$/.test(tableLines[1]) ? 2 : 1;
+      const rows = tableLines.slice(dataStart).map(parsePipeRow);
+      blocks.push({ type: 'table', headers, rows });
+    } else if (tableLines && tableLines.length === 1) {
+      blocks.push({ type: 'p', text: tableLines[0] });
+    }
+    tableLines = null;
   };
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) {
-      flushList();
+      flushListsAndTable();
       continue;
     }
+    if (/^\|.+\|$/.test(line)) {
+      if (listItems || orderedItems) flushListsAndTable();
+      if (!tableLines) tableLines = [];
+      tableLines.push(line);
+      continue;
+    }
+    if (tableLines) flushListsAndTable();
+
     const imgMatch = SAFE_IMAGE_URL_RE.exec(line);
     if (imgMatch) {
-      flushList();
+      flushListsAndTable();
       blocks.push({ type: 'image', alt: imgMatch[1] || 'Article illustration', url: imgMatch[2] });
     } else if (line.startsWith('### ')) {
-      flushList();
+      flushListsAndTable();
       blocks.push({ type: 'h3', text: line.slice(4) });
     } else if (line.startsWith('## ')) {
-      flushList();
+      flushListsAndTable();
       blocks.push({ type: 'h2', text: line.slice(3) });
     } else if (line.startsWith('# ')) {
-      flushList();
+      flushListsAndTable();
       blocks.push({ type: 'h1', text: line.slice(2) });
+    } else if (line.startsWith('> ')) {
+      flushListsAndTable();
+      blocks.push({ type: 'blockquote', text: line.slice(2) });
     } else if (/^[-*]\s+/.test(line)) {
+      if (orderedItems) flushListsAndTable();
       if (!listItems) listItems = [];
       listItems.push(line.replace(/^[-*]\s+/, ''));
+    } else if (/^\d+\.\s+/.test(line)) {
+      if (listItems) flushListsAndTable();
+      if (!orderedItems) orderedItems = [];
+      orderedItems.push(line.replace(/^\d+\.\s+/, ''));
     } else {
-      flushList();
+      flushListsAndTable();
       blocks.push({ type: 'p', text: line });
     }
   }
-  flushList();
+  flushListsAndTable();
   return blocks;
 }
 
@@ -211,15 +255,32 @@ function inlineMdToHtml(line: string): string {
 /** Converts clean article markdown into safe HTML without external dependencies. */
 export function markdownToSafeHtml(md: string): string {
   return parseArticleMarkdownBlocks(md)
-    .map((block) => {
-      if (block.type === 'h1') return `<h1>${inlineMdToHtml(block.text)}</h1>`;
-      if (block.type === 'h2') return `<h2>${inlineMdToHtml(block.text)}</h2>`;
-      if (block.type === 'h3') return `<h3>${inlineMdToHtml(block.text)}</h3>`;
-      if (block.type === 'ul') return `<ul>${block.items.map((item) => `<li>${inlineMdToHtml(item)}</li>`).join('')}</ul>`;
-      if (block.type === 'image') {
-        return `<figure><img src="${escapeSyndicationHtml(block.url)}" alt="${escapeSyndicationHtml(block.alt)}" style="max-width:100%;height:auto;" />${block.alt ? `<figcaption>${escapeSyndicationHtml(block.alt)}</figcaption>` : ''}</figure>`;
+    .map((block): string => {
+      switch (block.type) {
+        case 'h1':
+          return `<h1>${inlineMdToHtml(block.text)}</h1>`;
+        case 'h2':
+          return `<h2>${inlineMdToHtml(block.text)}</h2>`;
+        case 'h3':
+          return `<h3>${inlineMdToHtml(block.text)}</h3>`;
+        case 'ul':
+          return `<ul>${block.items.map((item) => `<li>${inlineMdToHtml(item)}</li>`).join('')}</ul>`;
+        case 'ol':
+          return `<ol>${block.items.map((item) => `<li>${inlineMdToHtml(item)}</li>`).join('')}</ol>`;
+        case 'blockquote':
+          return `<blockquote><p>${inlineMdToHtml(block.text)}</p></blockquote>`;
+        case 'table': {
+          const ths = block.headers.map((h) => `<th>${inlineMdToHtml(h)}</th>`).join('');
+          const trs = block.rows
+            .map((row) => `<tr>${row.map((cell) => `<td>${inlineMdToHtml(cell)}</td>`).join('')}</tr>`)
+            .join('');
+          return `<table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`;
+        }
+        case 'image':
+          return `<figure><img src="${escapeSyndicationHtml(block.url)}" alt="${escapeSyndicationHtml(block.alt)}" style="max-width:100%;height:auto;" />${block.alt ? `<figcaption>${escapeSyndicationHtml(block.alt)}</figcaption>` : ''}</figure>`;
+        case 'p':
+          return `<p>${inlineMdToHtml(block.text)}</p>`;
       }
-      return `<p>${inlineMdToHtml(block.text)}</p>`;
     })
     .join('\n');
 }

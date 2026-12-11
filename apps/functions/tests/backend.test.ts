@@ -40,6 +40,7 @@ import {
 } from '../src/brandService';
 import { unwiredPublishAdapter } from '../src/index';
 import {
+  buildBrandedNewsletterHtml,
   createPublicBioCache,
   deliverReportEmail,
   dispatchNewsletterToSubscribers,
@@ -61,7 +62,10 @@ import {
 } from '../src/livePublisher';
 import { callNvidiaWithFallback, generateStructuredJsonWithCloudFallback } from '../src/llmProviders';
 import {
+  GOOGLE_ADS_API_VERSION,
   assertSafePublicWebsiteUrl,
+  isPrivateOrReservedIp,
+  normalizeGtmContainerPath,
   runLiveConversionTrackingAudit,
   syncBrandPaidAnalytics,
 } from '../src/paidAnalytics';
@@ -2093,6 +2097,35 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     const fv = SEED_BRANDS.find((b) => b.id === 'futurevision')!;
     expect(() => assertSafePublicWebsiteUrl('http://127.0.0.1:8080')).toThrow(/Private or internal/i);
     expect(() => assertSafePublicWebsiteUrl('http://169.254.169.254/latest/meta-data')).toThrow(/Private or internal/i);
+    expect(isPrivateOrReservedIp('10.20.1.5')).toBe(true);
+    expect(isPrivateOrReservedIp('::ffff:127.0.0.1')).toBe(true);
+    expect(isPrivateOrReservedIp('93.184.216.34')).toBe(false);
+    expect(GOOGLE_ADS_API_VERSION).toBe('v26');
+    expect(normalizeGtmContainerPath('/accounts/123/containers/456')).toBe('accounts/123/containers/456');
+    expect(() => normalizeGtmContainerPath('accounts/1/containers/2?next=evil')).toThrow(/Invalid GTM Container API Path/i);
+    expect(() => normalizeGtmContainerPath('accounts/1/containers/2/../other')).toThrow(/Invalid GTM Container API Path/i);
+
+    const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+    await expect(
+      runLiveConversionTrackingAudit(
+        { id: fv.id, website: 'https://internal.rebind.example', paidAnalytics: undefined },
+        {
+          lookup: async () => [{ address: '10.0.0.12', family: 4 }],
+          fetch: (async () => new Response('<html></html>', { status: 200 })) as typeof fetch,
+        },
+      ),
+    ).rejects.toThrow(/private\/internal IP/i);
+
+    await expect(
+      runLiveConversionTrackingAudit(
+        { id: fv.id, website: 'https://redirect.example', paidAnalytics: undefined },
+        {
+          lookup: publicLookup,
+          fetch: (async () =>
+            new Response('', { status: 302, headers: { location: 'http://169.254.169.254/latest/meta-data' } })) as typeof fetch,
+        },
+      ),
+    ).rejects.toThrow(/Private or internal/i);
 
     const audit = await runLiveConversionTrackingAudit(
       {
@@ -2101,6 +2134,7 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
         paidAnalytics: { ga4PropertyId: '412345678', gtmContainerPath: 'accounts/1/containers/2' },
       },
       {
+        lookup: publicLookup,
         secret: {
           ga4PropertyId: '412345678',
           gtmContainerPath: 'accounts/1/containers/2',
@@ -2124,6 +2158,30 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     expect(audit.detected.gtmIds).toEqual(['GTM-FV9988']);
     expect(audit.detected.metaPixelIds).toEqual(['778899001122']);
 
+    const deniedAudit = await runLiveConversionTrackingAudit(
+      {
+        id: fv.id,
+        website: 'https://futurevisioncomputers.com',
+        paidAnalytics: { ga4PropertyId: '412345678', gtmContainerPath: 'accounts/1/containers/2' },
+      },
+      {
+        lookup: publicLookup,
+        secret: { ga4PropertyId: '412345678', gtmContainerPath: 'accounts/1/containers/2', googleAccessToken: 'g-tok', updatedAt: '2026-12-11' },
+        fetch: (async (url: string) => {
+          if (url.startsWith('https://futurevisioncomputers.com')) {
+            return new Response(`<html><body><h1>Hi</h1></body></html>`, { status: 200 });
+          }
+          if (url.includes('/keyEvents') || url.includes('/versions:live')) {
+            return new Response(JSON.stringify({ error: { message: 'Forbidden' } }), { status: 403 });
+          }
+          return new Response('{}', { status: 404 });
+        }) as typeof fetch,
+      },
+    );
+    expect(deniedAudit.checks.find((c) => c.id === 'ga4_key_events')?.detectedValue).toBe('permission_missing');
+    expect(deniedAudit.checks.find((c) => c.id === 'gtm_live_tags')?.detectedValue).toBe('permission_missing');
+
+    let calledGoogleAdsUrl = '';
     const snap = await syncBrandPaidAnalytics(
       { id: fv.id, paidAnalytics: { currency: 'INR', wasteMinSpend: 500 } },
       {
@@ -2165,6 +2223,7 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
             );
           }
           if (url.includes('googleAds:search')) {
+            calledGoogleAdsUrl = url;
             return new Response(
               JSON.stringify({
                 results: [
@@ -2184,11 +2243,27 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
         }) as typeof fetch,
       },
     );
+    expect(calledGoogleAdsUrl).toContain('/v26/customers/');
     expect(snap.channels.length).toBe(2);
     expect(snap.blended.totalSpend).toBe(7700);
     expect(snap.blended.totalConversions).toBe(15);
     expect(snap.blended.blendedRoas).toBe(3.25);
     expect(snap.blended.totalSessions).toBe(3200);
     expect(snap.wasteSuggestions[0].name).toBe('Meta Cold Video Zero Conv');
+
+    const newsletterHtml = buildBrandedNewsletterHtml(
+      fv,
+      { subject: 'Promo', preheader: 'Preview', htmlBody: '<p>Enroll today</p>' },
+      'https://fv-brand-studio.web.app/unsub?t=1',
+      '<p>Signature<script>alert(1)</script></p>',
+    );
+    expect(newsletterHtml).toContain('<p>Signature</p>');
+    expect(newsletterHtml).not.toContain('<script>');
+
+    const posterUser = SEED_USERS.find((u) => u.globalRole === null && Object.values(u.brandRoles).includes('poster'));
+    if (posterUser) {
+      const posterBrandId = Object.keys(posterUser.brandRoles).find((k) => posterUser.brandRoles[k] === 'poster')!;
+      expect(canPerformAction(posterUser, posterBrandId, 'view_paid_analytics')).toBe(false);
+    }
   });
 });

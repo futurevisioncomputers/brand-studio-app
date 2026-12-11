@@ -64,11 +64,14 @@ export default function ReportsPage() {
     upsertSubscribers,
     toggleSubscriberStatus,
     sendNewsletterCampaign,
+    loadPaidAnalyticsReports,
     runTrackingAudit,
     syncPaidAnalytics,
     setActiveTab,
     setSettingsSection,
   } = useStudio();
+
+  const canViewPaidAnalytics = can('view_paid_analytics');
 
   const brand = activeBrand ?? visibleBrands[0];
   const [selectedMonth, setSelectedMonth] = useState(() => istMonthKeyOffset(0));
@@ -106,10 +109,13 @@ export default function ReportsPage() {
       .finally(() => {
         if (!cancelled) setMailLoading(false);
       });
+    if (canViewPaidAnalytics) {
+      loadPaidAnalyticsReports(brand.id).catch(() => {});
+    }
     return () => {
       cancelled = true;
     };
-  }, [brand?.id]);
+  }, [brand?.id, canViewPaidAnalytics]);
 
   const attributed = useMemo(
     () =>
@@ -837,6 +843,7 @@ export default function ReportsPage() {
       )}
 
       {/* Native Paid Ads ROAS, Wasted-Spend Cuts & Conversion Tracking Audit ($0/mo built-in) */}
+      {canViewPaidAnalytics && (
       <div className="rounded-3xl border border-stone-200 bg-white p-6 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -1052,6 +1059,7 @@ export default function ReportsPage() {
           </div>
         </div>
       </div>
+      )}
 
       {/* Mailchimp-style Domain Mailing & Newsletter Hub */}
       {canManageSettings && (
@@ -1179,9 +1187,45 @@ export default function ReportsPage() {
 
             {/* Newsletter Campaign Composer */}
             <div className="rounded-2xl border border-stone-200 bg-stone-50/70 p-4 space-y-3">
-              <p className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
-                Compose Newsletter / Promotional Mail
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                  Compose Newsletter / Promotional Mail
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (brand.id === 'nerdit') {
+                      setCampSubject('Master Python, Agentic AI & Job-Ready Tech Stacks — NERDIT');
+                      setCampPreheader('Curated hands-on coding cohorts, mentor feedback & career roadmaps at nerdit.in');
+                      setCampHtml(
+                        `<p>Hi there,</p>` +
+                        `<p>Ready to level up your engineering career? <strong>NERDIT</strong> brings practical Python, Agentic AI, Full-Stack &amp; Data workflows built around real projects — not passive slides.</p>` +
+                        `<ul><li>Live project portfolios &amp; interview prep</li><li>Weekly AI &amp; Digital Career Playbooks at <a href="https://nerdit.in/blog">nerdit.in</a></li><li>Need guidance? Just hit Reply to reach us directly</li></ul>` +
+                        `<p><a href="https://nerdit.in" style="display:inline-block;background:#0f766e;color:#ffffff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:700;">Explore Courses at NERDIT.in</a></p>`,
+                      );
+                    } else if (brand.id === 'futurevision') {
+                      setCampSubject('New Batch Alert: Python, Full-Stack & AI Courses in Surat — Future Vision');
+                      setCampPreheader('Book your free demo class across Vesu, Citylight & Pal — Future Vision Computers');
+                      setCampHtml(
+                        `<p>Hello,</p>` +
+                        `<p>Admissions are open for new small-group practical batches at <strong>Future Vision Computers Institute</strong> across <strong>Vesu, Citylight &amp; Pal (Surat)</strong>.</p>` +
+                        `<ul><li>Python, Agentic AI, Full-Stack Web &amp; Tally / Digital Marketing</li><li>1-on-1 mentorship &amp; real-world capstone projects</li><li>Reply to this email or book a free career counselling demo</li></ul>` +
+                        `<p><a href="https://futurevisioncomputers.com" style="display:inline-block;background:#b91c1c;color:#ffffff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:700;">Book Your Demo at futurevisioncomputers.com</a></p>`,
+                      );
+                    } else {
+                      setCampSubject(`Fresh Arrivals & Updates from ${brand.name}`);
+                      setCampPreheader(`Explore the latest updates from ${brand.name}`);
+                      setCampHtml(
+                        `<p>Hello,</p><p>Discover our latest collections and updates from <strong>${brand.name}</strong>.</p>` +
+                        `<p><a href="${brand.website || 'https://futurevisioncomputers.com'}" style="display:inline-block;background:#0f172a;color:#ffffff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:700;">Visit ${brand.name}</a></p>`,
+                      );
+                    }
+                  }}
+                  className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-teal-900 hover:bg-teal-100"
+                >
+                  Load {brand.id === 'nerdit' ? 'NERDIT Promo Template' : brand.id === 'futurevision' ? 'Future Vision Promo Template' : 'Promo Template'}
+                </button>
+              </div>
               <input
                 type="text"
                 aria-label="Campaign subject"

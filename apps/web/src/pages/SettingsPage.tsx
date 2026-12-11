@@ -129,6 +129,8 @@ export default function SettingsPage() {
   const [smtpPort, setSmtpPort] = useState('465');
   const [smtpUser, setSmtpUser] = useState('');
   const [smtpPass, setSmtpPass] = useState('');
+  const [signatureHtml, setSignatureHtml] = useState('');
+  const [applyToAllBrands, setApplyToAllBrands] = useState(false);
   const [weeklyDigestOn, setWeeklyDigestOn] = useState(true);
   const [dailyDigestOn, setDailyDigestOn] = useState(false);
   const [monthlyReportOn, setMonthlyReportOn] = useState(true);
@@ -146,6 +148,8 @@ export default function SettingsPage() {
   const [paCurrency, setPaCurrency] = useState('INR');
   const [paTargetCpa, setPaTargetCpa] = useState('');
   const [paWasteMin, setPaWasteMin] = useState('500');
+  const [paClearMetaTok, setPaClearMetaTok] = useState(false);
+  const [paClearGadsTok, setPaClearGadsTok] = useState(false);
   const [paSaving, setPaSaving] = useState(false);
 
   // System CLI bridge state
@@ -210,6 +214,8 @@ export default function SettingsPage() {
     setSmtpPort(String(brand.mailConfig?.smtpPort ?? 465));
     setSmtpUser(brand.mailConfig?.smtpUser ?? '');
     setSmtpPass('');
+    setSignatureHtml(brand.mailConfig?.signatureHtml ?? '');
+    setApplyToAllBrands(false);
     setWeeklyDigestOn(brand.mailConfig?.weeklyReportEnabled ?? true);
     setDailyDigestOn(brand.mailConfig?.dailyDigestEnabled ?? false);
     setMonthlyReportOn(brand.mailConfig?.monthlyReportEnabled ?? true);
@@ -223,6 +229,8 @@ export default function SettingsPage() {
     setPaCurrency(brand.paidAnalytics?.currency ?? 'INR');
     setPaTargetCpa(brand.paidAnalytics?.targetCpa ? String(brand.paidAnalytics.targetCpa) : '');
     setPaWasteMin(String(brand.paidAnalytics?.wasteMinSpend ?? 500));
+    setPaClearMetaTok(false);
+    setPaClearGadsTok(false);
     setSheetInput(brand.googleWorkspace?.spreadsheetUrl || brand.googleWorkspace?.spreadsheetId || '');
     setDriveInput(brand.googleWorkspace?.driveFolderUrl || brand.googleWorkspace?.driveFolderId || '');
     setGwRefreshToken('');
@@ -365,15 +373,21 @@ export default function SettingsPage() {
               smtpPort: Number(smtpPort) || 465,
               smtpUser,
               smtpPass,
+              ...(signatureHtml.trim() ? { signatureHtml: signatureHtml.trim() } : { signatureHtml: '' }),
+              applyToAllBrands,
               weeklyReportEnabled: weeklyDigestOn,
               dailyDigestEnabled: dailyDigestOn,
               monthlyReportEnabled: monthlyReportOn,
             }
-          : {}),
+          : { signatureHtml: signatureHtml.trim() }),
       });
       setApiKey('');
       setSmtpPass('');
-      showToast({ message: `Saved ${recipients.length} client report email(s) & domain mail settings.` });
+      showToast({
+        message: applyToAllBrands
+          ? `Saved ${recipients.length} recipient(s) & applied domain mail settings across all active brands.`
+          : `Saved ${recipients.length} client report email(s) & domain mail settings.`,
+      });
     } catch (err) {
       setSettingsErr(err instanceof Error ? err.message : 'Failed to save email settings.');
     } finally {
@@ -1328,19 +1342,55 @@ export default function SettingsPage() {
               className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
             >
               <option value="none">Keep existing server config / Recipients only</option>
-              <option value="godaddy_smtp">GoDaddy Domain SMTP (smtpout.secureserver.net:465 — Future Vision Domain)</option>
+              <option value="godaddy_smtp">GoDaddy / Titan Domain SMTP (smtp.titan.email or smtpout.secureserver.net)</option>
               <option value="resend">Resend API (requires Resend SPF + DKIM in DNS)</option>
               <option value="webhook">Custom HTTPS Webhook (Make / Zapier / Apps Script)</option>
             </select>
           </Field>
 
           {emailMode === 'godaddy_smtp' && (
-            <div className="grid gap-4 sm:grid-cols-2 rounded-2xl border border-stone-200 bg-stone-50 p-4">
+            <div className="space-y-4 rounded-2xl border border-stone-200 bg-stone-50 p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">Quick SMTP Presets:</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSmtpHost('smtp.titan.email');
+                    setSmtpPort('465');
+                    if (!replyTo) setReplyTo('siddhuparakh2006@gmail.com');
+                    if (brand.id === 'futurevision' && !smtpUser) {
+                      setSmtpUser('reports@futurevisioncomputers.com');
+                      setFromEmail('reports@futurevisioncomputers.com');
+                    } else if (brand.id === 'nerdit' && !smtpUser) {
+                      setSmtpUser('admin@nerdit.in');
+                      setFromEmail('admin@nerdit.in');
+                    }
+                  }}
+                  className="rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1 text-xs font-bold text-sky-900 hover:bg-sky-100"
+                >
+                  Titan Mail (`smtp.titan.email:465`)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSmtpHost('smtpout.secureserver.net');
+                    setSmtpPort('465');
+                    if (!replyTo) setReplyTo('siddhuparakh2006@gmail.com');
+                  }}
+                  className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-stone-100"
+                >
+                  GoDaddy Relay (`smtpout.secureserver.net:465`)
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-600">
+                Using Titan Webmail (`secureserver.titan.email`)? Turn on <strong>Third-party app access</strong> in Titan Settings &rarr; Preferences so SMTP login succeeds.
+              </p>
+              <div className="grid gap-4 sm:grid-cols-2">
               <Field label="SMTP Host" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
                 <input
                   value={smtpHost}
                   onChange={(e) => setSmtpHost(e.target.value)}
-                  placeholder="smtpout.secureserver.net"
+                  placeholder="smtp.titan.email"
                   className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
                 />
               </Field>
@@ -1360,7 +1410,7 @@ export default function SettingsPage() {
                     setSmtpUser(e.target.value);
                     if (!fromEmail) setFromEmail(e.target.value);
                   }}
-                  placeholder="info@futurevisioncomputers.com"
+                  placeholder={brand.id === 'nerdit' ? 'admin@nerdit.in' : 'reports@futurevisioncomputers.com'}
                   className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
                 />
               </Field>
@@ -1373,6 +1423,7 @@ export default function SettingsPage() {
                   className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
                 />
               </Field>
+              </div>
             </div>
           )}
 
@@ -1411,7 +1462,7 @@ export default function SettingsPage() {
               <Field label="Reply-To Email (optional)" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
                 <input
                   type="email"
-                  placeholder="support@futurevisioncomputers.com"
+                  placeholder="siddhuparakh2006@gmail.com"
                   value={replyTo}
                   onChange={(e) => setReplyTo(e.target.value)}
                   className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5"
@@ -1419,6 +1470,42 @@ export default function SettingsPage() {
               </Field>
             </div>
           )}
+
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                Custom Email Signature (HTML — appended to Reports &amp; Promo Mail)
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  const accent = brand.creative?.primaryColor || '#0f766e';
+                  const site = brand.website || 'https://futurevisioncomputers.com';
+                  const branches = brand.branches || 'Surat · Vesu · Citylight · Pal';
+                  const contactMail = fromEmail || (brand.id === 'nerdit' ? 'admin@nerdit.in' : 'reports@futurevisioncomputers.com');
+                  setSignatureHtml(
+                    `<table cellpadding="0" cellspacing="0" style="font-family:Arial,sans-serif;font-size:13px;color:#0f172a;border-left:4px solid ${accent};padding-left:12px;">` +
+                      `<tr><td><strong style="font-size:15px;color:${accent};">${brand.name}</strong><br/>` +
+                      `<span style="color:#475569;">${branches}</span><br/>` +
+                      `<a href="${site}" style="color:${accent};font-weight:700;text-decoration:none;">${site.replace(/^https?:\/\//, '')}</a> · ` +
+                      `<a href="mailto:${replyTo || contactMail}" style="color:#334155;text-decoration:none;">${replyTo || contactMail}</a>` +
+                      `</td></tr></table>`,
+                  );
+                }}
+                className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-xs font-bold text-teal-900 hover:bg-teal-100"
+              >
+                Load Brand Signature Template
+              </button>
+            </div>
+            <textarea
+              rows={4}
+              aria-label="Custom Email Signature HTML"
+              value={signatureHtml}
+              onChange={(e) => setSignatureHtml(e.target.value)}
+              placeholder="Paste custom HTML signature or click 'Load Brand Signature Template' above..."
+              className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-xs font-mono"
+            />
+          </div>
 
           {(emailMode === 'resend' || emailMode === 'webhook') && (
             <Field
@@ -1455,6 +1542,17 @@ export default function SettingsPage() {
               />
               <span>Send 1st-of-month Full Client ROI Snapshot Report</span>
             </label>
+            {emailMode !== 'none' && (
+              <label className="flex items-center gap-2 pt-1 border-t border-stone-200">
+                <input
+                  type="checkbox"
+                  checked={applyToAllBrands}
+                  onChange={(e) => setApplyToAllBrands(e.target.checked)}
+                  className="h-4 w-4 accent-teal-700"
+                />
+                <span>Also apply this SMTP / Mail channel &amp; Reply-To to all active brands (for automated Reports)</span>
+              </label>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -1497,20 +1595,28 @@ export default function SettingsPage() {
             setPaSaving(true);
             setSettingsErr('');
             try {
+              const cleanCurrency = (paCurrency.trim() || 'INR').toUpperCase();
+              if (!/^[A-Z]{3}$/.test(cleanCurrency)) {
+                throw new Error('Currency must be a 3-letter ISO code (e.g. INR, USD).');
+              }
               await savePaidAnalyticsConfig(brand.id, {
                 metaAdAccountId: paMetaActId.trim(),
                 ...(paMetaTok.trim() ? { metaAccessToken: paMetaTok.trim() } : {}),
+                ...(paClearMetaTok ? { clearMetaAccessToken: true } : {}),
                 ga4PropertyId: paGa4Id.trim(),
                 gtmContainerId: paGtmId.trim(),
                 gtmContainerPath: paGtmPath.trim(),
                 googleAdsCustomerId: paGadsCustId.trim(),
                 ...(paGadsDevTok.trim() ? { googleAdsDeveloperToken: paGadsDevTok.trim() } : {}),
-                currency: paCurrency.trim() || 'INR',
-                ...(paTargetCpa.trim() ? { targetCpa: Number(paTargetCpa) } : {}),
+                ...(paClearGadsTok ? { clearGoogleAdsDeveloperToken: true } : {}),
+                currency: cleanCurrency,
+                targetCpa: paTargetCpa.trim() ? Number(paTargetCpa) : null,
                 wasteMinSpend: Number(paWasteMin) || 500,
               });
               setPaMetaTok('');
               setPaGadsDevTok('');
+              setPaClearMetaTok(false);
+              setPaClearGadsTok(false);
               showToast({ message: `Saved Ads & Tracking config for ${brand.name}.` });
             } catch (err) {
               setSettingsErr(err instanceof Error ? err.message : 'Failed to save Ads & Tracking settings.');
@@ -1543,11 +1649,25 @@ export default function SettingsPage() {
             <Field label="Meta Ads Token (`ads_read` — blank uses FB Page token)" helpId="settings.emailSecret" showHelpIcons={showHelpIcons}>
               <input
                 type="password"
-                placeholder="Optional System User token with ads_read"
+                placeholder="Optional User / System User token with ads_read"
                 value={paMetaTok}
-                onChange={(e) => setPaMetaTok(e.target.value)}
+                onChange={(e) => {
+                  setPaMetaTok(e.target.value);
+                  if (e.target.value) setPaClearMetaTok(false);
+                }}
                 className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
               />
+              {brand.paidAnalytics?.metaConnected && (
+                <label className="mt-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-rose-700">
+                  <input
+                    type="checkbox"
+                    checked={paClearMetaTok}
+                    onChange={(e) => setPaClearMetaTok(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-rose-600"
+                  />
+                  <span>Remove saved Meta Ads token on save</span>
+                </label>
+              )}
             </Field>
             <Field label="GA4 Property ID" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
               <input
@@ -1586,11 +1706,25 @@ export default function SettingsPage() {
             <Field label="Google Ads Developer Token (optional)" helpId="settings.emailSecret" showHelpIcons={showHelpIcons}>
               <input
                 type="password"
-                placeholder="Paste Google Ads Developer Token"
+                placeholder="Paste Google Ads Developer Token (needs Basic access for live accounts)"
                 value={paGadsDevTok}
-                onChange={(e) => setPaGadsDevTok(e.target.value)}
+                onChange={(e) => {
+                  setPaGadsDevTok(e.target.value);
+                  if (e.target.value) setPaClearGadsTok(false);
+                }}
                 className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
               />
+              {brand.paidAnalytics?.googleAdsConnected && (
+                <label className="mt-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-rose-700">
+                  <input
+                    type="checkbox"
+                    checked={paClearGadsTok}
+                    onChange={(e) => setPaClearGadsTok(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-rose-600"
+                  />
+                  <span>Remove saved Google Ads developer token on save</span>
+                </label>
+              )}
             </Field>
             <Field label="Currency & Target CPA / Waste Threshold" helpId="settings.emailFrom" showHelpIcons={showHelpIcons}>
               <div className="grid grid-cols-3 gap-2">

@@ -75,6 +75,7 @@ import {
   cloudListMailData,
   cloudMarkManualPosted,
   cloudProvisionGoogleSheet,
+  cloudGetPaidAnalyticsReports,
   cloudPublishArticleToSite,
   cloudPublishPostNow,
   cloudResolveStartedPlatform,
@@ -391,6 +392,7 @@ interface StudioContextValue {
   toggleSubscriberStatus: (brandId: string, subscriberId: string, status: 'subscribed' | 'unsubscribed') => Promise<void>;
   sendNewsletterCampaign: (brandId: string, input: { subject: string; preheader?: string; htmlBody: string; tagFilter?: string }) => Promise<{ campaign: MailCampaign; errors: string[] }>;
   savePaidAnalyticsConfig: (brandId: string, input: PaidAnalyticsSaveInput) => Promise<PaidAnalyticsConfig>;
+  loadPaidAnalyticsReports: (brandId: string) => Promise<{ audit: TrackingAuditResult | null; snapshot: PaidPerformanceSnapshot | null }>;
   runTrackingAudit: (brandId: string) => Promise<TrackingAuditResult>;
   syncPaidAnalytics: (brandId: string, periodDays?: 7 | 30 | 90) => Promise<PaidPerformanceSnapshot>;
   saveGoogleWorkspaceConfig: (
@@ -1720,39 +1722,67 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       .filter((r) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r));
     if (isFirebaseConfigured) {
       const res = await cloudSaveReportEmailConfig(brandId, { ...input, ...(input.recipients ? { recipients: cleanRecipients } : {}) });
+      const appliedSet = new Set(res.appliedBrandIds?.length ? res.appliedBrandIds : [brandId]);
       setBrands((prev) =>
-        prev.map((b) =>
-          b.id === brandId
-            ? {
-                ...b,
-                ...(input.recipients ? { reportRecipients: cleanRecipients } : {}),
-                ...(res.mailConfig ? { mailConfig: res.mailConfig } : {}),
-              }
-            : b,
-        ),
+        prev.map((b) => {
+          if (b.id === brandId) {
+            return {
+              ...b,
+              ...(input.recipients ? { reportRecipients: cleanRecipients } : {}),
+              ...(res.mailConfig ? { mailConfig: res.mailConfig } : {}),
+            };
+          }
+          if (appliedSet.has(b.id) && res.mailConfig) {
+            return {
+              ...b,
+              mailConfig: {
+                ...res.mailConfig,
+                fromName: b.name || res.mailConfig.fromName,
+                ...(b.mailConfig?.signatureHtml ? { signatureHtml: b.mailConfig.signatureHtml } : {}),
+              },
+            };
+          }
+          return b;
+        }),
       );
       return;
     }
+    const patchMailConfig = input.mode
+      ? {
+          provider: input.mode,
+          fromEmail: input.fromEmail || input.smtpUser || 'info@futurevisioncomputers.com',
+          fromName: input.fromName,
+          replyTo: input.replyTo,
+          smtpUser: input.smtpUser,
+          smtpHost: input.smtpHost || 'smtpout.secureserver.net',
+          smtpPort: input.smtpPort || 465,
+          ...(input.signatureHtml !== undefined ? { signatureHtml: input.signatureHtml } : {}),
+          weeklyReportEnabled: input.weeklyReportEnabled,
+          dailyDigestEnabled: input.dailyDigestEnabled,
+          monthlyReportEnabled: input.monthlyReportEnabled,
+          configured: true,
+        }
+      : undefined;
     updateBrand(brandId, {
       ...(input.recipients ? { reportRecipients: cleanRecipients } : {}),
-      ...(input.mode
-        ? {
-            mailConfig: {
-              provider: input.mode,
-              fromEmail: input.fromEmail || input.smtpUser || 'info@futurevisioncomputers.com',
-              fromName: input.fromName,
-              replyTo: input.replyTo,
-              smtpUser: input.smtpUser,
-              smtpHost: input.smtpHost || 'smtpout.secureserver.net',
-              smtpPort: input.smtpPort || 465,
-              weeklyReportEnabled: input.weeklyReportEnabled,
-              dailyDigestEnabled: input.dailyDigestEnabled,
-              monthlyReportEnabled: input.monthlyReportEnabled,
-              configured: true,
-            },
-          }
-        : {}),
+      ...(patchMailConfig ? { mailConfig: patchMailConfig } : {}),
     });
+    if (input.applyToAllBrands && patchMailConfig) {
+      setBrands((prev) =>
+        prev.map((b) =>
+          b.id === brandId
+            ? b
+            : {
+                ...b,
+                mailConfig: {
+                  ...patchMailConfig,
+                  fromName: b.name || patchMailConfig.fromName,
+                  ...(b.mailConfig?.signatureHtml ? { signatureHtml: b.mailConfig.signatureHtml } : {}),
+                },
+              },
+        ),
+      );
+    }
   }
 
   async function testMailConfig(brandId: string, toEmail?: string) {
@@ -1818,27 +1848,57 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const prevBrand = brands.find((b) => b.id === brandId);
     const nextCfg: PaidAnalyticsConfig = {
       ...(prevBrand?.paidAnalytics ?? {}),
-      ...(input.metaAdAccountId !== undefined ? { metaAdAccountId: input.metaAdAccountId } : {}),
-      metaConnected: Boolean(input.metaAdAccountId || prevBrand?.paidAnalytics?.metaAdAccountId),
-      ...(input.googleAdsCustomerId !== undefined ? { googleAdsCustomerId: input.googleAdsCustomerId } : {}),
+      ...(input.metaAdAccountId !== undefined ? { metaAdAccountId: input.metaAdAccountId || undefined } : {}),
+      metaConnected: Boolean(
+        !input.clearMetaAccessToken &&
+          (input.metaAdAccountId !== undefined ? input.metaAdAccountId : prevBrand?.paidAnalytics?.metaAdAccountId),
+      ),
+      ...(input.googleAdsCustomerId !== undefined ? { googleAdsCustomerId: input.googleAdsCustomerId || undefined } : {}),
       googleAdsConnected: Boolean(
-        (input.googleAdsCustomerId || prevBrand?.paidAnalytics?.googleAdsCustomerId) &&
+        !input.clearGoogleAdsDeveloperToken &&
+          (input.googleAdsCustomerId !== undefined ? input.googleAdsCustomerId : prevBrand?.paidAnalytics?.googleAdsCustomerId) &&
           (input.googleAdsDeveloperToken || prevBrand?.paidAnalytics?.googleAdsConnected),
       ),
-      ...(input.ga4PropertyId !== undefined ? { ga4PropertyId: input.ga4PropertyId } : {}),
-      ga4Connected: Boolean(input.ga4PropertyId || prevBrand?.paidAnalytics?.ga4PropertyId),
-      ...(input.gtmContainerId !== undefined ? { gtmContainerId: input.gtmContainerId } : {}),
-      ...(input.gtmContainerPath !== undefined ? { gtmContainerPath: input.gtmContainerPath } : {}),
+      ...(input.ga4PropertyId !== undefined ? { ga4PropertyId: input.ga4PropertyId || undefined } : {}),
+      ga4Connected: Boolean(input.ga4PropertyId !== undefined ? input.ga4PropertyId : prevBrand?.paidAnalytics?.ga4PropertyId),
+      ...(input.gtmContainerId !== undefined ? { gtmContainerId: input.gtmContainerId || undefined } : {}),
+      ...(input.gtmContainerPath !== undefined ? { gtmContainerPath: input.gtmContainerPath || undefined } : {}),
       gtmConnected: Boolean(
-        input.gtmContainerId || input.gtmContainerPath || prevBrand?.paidAnalytics?.gtmContainerId,
+        (input.gtmContainerId !== undefined ? input.gtmContainerId : prevBrand?.paidAnalytics?.gtmContainerId) ||
+          (input.gtmContainerPath !== undefined ? input.gtmContainerPath : prevBrand?.paidAnalytics?.gtmContainerPath),
       ),
       currency: input.currency || prevBrand?.paidAnalytics?.currency || 'INR',
-      ...(input.targetCpa ? { targetCpa: input.targetCpa } : {}),
-      wasteMinSpend: input.wasteMinSpend || prevBrand?.paidAnalytics?.wasteMinSpend || 500,
+      ...(input.targetCpa === null ? { targetCpa: undefined } : input.targetCpa ? { targetCpa: input.targetCpa } : {}),
+      wasteMinSpend: input.wasteMinSpend ?? prevBrand?.paidAnalytics?.wasteMinSpend ?? 500,
       updatedAt: new Date().toISOString(),
     };
     updateBrand(brandId, { paidAnalytics: nextCfg });
     return nextCfg;
+  }
+
+  async function loadPaidAnalyticsReports(
+    brandId: string,
+  ): Promise<{ audit: TrackingAuditResult | null; snapshot: PaidPerformanceSnapshot | null }> {
+    const existing = brands.find((b) => b.id === brandId);
+    if (!isFirebaseConfigured) {
+      return {
+        audit: existing?.latestTrackingAudit ?? null,
+        snapshot: existing?.latestPaidSnapshot ?? null,
+      };
+    }
+    const res = await cloudGetPaidAnalyticsReports(brandId);
+    setBrands((prev) =>
+      prev.map((b) =>
+        b.id === brandId
+          ? {
+              ...b,
+              ...(res.audit ? { latestTrackingAudit: res.audit } : {}),
+              ...(res.snapshot ? { latestPaidSnapshot: res.snapshot } : {}),
+            }
+          : b,
+      ),
+    );
+    return res;
   }
 
   async function runTrackingAudit(brandId: string): Promise<TrackingAuditResult> {
@@ -2595,6 +2655,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         toggleSubscriberStatus,
         sendNewsletterCampaign,
         savePaidAnalyticsConfig,
+        loadPaidAnalyticsReports,
         runTrackingAudit,
         syncPaidAnalytics,
         saveGoogleWorkspaceConfig,

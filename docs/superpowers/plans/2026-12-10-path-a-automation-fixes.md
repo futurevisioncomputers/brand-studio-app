@@ -87,6 +87,59 @@ Fixes 1–19 checked in code. 2–10 and 12–19 are done. Fix 1 is half done (b
 24. **The app's name appears in client posts.** The fallback captions in `generateAutomatedCampaignContent` add `#BrandStudio` and "curated by …". Remove both.
 25. **"Logged in the catalog" is not "fresh".** `validateCanvaPackManifest` accepts any template ID already in `canva-template-catalog.md`, including old ones. Read the catalog before the job starts and require every pack template ID to be new since then.
 
+## Found in the fifth review (2026-12-11, 10:55 IST, commits fa4fa94 and 10962be)
+
+Fixes 20–25 checked in code and done. Tests: shared 17, web 25, functions 24, CLI Bridge 4; type checks clean. No key is committed, and nothing reads NERDIT data. The new web screens are not live yet.
+
+26. **Remove Telegraph and Medium from article sites.**
+    - Telegraph posts are anonymous (the token is auto-created), and the site is widely used for spam. The help text "indexed editorial backlink" is not true.
+    - Medium issues no new tokens.
+    - Make Dev.to, Hashnode and GitHub Gist a choice only for tech brands (NerdIT, FV).
+    - See `docs/research/2026-12-11-marketing-suggestions.md` §2–3.
+27. **The NVIDIA fallback costs posting time.**
+    - The owner approved reusing NERDIT's NVIDIA key on 2026-12-11. The same key is already in `systemSecrets/nvidia`.
+    - It tries up to 5 models at 25 s each, so one generation can use about 2 minutes of the 7-minute scheduler budget. Large free models rarely answer in 25 s: NERDIT saw about 5 minutes, then HTTP 502.
+    - Fix, inside the scheduler: try at most 2 fast models, stop when less than 2 minutes of budget remain, and leave the item for the next run.
+28. **Newsletter sends can stop halfway and then double-send.**
+    - `dispatchNewsletterToSubscribers` opens a new SMTP connection for each email and keeps no record of who already got it. 200 emails can approach the 300 s limit of `insightsApi`; after a timeout, a resend mails everyone again.
+    - Fix: reuse one pooled transporter. Record each sent subscriber under the campaign (`mailCampaigns/{id}/sent/{subId}`). Send in chunks (for example 50 per scheduler run) and skip anyone already sent.
+29. **Opening the unsubscribe link unsubscribes at once.** Office mail-security scanners open links in emails, which would unsubscribe real readers.
+    - GET should show an "Unsubscribe" button.
+    - Only POST (Gmail and Yahoo one-click, RFC 8058) or that button should unsubscribe.
+30. **Record consent on import.** "Add or import subscriber emails" should require a tick ("These people agreed to get email from {brand}") and store `consentSource` and `consentAt` on each subscriber. India's DPDP rules need specific consent for marketing mail.
+31. **GoDaddy mailbox limits.**
+    - Reports and newsletters share one GoDaddy mailbox. A daily total above its sending limit can get the mailbox blocked.
+    - Add a per-brand daily cap across all mail.
+    - Send bulk newsletters through Brevo or Amazon SES on a subdomain, for example `news.futurevisioncomputers.com`, with SPF and DKIM records added first. The domain's DMARC policy is `p=reject`.
+
+## Found in the sixth review (2026-12-11, 11:20 IST, commit 67c67cf: paid ads, GA4, GTM and tracking audit)
+
+Fine: all 3 new actions check permissions with `requireAction`. Secrets go to `integrationSecrets/paidAnalytics` (deny-all rule). The summary sent to browsers holds only IDs and connected flags. Meta and Google Ads errors are masked. Customer IDs are cut to digits, and GA4 and Meta IDs are URL-encoded. Tests pass (shared 18, web 25, functions 25, CLI Bridge 4), type checks are clean and the build succeeds.
+
+32. **Google Ads API v18 no longer exists.** `fetchGoogleAdsPerformance` calls `googleads.googleapis.com/v18`. Google retires each version about a year after release (v22 was retired on 7 Oct 2026; v26 is current), so every Google Ads call will fail. Use the current version, keep it in one constant, and add a test that catches a retired version.
+33. **The website-scan safety check can be bypassed.** `assertSafePublicWebsiteUrl` checks only the hostname text:
+    - `fetch` follows redirects without checking each new address.
+    - Domains that point to private addresses pass.
+    - `[::1]` passes (`URL.hostname` keeps the brackets).
+    - `0.0.0.0`, `100.64.0.0/10` and the rest of `169.254.0.0/16` are not blocked.
+    - Impact today is limited: Cloud Functions has no private network, the metadata server needs the `Metadata-Flavor` header, and only brand editors can set the website.
+    - Fix:
+      - use `redirect: 'manual'` and re-check each hop (at most 3);
+      - resolve DNS and block private, loopback, link-local and CGNAT ranges, IPv4 and IPv6;
+      - cap the response body at 2 MB.
+34. **The GTM path pattern is not anchored.** `/^accounts\/[^/]+\/containers\/[^/]+/` accepts `accounts/1/containers/2/../../../drive/v3/files`. That sends the owner's Google token to another Google API (only a count comes back, and setting it needs `manage_connections`). Use `^accounts/\d+/containers/\d+$`.
+35. **A missing permission looks like "no tracking".** GA4 and GTM errors are swallowed (`catch {}`), so the audit reports "no key events / no tags" when the token simply lacks `analytics.readonly` or `tagmanager.readonly`. Record "not permitted (missing scope)" and show it in the scorecard.
+36. **Saved ad tokens cannot be removed.** An empty field is left out, and `set(..., { merge: true })` keeps the old value. Add a "Disconnect" action that deletes the fields with `FieldValue.delete()`.
+37. **Large snapshots sit on the brand document.**
+    - `latestPaidSnapshot` and `latestTrackingAudit` are written to `brands/{id}`, which every open screen listens to. Each sync re-sends the whole snapshot to every open app: more Firestore reads and egress, the same pattern as the September bill.
+    - Posters can also see ad spend.
+    - Move them to `brands/{id}/analytics/paid` and `brands/{id}/analytics/audit`, readable only by roles with `view_reports`.
+38. **Every sync reads all enquiries.** `sync-paid-analytics` loads every enquiry the brand has ever had. Query only `createdAt >= now − periodDays`.
+39. **Minor.**
+    - Accept `currency` only as 3 letters; refuse a negative `targetCpa`.
+    - The Meta fallback to the Facebook Page token rarely has `ads_read` on the ad account. Show a clear "needs ads_read on act_…" message.
+    - Tell the owner that a Google Ads developer token needs Basic access approval before it can read real (non-test) accounts.
+
 ## Done when
 
 - A Sheet brief row on a test brand ends up as a pending post whose picture or Reel came from a **fresh, logged** Canva template, with media in Firebase Storage (for posting) and a copy in Drive.

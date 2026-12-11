@@ -827,6 +827,8 @@ export interface ReportEmailInput {
   smtpPort?: number;
   smtpUser?: string;
   smtpPass?: string;
+  signatureHtml?: string;
+  applyToAllBrands?: boolean;
   weeklyReportEnabled?: boolean;
   dailyDigestEnabled?: boolean;
   monthlyReportEnabled?: boolean;
@@ -835,7 +837,7 @@ export interface ReportEmailInput {
 export async function cloudSaveReportEmailConfig(
   brandId: string,
   input: ReportEmailInput,
-): Promise<{ recipientsCount?: number; mode?: string; mailConfig?: BrandProfile['mailConfig'] }> {
+): Promise<{ recipientsCount?: number; mode?: string; mailConfig?: BrandProfile['mailConfig']; appliedBrandIds?: string[] }> {
   return callCloudFunction('insightsApi', {
     action: 'set-report-email-config',
     brandId,
@@ -910,9 +912,21 @@ export interface PaidAnalyticsSaveInput {
   googleRefreshToken?: string;
   googleClientId?: string;
   googleClientSecret?: string;
+  clearMetaAccessToken?: boolean;
+  clearGoogleAdsDeveloperToken?: boolean;
+  clearGoogleRefreshToken?: boolean;
   currency?: string;
-  targetCpa?: number;
+  targetCpa?: number | null;
   wasteMinSpend?: number;
+}
+
+export async function cloudGetPaidAnalyticsReports(
+  brandId: string,
+): Promise<{ audit: TrackingAuditResult | null; snapshot: PaidPerformanceSnapshot | null }> {
+  return callCloudFunction('insightsApi', {
+    action: 'get-paid-analytics-reports',
+    brandId,
+  });
 }
 
 export async function cloudSavePaidAnalyticsConfig(

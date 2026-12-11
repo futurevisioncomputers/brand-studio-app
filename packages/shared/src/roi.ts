@@ -717,6 +717,8 @@ export function analyzeWebsiteTrackingHtml(
   opts: {
     ga4ApiKeyEvents?: number;
     gtmTagCount?: number;
+    ga4PermissionError?: string;
+    gtmPermissionError?: string;
     nowIso?: string;
   } = {},
 ): TrackingAuditResult {
@@ -805,7 +807,16 @@ export function analyzeWebsiteTrackingHtml(
     },
   ];
 
-  if (typeof opts.ga4ApiKeyEvents === 'number') {
+  if (opts.ga4PermissionError) {
+    checks.push({
+      id: 'ga4_key_events',
+      label: 'GA4 Key Events Configured (API)',
+      passed: false,
+      detectedValue: 'permission_missing',
+      severity: 'critical',
+      detail: opts.ga4PermissionError,
+    });
+  } else if (typeof opts.ga4ApiKeyEvents === 'number') {
     checks.push({
       id: 'ga4_key_events',
       label: 'GA4 Key Events Configured (API)',
@@ -819,7 +830,16 @@ export function analyzeWebsiteTrackingHtml(
     });
   }
 
-  if (typeof opts.gtmTagCount === 'number') {
+  if (opts.gtmPermissionError) {
+    checks.push({
+      id: 'gtm_live_tags',
+      label: 'GTM Published Container Tags (API)',
+      passed: false,
+      detectedValue: 'permission_missing',
+      severity: 'recommended',
+      detail: opts.gtmPermissionError,
+    });
+  } else if (typeof opts.gtmTagCount === 'number') {
     checks.push({
       id: 'gtm_live_tags',
       label: 'GTM Published Container Tags (API)',

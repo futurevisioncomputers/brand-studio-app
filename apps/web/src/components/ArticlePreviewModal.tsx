@@ -192,6 +192,46 @@ export default function ArticlePreviewModal({
                     </ul>
                   );
                 }
+                if (block.type === 'ol') {
+                  return (
+                    <ol key={i} className="list-decimal space-y-1.5 pl-5 text-slate-700">
+                      {block.items.map((item, j) => (
+                        <li key={j}>{renderInlineMarkdown(item)}</li>
+                      ))}
+                    </ol>
+                  );
+                }
+                if (block.type === 'blockquote') {
+                  return (
+                    <blockquote key={i} className="rounded-xl border-l-4 border-teal-600 bg-teal-50/70 px-4 py-2.5 text-slate-700">
+                      {renderInlineMarkdown(block.text)}
+                    </blockquote>
+                  );
+                }
+                if (block.type === 'table') {
+                  return (
+                    <div key={i} className="overflow-x-auto rounded-xl border border-stone-200">
+                      <table className="w-full border-collapse text-left text-xs">
+                        <thead className="bg-stone-100 text-slate-900">
+                          <tr>
+                            {block.headers.map((h, j) => (
+                              <th key={j} className="border-b border-stone-200 px-3 py-2 font-bold">{renderInlineMarkdown(h)}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {block.rows.map((row, r) => (
+                            <tr key={r} className="border-b border-stone-100 last:border-b-0">
+                              {row.map((cell, c) => (
+                                <td key={c} className="px-3 py-2">{renderInlineMarkdown(cell)}</td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                }
                 if (block.type === 'image') {
                   return (
                     <figure key={i} className="my-3 overflow-hidden rounded-2xl border border-stone-200 bg-stone-50 p-2">
@@ -218,6 +258,30 @@ export default function ArticlePreviewModal({
                       <ul key={i} className="list-disc space-y-1 pl-5">
                         {block.items.map((item, j) => <li key={j}>{renderInlineMarkdown(item)}</li>)}
                       </ul>
+                    );
+                  }
+                  if (block.type === 'ol') {
+                    return (
+                      <ol key={i} className="list-decimal space-y-1 pl-5">
+                        {block.items.map((item, j) => <li key={j}>{renderInlineMarkdown(item)}</li>)}
+                      </ol>
+                    );
+                  }
+                  if (block.type === 'blockquote') {
+                    return (
+                      <blockquote key={i} className="border-l-4 border-teal-600 pl-3 italic text-slate-700">
+                        {renderInlineMarkdown(block.text)}
+                      </blockquote>
+                    );
+                  }
+                  if (block.type === 'table') {
+                    return (
+                      <div key={i} className="overflow-x-auto">
+                        <table className="w-full border-collapse text-xs">
+                          <thead><tr>{block.headers.map((h, j) => <th key={j} className="border-b border-stone-200 px-2 py-1 text-left font-bold">{renderInlineMarkdown(h)}</th>)}</tr></thead>
+                          <tbody>{block.rows.map((r, ri) => <tr key={ri}>{r.map((c, ci) => <td key={ci} className="border-b border-stone-100 px-2 py-1">{renderInlineMarkdown(c)}</td>)}</tr>)}</tbody>
+                        </table>
+                      </div>
                     );
                   }
                   if (block.type === 'image') {

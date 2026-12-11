@@ -71,6 +71,12 @@ service cloud.firestore {
         allow write: if false;
       }
 
+      // Paid Ads ROAS & Tracking Audit details are isolated from BrandProfile to avoid doc bloat & poster exposure.
+      match /analyticsReports/{reportId} {
+        allow read: if roleForBrand(brandId) in ['admin', 'manager', 'brand_manager'];
+        allow write: if false;
+      }
+
       // Comment-to-DM dedupe log (Admin-SDK only inside the 15-min scheduler).
       match /dmLog/{commentId} {
         allow read, write: if false;

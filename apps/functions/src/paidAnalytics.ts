@@ -1,3 +1,5 @@
+import dns from 'node:dns';
+import net from 'node:net';
 import {
   analyzeWebsiteTrackingHtml,
   computeBlendedPaidSummary,
@@ -11,6 +13,22 @@ import {
 } from '@brand-studio/shared';
 import { FACEBOOK_GRAPH, type FetchLike } from './livePublisher';
 import { resolveGoogleWorkspaceAccessToken, type GoogleWorkspaceSecret } from './googleWorkspace';
+
+export const GOOGLE_ADS_API_VERSION = 'v26';
+
+export type DnsLookupFn = (hostname: string) => Promise<{ address: string; family: number }[]>;
+
+const GTM_CONTAINER_PATH_RE = /^accounts\/\d{1,20}\/containers\/\d{1,20}$/;
+
+/** Strictly normalizes & validates a GTM API path (`accounts/<id>/containers/<id>`). */
+export function normalizeGtmContainerPath(raw?: string): string {
+  const clean = String(raw || '').replace(/^\/+/, '').trim();
+  if (!clean) return '';
+  if (!GTM_CONTAINER_PATH_RE.test(clean)) {
+    throw new Error('Invalid GTM Container API Path. Expected format: accounts/123456/containers/789012');
+  }
+  return clean;
+}
 
 export interface PaidAnalyticsSecret {
   metaAdAccountId?: string;
@@ -53,7 +71,40 @@ async function readJsonSafe(res: Response): Promise<Record<string, unknown>> {
   }
 }
 
-/** Ensures only public HTTPS websites are scanned by the Conversion Tracking Auditor (SSRF guard). */
+/** Returns true for loopback, RFC1918 private, link-local, metadata, CGNAT, or reserved IPs. */
+export function isPrivateOrReservedIp(ipRaw: string): boolean {
+  const cleaned = String(ipRaw || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!cleaned) return true;
+  if (cleaned.startsWith('::ffff:')) {
+    return isPrivateOrReservedIp(cleaned.slice('::ffff:'.length));
+  }
+  const ipKind = net.isIP(cleaned);
+  if (ipKind === 4) {
+    const parts = cleaned.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64/10
+    if (a === 169 && b === 254) return true; // Link-local & cloud metadata 169.254.169.254
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 0 && (parts[2] === 0 || parts[2] === 2)) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (ipKind === 6) {
+    if (cleaned === '::' || cleaned === '::1') return true;
+    const firstHextet = cleaned.split(':')[0] || '';
+    if (/^(fc|fd)/i.test(firstHextet)) return true; // Unique Local Address fc00::/7
+    if (/^fe[89ab]/i.test(firstHextet)) return true; // Link-local fe80::/10
+    if (/^ff/i.test(firstHextet)) return true; // Multicast
+    return false;
+  }
+  return true;
+}
+
+/** Ensures only public HTTP(S) websites without internal hostnames, credentials, or private IPs are scanned. */
 export function assertSafePublicWebsiteUrl(rawUrl: string): string {
   const clean = String(rawUrl || '').trim();
   if (!clean) throw new Error('Brand website URL is required to run a tracking audit.');
@@ -67,21 +118,83 @@ export function assertSafePublicWebsiteUrl(rawUrl: string): string {
   if (!['https:', 'http:'].includes(parsed.protocol)) {
     throw new Error('Website URL must use http:// or https://.');
   }
-  const host = parsed.hostname.toLowerCase();
+  if (parsed.username || parsed.password) {
+    throw new Error('Website URL cannot contain embedded credentials.');
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (
+    !host ||
     host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '::1' ||
-    host === '169.254.169.254' ||
+    host.endsWith('.localhost') ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
-    /^10\.\d+\.\d+\.\d+$/.test(host) ||
-    /^192\.168\.\d+\.\d+$/.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(host)
+    (net.isIP(host) !== 0 && isPrivateOrReservedIp(host))
   ) {
-    throw new Error('Private or internal hostnames cannot be scanned.');
+    throw new Error('Private or internal hostnames/IPs cannot be scanned.');
   }
   return parsed.toString();
+}
+
+async function resolveAndValidatePublicUrl(urlStr: string, lookupFn?: DnsLookupFn): Promise<string> {
+  const safeUrl = assertSafePublicWebsiteUrl(urlStr);
+  const parsed = new URL(safeUrl);
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(host) === 0) {
+    const resolveHosts: DnsLookupFn =
+      lookupFn ?? (async (h: string) => dns.promises.lookup(h, { all: true }));
+    const records = await resolveHosts(host);
+    if (!records || records.length === 0) {
+      throw new Error(`Website hostname ${host} did not resolve to any public IP.`);
+    }
+    for (const rec of records) {
+      if (isPrivateOrReservedIp(rec.address)) {
+        throw new Error(`Blocked website scan: ${host} resolves to private/internal IP.`);
+      }
+    }
+  }
+  return safeUrl;
+}
+
+async function fetchPublicWebsiteHtmlSafely(
+  initialUrl: string,
+  f: FetchLike,
+  lookupFn?: DnsLookupFn,
+): Promise<{ finalUrl: string; html: string }> {
+  let currentUrl = await resolveAndValidatePublicUrl(initialUrl, lookupFn);
+  const maxRedirects = 3;
+  const maxBytes = 2 * 1024 * 1024;
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = setTimeout(() => ctrl?.abort(), 12_000);
+    try {
+      const pageRes = await f(currentUrl, {
+        headers: { 'User-Agent': 'BrandStudio-TrackingAudit/1.0' },
+        redirect: 'manual',
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+      });
+      if (pageRes.status >= 300 && pageRes.status < 400) {
+        const location = pageRes.headers?.get?.('location') || '';
+        if (!location || hop === maxRedirects) {
+          throw new Error(`Website returned too many redirects while scanning ${currentUrl}.`);
+        }
+        const nextCandidate = new URL(location, currentUrl).toString();
+        currentUrl = await resolveAndValidatePublicUrl(nextCandidate, lookupFn);
+        continue;
+      }
+      if (!pageRes.ok) {
+        throw new Error(`Website returned HTTP ${pageRes.status} while scanning ${currentUrl}.`);
+      }
+      const contentLen = Number(pageRes.headers?.get?.('content-length') || 0);
+      if (contentLen > maxBytes) {
+        throw new Error('Website HTML exceeded 2MB scan safety limit.');
+      }
+      const rawHtml = await pageRes.text();
+      return { finalUrl: currentUrl, html: rawHtml.slice(0, maxBytes) };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error('Website redirect loop exceeded safety limit.');
 }
 
 export function maskPaidAnalyticsSummary(
@@ -159,73 +272,93 @@ export async function runLiveConversionTrackingAudit(
     googleWorkspaceFallback?: GoogleWorkspaceSecret | null;
     onPaidGoogleRefresh?: (patch: Partial<PaidAnalyticsSecret>) => Promise<void>;
     fetch?: FetchLike;
+    lookup?: DnsLookupFn;
     nowIso?: string;
   } = {},
 ): Promise<TrackingAuditResult> {
   const f = opts.fetch ?? fetch;
-  const targetUrl = assertSafePublicWebsiteUrl(brand.website);
-  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = setTimeout(() => ctrl?.abort(), 12_000);
-  let html = '';
-  try {
-    const pageRes = await f(targetUrl, {
-      headers: { 'User-Agent': 'BrandStudio-TrackingAudit/1.0' },
-      ...(ctrl ? { signal: ctrl.signal } : {}),
-    });
-    if (!pageRes.ok) {
-      throw new Error(`Website returned HTTP ${pageRes.status} while scanning ${targetUrl}.`);
-    }
-    html = await pageRes.text();
-  } finally {
-    clearTimeout(timer);
-  }
+  const { finalUrl: targetUrl, html } = await fetchPublicWebsiteHtmlSafely(brand.website, f, opts.lookup);
 
   let ga4ApiKeyEvents: number | undefined;
   let gtmTagCount: number | undefined;
+  let ga4PermissionError: string | undefined;
+  let gtmPermissionError: string | undefined;
+
+  let googleTokenError = '';
   const googleToken = await resolvePaidGoogleToken(
     opts.secret ?? null,
     opts.googleWorkspaceFallback ?? null,
     f,
     opts.onPaidGoogleRefresh,
-  ).catch(() => null);
+  ).catch((err) => {
+    googleTokenError = err instanceof Error ? err.message : 'Google OAuth token unavailable.';
+    return null;
+  });
 
   const ga4Prop = (opts.secret?.ga4PropertyId || brand.paidAnalytics?.ga4PropertyId || '').replace(/^properties\//, '').trim();
-  if (googleToken && ga4Prop) {
-    try {
-      const keRes = await f(
-        `https://analyticsadmin.googleapis.com/v1beta/properties/${encodeURIComponent(ga4Prop)}/keyEvents`,
-        { headers: { Authorization: `Bearer ${googleToken}` } },
-      );
-      if (keRes.ok) {
-        const keBody = await readJsonSafe(keRes);
-        const list = Array.isArray(keBody.keyEvents) ? keBody.keyEvents : [];
-        ga4ApiKeyEvents = list.length;
+  if (ga4Prop) {
+    if (!googleToken) {
+      ga4PermissionError = googleTokenError || 'Google OAuth not connected — connect Google Analytics permission in Settings.';
+    } else {
+      try {
+        const keRes = await f(
+          `https://analyticsadmin.googleapis.com/v1beta/properties/${encodeURIComponent(ga4Prop)}/keyEvents`,
+          { headers: { Authorization: `Bearer ${googleToken}` } },
+        );
+        if (keRes.ok) {
+          const keBody = await readJsonSafe(keRes);
+          const list = Array.isArray(keBody.keyEvents) ? keBody.keyEvents : [];
+          ga4ApiKeyEvents = list.length;
+        } else if (keRes.status === 401 || keRes.status === 403) {
+          ga4PermissionError = `Google sign-in lacks Analytics permission (HTTP ${keRes.status}) — reconnect Google with analytics.readonly scope.`;
+        } else {
+          ga4PermissionError = `GA4 Admin API returned HTTP ${keRes.status} for property ${ga4Prop}.`;
+        }
+      } catch (err) {
+        ga4PermissionError = err instanceof Error ? err.message : 'GA4 Admin API lookup failed.';
       }
-    } catch {
-      // Non-fatal if analytics.readonly wasn't granted yet; HTML check still finishes cleanly.
     }
   }
 
-  const gtmPath = (opts.secret?.gtmContainerPath || brand.paidAnalytics?.gtmContainerPath || '').replace(/^\/+/, '').trim();
-  if (googleToken && gtmPath && /^accounts\/[^/]+\/containers\/[^/]+/.test(gtmPath)) {
+  const rawGtmPath = (opts.secret?.gtmContainerPath || brand.paidAnalytics?.gtmContainerPath || '').trim();
+  if (rawGtmPath) {
+    let validGtmPath = '';
     try {
-      const verRes = await f(
-        `https://www.googleapis.com/tagmanager/v2/${gtmPath}/versions:live`,
-        { headers: { Authorization: `Bearer ${googleToken}` } },
-      );
-      if (verRes.ok) {
-        const verBody = await readJsonSafe(verRes);
-        const tags = Array.isArray(verBody.tag) ? verBody.tag : [];
-        gtmTagCount = tags.length;
+      validGtmPath = normalizeGtmContainerPath(rawGtmPath);
+    } catch (err) {
+      gtmPermissionError = err instanceof Error ? err.message : 'Invalid GTM Container API Path.';
+    }
+    if (validGtmPath) {
+      if (!googleToken) {
+        gtmPermissionError = googleTokenError || 'Google OAuth not connected — connect Google Tag Manager permission in Settings.';
+      } else {
+        try {
+          const gtmUrl = new URL(`https://www.googleapis.com/tagmanager/v2/${validGtmPath}/versions:live`);
+          if (gtmUrl.hostname !== 'www.googleapis.com') {
+            throw new Error('Unexpected GTM host.');
+          }
+          const verRes = await f(gtmUrl.toString(), { headers: { Authorization: `Bearer ${googleToken}` } });
+          if (verRes.ok) {
+            const verBody = await readJsonSafe(verRes);
+            const tags = Array.isArray(verBody.tag) ? verBody.tag : [];
+            gtmTagCount = tags.length;
+          } else if (verRes.status === 401 || verRes.status === 403) {
+            gtmPermissionError = `Google sign-in lacks Tag Manager permission (HTTP ${verRes.status}) — reconnect Google with tagmanager.readonly scope.`;
+          } else {
+            gtmPermissionError = `GTM API returned HTTP ${verRes.status} for ${validGtmPath}.`;
+          }
+        } catch (err) {
+          gtmPermissionError = err instanceof Error ? err.message : 'GTM live version lookup failed.';
+        }
       }
-    } catch {
-      // Non-fatal if tagmanager.readonly wasn't granted yet.
     }
   }
 
   return analyzeWebsiteTrackingHtml(brand.id, targetUrl, html, {
     ga4ApiKeyEvents,
     gtmTagCount,
+    ga4PermissionError,
+    gtmPermissionError,
     nowIso: opts.nowIso,
   });
 }
@@ -287,8 +420,13 @@ export async function fetchMetaAdsPerformance(
   const res = await f(url);
   const body = await readJsonSafe(res);
   if (!res.ok) {
-    const errMsg = (body.error as { message?: string } | undefined)?.message || body.message || res.statusText;
-    throw new Error(maskPaidSecrets(`Meta Ads ${res.status}: ${String(errMsg || 'insights failed')}`, secret));
+    const errMsg = String((body.error as { message?: string } | undefined)?.message || body.message || res.statusText || 'insights failed');
+    const isPageOrPermError =
+      /\(#200\)|\(#10\)|ads_read|Permissions error|Page access token|Unsupported get request/i.test(errMsg);
+    const hint = isPageOrPermError
+      ? ' (Facebook Page tokens usually cannot read Ad Accounts — paste a Meta User or System User token with `ads_read` permission in Settings -> Ads & Tracking.)'
+      : '';
+    throw new Error(maskPaidSecrets(`Meta Ads ${res.status}: ${errMsg}${hint}`, secret));
   }
 
   const rows = Array.isArray(body.data) ? (body.data as Record<string, unknown>[]) : [];
@@ -408,15 +546,18 @@ export async function fetchGoogleAdsPerformance(
     headers['login-customer-id'] = secret.googleAdsLoginCustomerId.replace(/[^\d]/g, '');
   }
 
-  const res = await f(`https://googleads.googleapis.com/v18/customers/${custId}/googleAds:search`, {
+  const res = await f(`https://googleads.googleapis.com/${GOOGLE_ADS_API_VERSION}/customers/${custId}/googleAds:search`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ query }),
   });
   const body = await readJsonSafe(res);
   if (!res.ok) {
-    const errMsg = (body.error as { message?: string } | undefined)?.message || body.message || res.statusText;
-    throw new Error(maskPaidSecrets(`Google Ads ${res.status}: ${String(errMsg || 'query failed')}`, secret));
+    const errMsg = String((body.error as { message?: string } | undefined)?.message || body.message || res.statusText || 'query failed');
+    const devTokenHint = /developer token|DEVELOPER_TOKEN_NOT_APPROVED|test account/i.test(errMsg)
+      ? ' (A Google Ads developer token needs Basic Access approval from Google before it can read live ad accounts.)'
+      : '';
+    throw new Error(maskPaidSecrets(`Google Ads ${res.status}: ${errMsg}${devTokenHint}`, secret));
   }
 
   const rows = Array.isArray(body.results)

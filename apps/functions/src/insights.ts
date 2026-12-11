@@ -22,6 +22,7 @@ export interface ReportEmailSecret {
   smtpPort?: number;
   smtpUser?: string;
   smtpPass?: string;
+  signatureHtml?: string;
   weeklyReportEnabled?: boolean;
   dailyDigestEnabled?: boolean;
   monthlyReportEnabled?: boolean;
@@ -381,8 +382,17 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
+export function sanitizeEmailSignatureHtml(raw?: string): string {
+  return String(raw || '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
+    .replace(/\son\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .trim();
+}
+
 /** Renders a clean HTML monthly ROI summary email for client delivery. */
 export function renderMonthlyReportEmailHtml(brand: BrandProfile, snapshot: ReportSnapshot): string {
+  const sig = sanitizeEmailSignatureHtml(brand.mailConfig?.signatureHtml);
   const primary = escapeHtml(brand.creative.primaryColor || '#0f172a');
   const topRows = snapshot.topPosts.length
     ? snapshot.topPosts
@@ -411,6 +421,7 @@ export function renderMonthlyReportEmailHtml(brand: BrandProfile, snapshot: Repo
     `<h2 style="margin:0 0 8px;font-size:15px;">Top Performing Content</h2>`,
     `<table style="width:100%;border-collapse:collapse;font-size:13px;"><thead><tr style="text-align:left;background:#f1f5f9;"><th style="padding:8px;">Post</th><th style="padding:8px;">Format</th><th style="padding:8px;">Reach</th><th style="padding:8px;">Eng.</th></tr></thead><tbody>${topRows}</tbody></table>`,
     `</div>`,
+    sig ? `<div style="margin-top:16px;background:#ffffff;padding:16px;border-radius:12px;">${sig}</div>` : '',
     `</div>`,
   ].join('');
 }
@@ -585,6 +596,7 @@ export function renderWeeklyDigestEmailHtml(
   },
 ): string {
   const primary = escapeHtml(brand.creative.primaryColor || '#0f172a');
+  const sig = sanitizeEmailSignatureHtml(brand.mailConfig?.signatureHtml);
   const alertRows = opts.alerts.length
     ? opts.alerts.map((a) => `<li style="margin:4px 0;color:#b45309;">${escapeHtml(a)}</li>`).join('')
     : `<li style="color:#047857;">All tokens healthy and publishing queue looks active.</li>`;
@@ -603,6 +615,7 @@ export function renderWeeklyDigestEmailHtml(
     `<h2 style="margin:0 0 8px;font-size:15px;">Token Health &amp; Attention Required</h2>`,
     `<ul style="margin:0;padding-left:18px;font-size:13px;">${alertRows}</ul>`,
     `</div>`,
+    sig ? `<div style="margin-top:16px;background:#ffffff;padding:16px;border-radius:12px;">${sig}</div>` : '',
     `</div>`,
   ].join('');
 }
@@ -611,11 +624,13 @@ export const MAIL_CAMPAIGN_SEND_CAP = 200;
 
 /** Wraps newsletter HTML with brand header & RFC-compliant one-click unsubscribe footer. */
 export function buildBrandedNewsletterHtml(
-  brand: Pick<BrandProfile, 'name' | 'website' | 'branches' | 'creative'>,
+  brand: Pick<BrandProfile, 'name' | 'website' | 'branches' | 'creative' | 'mailConfig'>,
   campaign: Pick<MailCampaign, 'subject' | 'preheader' | 'htmlBody'>,
   unsubscribeUrl: string,
+  signatureHtml?: string,
 ): string {
   const primary = escapeHtml(brand.creative.primaryColor || '#0f172a');
+  const sig = sanitizeEmailSignatureHtml(signatureHtml ?? brand.mailConfig?.signatureHtml);
   return [
     `<div style="font-family:Arial,sans-serif;max-width:640px;margin:0 auto;background:#f8fafc;padding:20px;color:#0f172a;">`,
     campaign.preheader
@@ -627,6 +642,7 @@ export function buildBrandedNewsletterHtml(
     `</div>`,
     `<div style="background:#ffffff;padding:22px;border-radius:0 0 12px 12px;border:1px solid #e2e8f0;line-height:1.6;font-size:14px;">`,
     campaign.htmlBody,
+    sig ? `<div style="margin-top:18px;padding-top:14px;border-top:1px solid #e2e8f0;">${sig}</div>` : '',
     `<hr style="border:none;border-top:1px solid #e2e8f0;margin:22px 0 14px;" />`,
     `<p style="font-size:12px;color:#64748b;margin:0;">${escapeHtml(brand.branches || brand.name)}</p>`,
     `<p style="font-size:12px;color:#64748b;margin:6px 0 0;">No longer want updates? <a href="${escapeSyndicationHtmlSafe(unsubscribeUrl)}" style="color:#0f766e;">Unsubscribe in 1 click</a>.</p>`,
@@ -658,7 +674,7 @@ export async function dispatchNewsletterToSubscribers(
 
   for (const sub of activeSubs) {
     const unsubUrl = `${unsubscribeBaseUrl}?brandId=${encodeURIComponent(brand.id)}&subId=${encodeURIComponent(sub.id)}&token=${encodeURIComponent(sub.unsubscribeToken)}`;
-    const html = buildBrandedNewsletterHtml(brand, campaign, unsubUrl);
+    const html = buildBrandedNewsletterHtml(brand, campaign, unsubUrl, config?.signatureHtml);
     const res = await sendConfiguredEmail(
       {
         brandId: brand.id,

@@ -295,6 +295,7 @@ export interface BrandProfile {
     smtpUser?: string;
     smtpHost?: string;
     smtpPort?: number;
+    signatureHtml?: string;
     weeklyReportEnabled?: boolean;
     dailyDigestEnabled?: boolean;
     monthlyReportEnabled?: boolean;
