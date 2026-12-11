@@ -1,4 +1,4 @@
-"""Render sanitized inline SVG article charts/diagrams to crisp 1280px PNGs for Brand Studio."""
+"""Render sanitized inline SVG article charts/diagrams to crisp 1600px PNGs (+ SVG sources & placements.json) for Brand Studio."""
 from __future__ import annotations
 
 import json
@@ -8,8 +8,8 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-WIDTH = 1280
-PAD = 36
+WIDTH = 1600
+PAD = 40
 
 
 def sanitize_svg(raw: str) -> str:
@@ -73,20 +73,47 @@ def main() -> int:
                 fname = re.sub(r"[^a-z0-9._-]+", "-", str(item.get("file") or f"chart-{idx + 1}.png").lower()).strip("-")
                 if not fname.endswith(".png"):
                     fname = f"{fname}.png"
+                svg_name = f"{Path(fname).stem}.svg"
                 target = diag_dir / fname
+                svg_target = diag_dir / svg_name
+                svg_target.write_text(svg, encoding="utf-8")
                 html, height = wrap_html(svg)
                 page = browser.new_page(viewport={"width": WIDTH, "height": height}, device_scale_factor=1)
                 page.set_content(html, wait_until="load")
                 page.screenshot(path=str(target), full_page=False)
                 page.close()
+                caption = str(item.get("caption") or item.get("title") or f"Visual diagram {idx + 1}").strip()
+                alt = str(item.get("alt") or caption).strip()
+                anchor_heading = str(item.get("anchorHeading") or "").strip()
+                anchor = str(item.get("anchor") or "").strip()
                 results.append({
                     "file": fname,
+                    "svgFile": svg_name,
                     "relPath": f"./diagrams/{fname}",
-                    "caption": str(item.get("caption") or item.get("title") or f"Visual diagram {idx + 1}").strip(),
-                    "anchorHeading": str(item.get("anchorHeading") or "").strip(),
+                    "svgRelPath": f"./diagrams/{svg_name}",
+                    "alt": alt,
+                    "caption": caption,
+                    "anchor": anchor,
+                    "anchorHeading": anchor_heading,
                 })
         finally:
             browser.close()
+
+    if results:
+        placements = [
+            {
+                "file": item["file"],
+                "svg": item["svgFile"],
+                "anchor": item["anchor"] or item["anchorHeading"],
+                "alt": item["alt"],
+                "caption": item["caption"],
+            }
+            for item in results
+        ]
+        (diag_dir / "placements.json").write_text(
+            json.dumps(placements, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
 
     print(json.dumps({"ok": True, "visualFiles": results}))
     return 0

@@ -257,14 +257,41 @@ export function buildArticleDraftPrompt(input) {
     `Target SEO Keyword: ${input.targetKeyword || input.title || 'guide'}`,
     `Target Word Count: ${minWords} to ${maxWords} words`,
     '',
-    'Editorial Structure & Visual Rules:',
+    'Editorial & NERDIT Article Illustrator Rules:',
     '- Open with a clear 2-sentence Key Takeaway / Short Answer paragraph (zero hype or generic AI filler).',
     '- Connect new AI/tech tools naturally to practical courses or services taught on this site.',
     '- Include clear H2/H3 sections, bullet checklists, 1 Markdown comparison table (| Column | ... |), and 2-3 simple FAQs.',
-    `- Generate 2 clean white-background SVG diagrams under "diagrams" using colors ${primary} and ${accent} with viewBox="0 0 640 220" (one workflow flowchart + one simple comparison chart), matching the exact H2 section titles.`,
+    `- Generate 2-3 clean light-page (#ffffff) teaching SVG diagrams under "diagrams" using colors ${primary} and ${accent} with viewBox="0 0 640 220" (architecture/workflow diagram, comparison chart, or timeline). Every label inside each SVG must come from the article text word for word (no invented percentages), with concise alt text and plain <90-char captions (never "Figure 1"), matched to exact ## H2 headings.`,
     '',
     'Return ONLY a single valid JSON object (no prose outside JSON) with exact keys:',
-    '{"markdown":"# Title\\n\\n...","secondaryKeywords":["kw1","kw2"],"diagrams":[{"file":"workflow-diagram.png","anchorHeading":"## ...","caption":"...","svg":"<svg viewBox=\\"0 0 640 220\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"}]}',
+    '{"markdown":"# Title\\n\\n...","secondaryKeywords":["kw1","kw2"],"diagrams":[{"file":"workflow-diagram.png","anchorHeading":"## ...","alt":"...","caption":"...","svg":"<svg viewBox=\\"0 0 640 220\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"}]}',
+  ].join('\n');
+}
+
+/** Builds a prompt matching nerdit-article-illustrator rules to generate 2-3 teaching SVGs/charts from an existing article. */
+export function buildArticleIllustratePrompt(input) {
+  const isNerdit = String(input.brandId || '').toLowerCase() === 'nerdit' || /nerdit/i.test(String(input.brandName || ''));
+  const accent = isNerdit ? '#0f766e' : '#b91c1c';
+  const primary = isNerdit ? '#003b6c' : '#0f2747';
+  const excerpt = String(input.markdown || '').slice(0, 8000);
+  return [
+    'Use nerdit-article-illustrator rules to design 2-3 clean light-page (#ffffff) teaching SVG diagrams/graphs for an existing blog article.',
+    `Brand: ${input.brandName || 'Brand'} (${input.industry || 'General'})`,
+    `Title: ${input.title || 'Article'}`,
+    `Target SEO Keyword: ${input.targetKeyword || input.title || 'guide'}`,
+    '',
+    'Strict Illustrator Rules (nerdit-article-illustrator):',
+    '1. Generate 2 or 3 teaching SVG visuals (workflow/architecture diagram, comparison diagram, or visual chart) spread across different ## H2 sections — never in the intro.',
+    '2. Every label, number, or term inside each SVG must appear in the article itself (no invented stats). Keep text large and readable (`font-size >= 11`) on a crisp white/light card (`fill="#ffffff"`).',
+    `3. Use palette colors primary=${primary}, accent=${accent}, neutral slate=#475569, border=#cbd5e1, and viewBox="0 0 640 220" with role="img".`,
+    '4. Never include brand logos inside body diagrams, and write plain captions (<90 chars, no "Figure 1") plus descriptive alt sentences.',
+    '5. Copy each target "## H2 Heading" from the article verbatim into `anchorHeading`.',
+    '',
+    'Article Markdown:',
+    excerpt,
+    '',
+    'Return ONLY a single valid JSON object (no prose outside JSON) with exact key:',
+    '{"diagrams":[{"file":"architecture-flow.png","anchorHeading":"## Exact H2 Heading","alt":"One-sentence visual summary.","caption":"Short plain caption under 90 chars","svg":"<svg viewBox=\\"0 0 640 220\\" role=\\"img\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"}]}',
   ].join('\n');
 }
 

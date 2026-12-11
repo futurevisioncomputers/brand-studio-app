@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildArticleDraftPrompt,
+  buildArticleIllustratePrompt,
   buildFallbackArticleDiagrams,
   buildPluginPackJobPrompt,
   buildPostDraftPrompt,
@@ -344,8 +345,69 @@ describe('Local CLI Bridge', () => {
       expect(buildPluginPackJobPrompt({ brandId: 'nerdit', packDir: tmpPacksRoot, includeArticle: true })).toContain(
         'article-cover.png',
       );
+      expect(
+        buildArticleIllustratePrompt({
+          brandId: 'nerdit',
+          brandName: 'NERDIT',
+          title: 'FastAPI Guide',
+          markdown: '# FastAPI Guide\n\n## Routing Flow\n\nStep details.',
+        }),
+      ).toContain('nerdit-article-illustrator');
     } finally {
       rmSync(tmpPacksRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('illustrates existing articles via /illustrate-article with CLI or SVG fallback diagrams', async () => {
+    const tmpPacks = mkdtempSync(join(tmpdir(), 'bs-illus-'));
+    try {
+      const renderMock = vi.fn().mockResolvedValue({
+        ok: true,
+        visualFiles: [
+          {
+            file: 'workflow-diagram.png',
+            svgFile: 'workflow-diagram.svg',
+            relPath: './diagrams/workflow-diagram.png',
+            svgRelPath: './diagrams/workflow-diagram.svg',
+            caption: 'FastAPI request validation flow',
+            anchorHeading: '## Routing Flow',
+          },
+        ],
+      });
+      const server = createCliBridgeServer({
+        packsRoot: tmpPacks,
+        detectAvailableProviders: () => ['codex'],
+        resolveProvider: () => 'codex',
+        executeLocalCliPrompt: async () => 'non-json output forcing fallback',
+        renderArticleVisuals: renderMock,
+      });
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+      const res = await fetch(`${base}/illustrate-article`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          brandId: 'nerdit',
+          brandName: 'NERDIT',
+          title: 'FastAPI Guide',
+          markdown: '# FastAPI Guide\n\n## Routing Flow\n\nTyped requests\n\n## Benchmarks\n\nMetrics',
+        }),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        provider: string;
+        visualFiles: Array<{ file: string; svgFile: string }>;
+      };
+      expect(res.status).toBe(200);
+      expect(json.ok).toBe(true);
+      expect(json.provider).toBe('codex+fallback');
+      expect(json.visualFiles).toHaveLength(1);
+      expect(json.visualFiles[0].svgFile).toBe('workflow-diagram.svg');
+      expect(renderMock).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(tmpPacks, { recursive: true, force: true });
     }
   });
 });

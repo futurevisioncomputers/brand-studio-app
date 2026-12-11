@@ -59,6 +59,8 @@ export default function ArticlesPage() {
     syndicateArticle,
     generateDailyArticle,
     draftArticleWithCliVisuals,
+    illustrateArticleWithPlugin,
+    queueArticleCanvaCover,
     triggerGithubCrosspost,
     createPost,
     uploadMedia,
@@ -84,6 +86,7 @@ export default function ArticlesPage() {
   const [publishingArticleId, setPublishingArticleId] = useState<string | null>(null);
   const [syndicatingKey, setSyndicatingKey] = useState<string | null>(null);
   const [dailyBusy, setDailyBusy] = useState(false);
+  const [illustratingId, setIllustratingId] = useState<string | null>(null);
   const [crosspostBusy, setCrosspostBusy] = useState<'github' | 'local' | null>(null);
   const [scheduledPublishAtLocal, setScheduledPublishAtLocal] = useState('');
   const [pubErr, setPubErr] = useState<string | null>(null);
@@ -196,6 +199,138 @@ export default function ArticlesPage() {
     navigator.clipboard?.writeText(prompt).catch(() => {});
     window.open('https://www.canva.com/templates/', '_blank', 'noopener,noreferrer');
     showToast({ message: 'Copied 16:9 Canva cover brief and opened Canva Templates.' });
+  }
+
+  async function handleIllustrateExistingArticle(art: BrandArticle) {
+    setIllustratingId(art.id);
+    setPubErr(null);
+    try {
+      const res = await illustrateArticleWithPlugin(art.brandId, {
+        articleId: art.id,
+        title: art.title,
+        targetKeyword: art.targetKeyword,
+        markdown: art.markdown,
+        queueCanvaCover: !art.coverImageUrl,
+      });
+      showToast({
+        message: `Added ${res.uploadedGraphsCount} SVG/PNG visual(s) to "${art.title}" via ${res.provider}${res.queuedCanvaCover ? ' + queued 16:9 Canva cover' : ''}.`,
+      });
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Failed to generate plugin visuals.');
+    } finally {
+      setIllustratingId(null);
+    }
+  }
+
+  async function handleIllustrateEditorDraft() {
+    if (!markdown.trim()) {
+      setCliMsg('Write or generate article Markdown first before generating SVG diagrams.');
+      return;
+    }
+    setCliBusy(true);
+    setCliMsg('');
+    try {
+      const res = await illustrateArticleWithPlugin(brand.id, {
+        title: title.trim() || 'Article',
+        targetKeyword: targetKeyword.trim() || title.trim(),
+        markdown,
+      });
+      setMarkdown(res.markdown);
+      setCliMsg(
+        `Added ${res.uploadedGraphsCount} plugin SVG->PNG diagram(s)/graph(s) (${res.provider}). Save changes when ready.`,
+      );
+    } catch (err) {
+      setCliMsg(err instanceof Error ? err.message : 'Failed to generate SVG/graph visuals.');
+    } finally {
+      setCliBusy(false);
+    }
+  }
+
+  async function handleQueueCanvaCover() {
+    const cleanTitle = title.trim();
+    if (!cleanTitle) {
+      setCliMsg('Enter an Article title first so the Canva cover brief knows the headline.');
+      return;
+    }
+    setPubErr(null);
+    try {
+      const res = await queueArticleCanvaCover(brand.id, {
+        title: cleanTitle,
+        targetKeyword: targetKeyword.trim() || cleanTitle,
+      });
+      showToast({
+        message: res.queued
+          ? `Queued 16:9 Canva cover for "${cleanTitle}" in Calendar -> Waiting for PC -> Process with Canva.`
+          : `Canva cover request for "${cleanTitle}" is already queued in Calendar.`,
+      });
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Failed to queue Canva cover.');
+    }
+  }
+
+  async function handleImportArticlePack(e: ChangeEvent<HTMLInputElement>) {
+    const fileList = Array.from(e.target.files ?? []);
+    if (fileList.length === 0) return;
+    setUploadingImage(true);
+    setPubErr(null);
+    try {
+      const jsonFile = fileList.find((f) => f.name.toLowerCase() === 'placements.json');
+      const articleJsonFile = fileList.find((f) => f.name.toLowerCase() === 'article.json');
+      const mediaFiles = fileList.filter((f) => /\.(png|jpe?g|webp|svg)$/i.test(f.name));
+
+      let nextMd = markdown;
+      if (articleJsonFile) {
+        const rawArt = JSON.parse(await articleJsonFile.text()) as { title?: string; markdown?: string; keyword?: string };
+        if (rawArt.title && !title.trim()) setTitle(rawArt.title);
+        if (rawArt.keyword && !targetKeyword.trim()) setTargetKeyword(rawArt.keyword);
+        if (rawArt.markdown) nextMd = rawArt.markdown;
+      }
+
+      const byName = new Map<string, string>();
+      for (const f of mediaFiles) {
+        const url = await uploadMedia(brand.id, f);
+        byName.set(f.name.toLowerCase(), url);
+      }
+
+      let placed = 0;
+      if (jsonFile) {
+        const placements = JSON.parse(await jsonFile.text()) as Array<{
+          file?: string;
+          svg?: string;
+          anchor?: string;
+          alt?: string;
+          caption?: string;
+        }>;
+        for (const p of Array.isArray(placements) ? placements : []) {
+          const url =
+            (p.file && byName.get(p.file.toLowerCase())) ||
+            (p.svg && byName.get(p.svg.toLowerCase()));
+          if (!url) continue;
+          const label = p.caption?.trim() || p.alt?.trim() || `${title.trim() || brand.name} diagram`;
+          const imgMd = `\n![${label}](${url})\n`;
+          const anchor = p.anchor?.trim();
+          if (anchor && nextMd.includes(anchor)) {
+            nextMd = nextMd.replace(anchor, `${anchor}\n${imgMd}`);
+          } else {
+            nextMd = `${nextMd.trim()}\n${imgMd}`;
+          }
+          placed += 1;
+        }
+      } else {
+        for (const [name, url] of byName.entries()) {
+          const label = name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ');
+          nextMd = `${nextMd.trim()}\n\n![${label}](${url})\n`;
+          placed += 1;
+        }
+      }
+      setMarkdown(nextMd.trim());
+      showToast({ message: `Imported ${placed} plugin visual(s) into Markdown.` });
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Failed to import NERDIT plugin pack.');
+    } finally {
+      setUploadingImage(false);
+      e.target.value = '';
+    }
   }
 
   function submitDraft(e: React.FormEvent) {
@@ -600,6 +735,17 @@ export default function ArticlesPage() {
                       <Edit3 className="h-4 w-4" /> Edit &amp; images
                     </button>
                   )}
+                  {can('propose_draft', art.brandId) && cliBridgeOnline && embeddedCount === 0 && (
+                    <button
+                      type="button"
+                      disabled={illustratingId === art.id}
+                      onClick={() => void handleIllustrateExistingArticle(art)}
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 px-3.5 py-2 text-sm font-bold text-teal-900 hover:bg-teal-100 disabled:opacity-50"
+                    >
+                      <Wand2 className="h-4 w-4 text-teal-700" />
+                      {illustratingId === art.id ? 'Drawing…' : '+ Graphs (Plugin)'}
+                    </button>
+                  )}
                   {can('publish_article', art.brandId) && (art.status === 'draft' || art.status === 'proposed') && (
                     <button
                       type="button"
@@ -911,13 +1057,22 @@ export default function ArticlesPage() {
           <div className="space-y-3 rounded-2xl border border-stone-200 bg-stone-50 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-extrabold text-slate-800">Article cover image (16:9)</span>
-              <button
-                type="button"
-                onClick={handleCopyCoverBriefAndOpenCanva}
-                className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-stone-100"
-              >
-                <Copy className="h-3 w-3" /> Copy cover brief &amp; open Canva
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleQueueCanvaCover()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-teal-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-teal-800"
+                >
+                  <Sparkles className="h-3 w-3" /> Queue Canva Cover
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyCoverBriefAndOpenCanva}
+                  className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-stone-100"
+                >
+                  <Copy className="h-3 w-3" /> Copy cover brief &amp; open Canva
+                </button>
+              </div>
             </div>
             {coverImageUrl && (
               <div className="overflow-hidden rounded-xl border border-stone-200 bg-white aspect-video">
@@ -968,6 +1123,27 @@ export default function ArticlesPage() {
               />
             </div>
             <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={cliBusy || !cliBridgeOnline}
+                onClick={() => void handleIllustrateEditorDraft()}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-45"
+              >
+                <Wand2 className="h-3.5 w-3.5 text-teal-400" />
+                {cliBusy ? 'Generating SVG/Graphs…' : cliBridgeOnline ? 'Generate SVG / Graphs (Plugin)' : 'Plugin Visuals (Offline)'}
+              </button>
+              <label className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-stone-100">
+                <FileText className="h-3.5 w-3.5 text-teal-700" />
+                Import pack (placements.json + PNG/SVG)
+                <input
+                  type="file"
+                  multiple
+                  accept=".json,.png,.jpg,.jpeg,.webp,.svg,image/*"
+                  aria-label="Import NERDIT illustrator pack"
+                  onChange={(e) => void handleImportArticlePack(e)}
+                  className="hidden"
+                />
+              </label>
               <button
                 type="button"
                 onClick={handleInsertBodyImageUrl}

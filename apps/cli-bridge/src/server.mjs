@@ -10,6 +10,7 @@ import {
   PATH_A_DEFAULT_TIMEOUT_MS,
   WORKSPACE_ROOT,
   buildArticleDraftPrompt,
+  buildArticleIllustratePrompt,
   buildAutoCampaignPrompt,
   buildFallbackArticleDiagrams,
   buildPluginPackJobPrompt,
@@ -61,6 +62,7 @@ export function applyBridgeCors(req, res) {
 
 const MEDIA_MIME_BY_EXT = {
   '.png': 'image/png',
+  '.svg': 'image/svg+xml',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
@@ -127,6 +129,7 @@ export function createCliBridgeServer(deps = {}) {
   const runCli = deps.executeLocalCliPrompt ?? executeLocalCliPrompt;
   const runWorkspaceJob = deps.executeWorkspaceCliJob ?? executeWorkspaceCliJob;
   const auditCraft = deps.runNerditCraftAudit ?? runNerditCraftAudit;
+  const renderVisuals = deps.renderArticleVisuals ?? renderArticleVisuals;
   const usedTemplatesPath = deps.usedTemplatesPath ?? CANVA_USED_TEMPLATES_PATH;
   const checkCanvaPack =
     deps.validateCanvaPackManifest ??
@@ -241,7 +244,7 @@ export function createCliBridgeServer(deps = {}) {
               title: body.title,
               markdown,
             });
-        const rendered = await renderArticleVisuals(articlePackDir, rawDiagrams);
+        const rendered = await renderVisuals(articlePackDir, rawDiagrams);
         const craftAudit = await auditCraft({ articleMarkdown: markdown });
         sendJson(res, 200, {
           ok: true,
@@ -259,6 +262,61 @@ export function createCliBridgeServer(deps = {}) {
         sendJson(res, 400, {
           ok: false,
           error: err instanceof Error ? err.message : 'Failed to generate draft via local CLI.',
+        });
+        return;
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/illustrate-article') {
+      try {
+        const body = await readJsonBody(req, 256 * 1024);
+        const markdown = String(body.markdown || '').trim();
+        if (!markdown) {
+          sendJson(res, 400, { ok: false, error: 'markdown is required to illustrate an article.' });
+          return;
+        }
+        const availableProviders = getProviders();
+        const requested = typeof body.provider === 'string' ? body.provider : process.env.CLI_PROVIDER;
+        const provider = pickProvider(requested, availableProviders);
+        let rawDiagrams = [];
+        let usedProvider = provider || 'fallback';
+        if (provider) {
+          try {
+            const prompt = buildArticleIllustratePrompt(body);
+            const raw = await runCli(provider, prompt, 120_000);
+            const parsed = parseCliJsonResponse(raw);
+            if (Array.isArray(parsed.diagrams) && parsed.diagrams.length > 0) {
+              rawDiagrams = parsed.diagrams;
+            }
+          } catch {
+            // Fall through cleanly to deterministic SVG diagrams built from the article H2 structure.
+          }
+        }
+        if (rawDiagrams.length === 0) {
+          usedProvider = provider ? `${provider}+fallback` : 'svg-fallback';
+          rawDiagrams = buildFallbackArticleDiagrams({
+            brandId: body.brandId,
+            brandName: body.brandName,
+            title: body.title,
+            markdown,
+          });
+        }
+        const brandSlug = String(body.brandId || body.brandName || 'brand')
+          .toLowerCase()
+          .replace(/[^a-z0-9-]+/g, '-') || 'brand';
+        const articlePackDir = resolve(packsRoot, 'cli-articles', `${brandSlug}-illus-${Date.now().toString(36)}`);
+        const rendered = await renderVisuals(articlePackDir, rawDiagrams);
+        sendJson(res, 200, {
+          ok: true,
+          provider: usedProvider,
+          packDir: articlePackDir,
+          visualFiles: rendered.visualFiles,
+        });
+        return;
+      } catch (err) {
+        sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to generate SVG/graph visuals via plugin.',
         });
         return;
       }
@@ -297,7 +355,7 @@ export function createCliBridgeServer(deps = {}) {
                 title: article.title || body.topicPrompt,
                 markdown: article.markdown,
               });
-          const rendered = await renderArticleVisuals(articlePackDir, rawDiagrams);
+          const rendered = await renderVisuals(articlePackDir, rawDiagrams);
           visualFiles = rendered.visualFiles;
         }
         const craftAudit = await auditCraft({

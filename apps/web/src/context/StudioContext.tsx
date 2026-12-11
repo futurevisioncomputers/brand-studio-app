@@ -453,6 +453,25 @@ interface StudioContextValue {
     secondaryKeywords: string[];
     uploadedGraphsCount: number;
   }>;
+  illustrateArticleWithPlugin: (
+    brandId: string,
+    input: {
+      articleId?: string;
+      title: string;
+      targetKeyword?: string;
+      markdown: string;
+      queueCanvaCover?: boolean;
+    },
+  ) => Promise<{
+    provider: string;
+    markdown: string;
+    uploadedGraphsCount: number;
+    queuedCanvaCover: boolean;
+  }>;
+  queueArticleCanvaCover: (
+    brandId: string,
+    input: { title: string; targetKeyword?: string },
+  ) => Promise<{ queued: boolean; requestId: string }>;
   processDesignRequestWithPc: (requestId: string, onProgress?: (step: string) => void) => Promise<{ title: string }>;
   dismissDesignRequest: (requestId: string) => Promise<void>;
   upsertUser: (user: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string }) => Promise<{ passwordSetupLink?: string }>;
@@ -2148,7 +2167,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     brand: BrandProfile,
     packDir: string | undefined,
     rawMarkdown: string,
-    visualFiles: Array<{ file?: string; relPath?: string; caption?: string; anchorHeading?: string }> | undefined,
+    visualFiles: Array<{ file?: string; relPath?: string; alt?: string; caption?: string; anchor?: string; anchorHeading?: string }> | undefined,
     topicHint: string,
   ): Promise<{ markdown: string; uploadedCount: number }> {
     let md = String(rawMarkdown || '').trim();
@@ -2167,17 +2186,22 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           if (!binRes.ok) continue;
           const blob = await binRes.blob();
           const fname = relPath.split('/').pop() || `chart-${uploadedCount + 1}.png`;
-          const fileObj = new File([blob], fname, { type: 'image/png' });
+          const mime = fname.toLowerCase().endsWith('.svg') ? 'image/svg+xml' : 'image/png';
+          const fileObj = new File([blob], fname, { type: mime });
           const url = await uploadMedia(brand.id, fileObj);
-          const caption = vf.caption?.trim() || `${topicHint} diagram`;
-          const imgMd = `\n![${caption}](${url})\n`;
-          const anchor = vf.anchorHeading?.trim();
-          if (anchor && md.includes(anchor)) {
-            md = md.replace(anchor, `${anchor}\n${imgMd}`);
+          const altOrCaption = vf.caption?.trim() || vf.alt?.trim() || `${topicHint} diagram`;
+          const imgMd = `\n![${altOrCaption}](${url})\n`;
+          const anchorLine = vf.anchor?.trim();
+          const anchorHeading = vf.anchorHeading?.trim();
+          if (anchorLine && md.includes(anchorLine)) {
+            md = md.replace(anchorLine, `${anchorLine}\n${imgMd}`);
+          } else if (anchorHeading && md.includes(anchorHeading)) {
+            md = md.replace(anchorHeading, `${anchorHeading}\n${imgMd}`);
           } else {
-            const firstH2 = md.match(/^##\s+.+$/m);
-            if (firstH2 && typeof firstH2.index === 'number') {
-              const insertAt = firstH2.index + firstH2[0].length;
+            const headings = [...md.matchAll(/^##\s+.+$/gm)];
+            const targetHeading = headings[Math.min(uploadedCount, Math.max(0, headings.length - 1))];
+            if (targetHeading && typeof targetHeading.index === 'number') {
+              const insertAt = targetHeading.index + targetHeading[0].length;
               md = `${md.slice(0, insertAt)}\n${imgMd}${md.slice(insertAt)}`;
             } else {
               md = `${md}\n${imgMd}`;
@@ -2690,34 +2714,125 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       `${input.title} ${input.targetKeyword || ''}`,
     );
     if (input.queueCanvaCover) {
-      const nowIso = new Date().toISOString();
-      const reqItem: DesignRequest = {
-        id: `dr-artcov-${Date.now().toString(36)}`,
-        brandId: brand.id,
-        topic: `16:9 Canva Blog Cover: ${input.title}`,
-        format: 'feed',
+      await queueArticleCanvaCover(brand.id, {
+        title: input.title,
         targetKeyword: input.targetKeyword || input.title,
-        captions: {
-          instagramCaption: `${input.title} — Read on ${brand.website || 'our blog'}.`,
-          facebookText: `${input.title} — ${brand.name}`,
-          linkedinText: `${input.title} — ${brand.name}`,
-        },
-        status: 'waiting_for_pc',
-        source: 'auto_generate',
-        createdBy: currentUser.uid,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-      if (isFirebaseConfigured) {
-        await cloudCreateDesignRequest(reqItem);
-      }
-      setDesignRequests((prev) => [reqItem, ...prev]);
+      });
     }
     return {
       provider: data.provider || 'local',
       markdown,
       secondaryKeywords: data.secondaryKeywords ?? [],
       uploadedGraphsCount: uploadedCount,
+    };
+  }
+
+  async function queueArticleCanvaCover(
+    brandId: string,
+    input: { title: string; targetKeyword?: string },
+  ): Promise<{ queued: boolean; requestId: string }> {
+    const brand = brands.find((b) => b.id === brandId);
+    if (!brand) throw new Error('Brand not found.');
+    const coverTopic = `16:9 Canva Blog Cover: ${input.title.trim()}`;
+    const existing = designRequests.find(
+      (r) => r.brandId === brand.id && r.topic.toLowerCase() === coverTopic.toLowerCase() && r.status === 'waiting_for_pc',
+    );
+    if (existing) {
+      return { queued: false, requestId: existing.id };
+    }
+    const nowIso = new Date().toISOString();
+    const reqItem: DesignRequest = {
+      id: `dr-artcov-${Date.now().toString(36)}`,
+      brandId: brand.id,
+      topic: coverTopic,
+      format: 'feed',
+      targetKeyword: input.targetKeyword || input.title,
+      captions: {
+        instagramCaption: `${input.title} — Read on ${brand.website || 'our blog'}.`,
+        facebookText: `${input.title} — ${brand.name}`,
+        linkedinText: `${input.title} — ${brand.name}`,
+      },
+      status: 'waiting_for_pc',
+      source: 'auto_generate',
+      createdBy: currentUser.uid,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    if (isFirebaseConfigured) {
+      await cloudCreateDesignRequest(reqItem);
+    }
+    setDesignRequests((prev) => [reqItem, ...prev]);
+    return { queued: true, requestId: reqItem.id };
+  }
+
+  async function illustrateArticleWithPlugin(
+    brandId: string,
+    input: {
+      articleId?: string;
+      title: string;
+      targetKeyword?: string;
+      markdown: string;
+      queueCanvaCover?: boolean;
+    },
+  ): Promise<{
+    provider: string;
+    markdown: string;
+    uploadedGraphsCount: number;
+    queuedCanvaCover: boolean;
+  }> {
+    const brand = brands.find((b) => b.id === brandId);
+    if (!brand) throw new Error('Brand not found.');
+    if (!cliBridgeOnline || !cliBridgeUrl) {
+      throw new Error('Local CLI Bridge is offline. Start npm run cli-bridge on your PC first.');
+    }
+    const base = cliBridgeUrl.replace(/\/$/, '');
+    const res = await fetch(`${base}/illustrate-article`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: cliBridgePreferredProvider === 'auto' ? undefined : cliBridgePreferredProvider,
+        brandId: brand.id,
+        brandName: brand.name,
+        industry: brand.industryLabel,
+        website: brand.website,
+        title: input.title,
+        targetKeyword: input.targetKeyword || input.title,
+        markdown: input.markdown,
+      }),
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      provider?: string;
+      packDir?: string;
+      visualFiles?: Array<{ file?: string; relPath?: string; alt?: string; caption?: string; anchor?: string; anchorHeading?: string }>;
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'CLI Bridge failed to illustrate article.');
+    }
+    const { markdown, uploadedCount } = await uploadCliVisualFilesToArticleMarkdown(
+      brand,
+      data.packDir,
+      input.markdown,
+      data.visualFiles,
+      `${input.title} ${input.targetKeyword || ''}`,
+    );
+    if (input.articleId && uploadedCount > 0) {
+      updateArticle(input.articleId, { markdown });
+    }
+    let queuedCanvaCover = false;
+    if (input.queueCanvaCover) {
+      const q = await queueArticleCanvaCover(brand.id, {
+        title: input.title,
+        targetKeyword: input.targetKeyword || input.title,
+      });
+      queuedCanvaCover = q.queued;
+    }
+    return {
+      provider: data.provider || 'plugin',
+      markdown,
+      uploadedGraphsCount: uploadedCount,
+      queuedCanvaCover,
     };
   }
 
@@ -2880,6 +2995,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         designRequests,
         autoGenerateCampaign,
         draftArticleWithCliVisuals,
+        illustrateArticleWithPlugin,
+        queueArticleCanvaCover,
         processDesignRequestWithPc,
         dismissDesignRequest,
         upsertUser,
