@@ -80,6 +80,7 @@ import {
   extractSpreadsheetId,
   fetchLiveIndustryNewsHeadline,
   generateAutomatedCampaignContent,
+  isSafeDomainNewsHeadline,
   pickNextDailyArticleTopic,
   resolveGoogleWorkspaceAccessToken,
   syncAllBrandDataToSheets,
@@ -2301,16 +2302,26 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     );
     expect(devtoStats).toMatchObject({ views: 340, likes: 25, comments: 6 });
 
+    const nerditBrand = SEED_BRANDS.find((b) => b.id === 'nerdit')!;
     const newsItem = await fetchLiveIndustryNewsHeadline(
-      fv,
+      nerditBrand,
       [],
       (async () =>
         new Response(
-          '<rss><channel><item><title>India AI Developers Adopt FastAPI and Typed Python in 2026 - TechDaily</title><link>https://example.com/news/fastapi-2026</link></item></channel></rss>',
+          '<rss><channel>' +
+            '<item><title>New Bollywood Movie Trailer Breaks Box Office - CinemaHub</title><link>https://example.com/movie</link></item>' +
+            '<item><title>Election Rally Minister Announces Parliament Vote - NewsWire</title><link>https://example.com/politics</link></item>' +
+            '<item><title>FraudArrest Betting Casino Scam Exposed - CrimeAlert</title><link>https://example.com/crime</link></item>' +
+            '<item><title>Anthropic Launches New Claude Model for Python AI API Developers - TechDaily</title><link>https://example.com/news/claude-python</link></item>' +
+            '</channel></rss>',
           { status: 200 },
         )) as typeof fetch,
     );
-    expect(newsItem?.title).toContain('India AI Developers Adopt FastAPI');
-    expect(newsItem?.link).toBe('https://example.com/news/fastapi-2026');
+    expect(isSafeDomainNewsHeadline(nerditBrand, 'New Bollywood Movie Box Office Hit')).toBe(false);
+    expect(isSafeDomainNewsHeadline(nerditBrand, 'Election Minister Announces Parliament Vote')).toBe(false);
+    expect(isSafeDomainNewsHeadline(nerditBrand, 'OpenAI Launches GPT Coding Model v2 for Python')).toBe(true);
+    expect(newsItem?.title).toContain('Anthropic Launches New Claude Model');
+    expect(newsItem?.link).toBe('https://example.com/news/claude-python');
+    expect(newsItem?.matchedCourse?.url).toContain('https://nerdit.in/course/');
   });
 });

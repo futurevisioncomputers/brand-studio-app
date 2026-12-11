@@ -4,6 +4,7 @@ import {
   injectRelatedCoursesMarkdown,
   isVideoMediaUrl,
   istDayAndTime,
+  pickRelatedCoursesForArticle,
   sanitizeBannedText,
   shouldRouteToManualQueue,
   toIstIsoString,
@@ -1266,20 +1267,33 @@ export function pickNextDailyPostTopic(
   return pool[daySeed % pool.length] || `${brand.name} Daily Tip`;
 }
 
-/** Fetches 1 fresh, unused trending industry headline from Google News RSS (India English) safely. */
+const RESTRICTED_NEWS_RE =
+  /\b(movie|movies|film|cinema|bollywood|hollywood|tollywood|kollywood|box office|trailer|teaser|actor|actress|celebrity|bigg boss|web series|netflix|prime video|hotstar|album|singer|concert|cricket|ipl|wicket|election|vote|voter|bjp|congress|aap|parliament|senate|minister|chief minister|prime minister|president|governor|political|protest|rally|sanction|manifesto|murder|arrest|jail|court|rape|assault|riot|war|missile|bomb|shooting|killed|death|dead|suicide|scam|fraud|casino|betting|dream11|adult|nsfw|liquor|alcohol|drug|tobacco|vape)\b/i;
+
+const TECH_COURSE_NEWS_RE =
+  /\b(ai|artificial intelligence|llm|gpt|openai|claude|anthropic|gemini|model|launch|launched|releases?|version|update|app|python|fastapi|flask|django|javascript|typescript|react|next\.js|data science|machine learning|power bi|excel|sql|etl|cloud|aws|docker|kubernetes|devops|cybersecurity|seo|digital marketing|figma|canva|coding|developer|software|framework|open[- ]source|sdk|api|edtech|course)\b/i;
+
+const TEXTILE_FASHION_NEWS_RE =
+  /\b(saree|sari|handloom|textile|silk|banarasi|patola|kurti|apparel|embroidery|surat|weaver|artisan|garment|retail|festive wear|ethnic|fashion)\b/i;
+
+/** Checks that a headline is free of movies, politics, and restricted topics and matches the brand's course/field domain. */
+export function isSafeDomainNewsHeadline(brand: Pick<BrandProfile, 'id'>, headline: string): boolean {
+  const clean = String(headline || '').trim();
+  if (clean.length < 18 || RESTRICTED_NEWS_RE.test(clean)) return false;
+  const isCourseTechBrand = brand.id === 'nerdit' || brand.id === 'futurevision';
+  return isCourseTechBrand ? TECH_COURSE_NEWS_RE.test(clean) : TEXTILE_FASHION_NEWS_RE.test(clean);
+}
+
+/** Fetches 1 fresh, unused, course/domain-safe industry news headline (AI/model/version/app launch or craft news; zero movies/politics). */
 export async function fetchLiveIndustryNewsHeadline(
   brand: BrandProfile,
   existingPosts: readonly Pick<SocialPost, 'title' | 'searchKeyword' | 'newsSourceUrl' | 'createdAt'>[],
   f: FetchLike = fetch,
-): Promise<{ title: string; link: string } | null> {
-  const queryTerms = [
-    brand.industryLabel,
-    brand.id === 'nerdit' || brand.id === 'futurevision'
-      ? 'AI Python coding developer tools India'
-      : 'handloom silk saree ethnic fashion India',
-  ]
-    .filter(Boolean)
-    .join(' ');
+): Promise<{ title: string; link: string; matchedCourse?: { title: string; url: string } } | null> {
+  const isCourseTechBrand = brand.id === 'nerdit' || brand.id === 'futurevision';
+  const queryTerms = isCourseTechBrand
+    ? '("OpenAI" OR "Claude" OR "Gemini AI" OR "Python" OR "FastAPI" OR "Power BI" OR "Machine Learning" OR "Cybersecurity" OR "App Launch") (launch OR version OR release OR model OR update) -movie -bollywood -politics -election -cricket -murder -crime'
+    : '("handloom saree" OR "silk weave" OR "Surat textile" OR "festive ethnic wear" OR "Indian artisan craft") -movie -bollywood -actress -celebrity -politics -election -crime';
   const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(queryTerms)}&hl=en-IN&gl=IN&ceid=IN:en`;
   try {
     const ctrl = new AbortController();
@@ -1294,9 +1308,16 @@ export async function fetchLiveIndustryNewsHeadline(
     for (const match of items) {
       const rawTitle = String(match[1] || '').replace(/&amp;/g, '&').replace(/&apos;/g, "'").replace(/&quot;/g, '"').replace(/\s+-\s+[^-]+$/, '').trim();
       const link = String(match[2] || '').trim();
-      if (!rawTitle || rawTitle.length < 18) continue;
+      if (!isSafeDomainNewsHeadline(brand, rawTitle)) continue;
       if (usedUrls.has(link) || usedSlugs.has(toSlug(rawTitle))) continue;
-      return { title: `${rawTitle.slice(0, 110)} — ${brand.name} Take`, link };
+      const matchedCourse = isCourseTechBrand
+        ? pickRelatedCoursesForArticle(brand.id, rawTitle, 1)[0]
+        : undefined;
+      return {
+        title: `${rawTitle.slice(0, 100)} — Learn via ${matchedCourse?.title || brand.name}`,
+        link,
+        ...(matchedCourse ? { matchedCourse: { title: matchedCourse.title, url: matchedCourse.url } } : {}),
+      };
     }
     return null;
   } catch {
@@ -1325,6 +1346,12 @@ export async function buildDailyScheduledPost(
   const f = options.fetch ?? fetch;
   const newsItem = await fetchLiveIndustryNewsHeadline(brand, existingPosts, f);
   const topic = newsItem?.title || pickNextDailyPostTopic(brand, existingPosts);
+  const matchedCourse =
+    newsItem?.matchedCourse || pickRelatedCoursesForArticle(brand.id, topic, 1)[0];
+  const courseLink = matchedCourse?.url || brand.website || '';
+  const enrichedPrompt = matchedCourse
+    ? `${topic} | Connect update cleanly to website course "${matchedCourse.title}" (${matchedCourse.url}); strictly educational/industry focus (no movies, politics, or restricted content).`
+    : `${topic} | Strictly domain/craft focus for ${brand.name} (no movies, politics, or restricted content).`;
   const fallbackSlot = brand.creative.rulebook.schedule.exactTimes[0] || '09:30';
   const hhmm = /^\d{2}:\d{2}$/.test(brand.dailyPostTimeIst || '') ? brand.dailyPostTimeIst! : fallbackSlot;
   const istToday = options.istDateKey || istDayAndTime(nowIso)?.dateKey || nowIso.slice(0, 10);
@@ -1341,7 +1368,7 @@ export async function buildDailyScheduledPost(
   const gen = await generateAutomatedCampaignContent({
     brand,
     existingPosts,
-    topicPrompt: topic,
+    topicPrompt: enrichedPrompt,
     postCount: 1,
     includeArticle: false,
     createdBy: options.createdBy || 'scheduler-daily-post',
@@ -1367,9 +1394,16 @@ export async function buildDailyScheduledPost(
   });
 
   if (gen.posts[0]) {
+    const courseComment = matchedCourse
+      ? `Start learning ${matchedCourse.title}: ${matchedCourse.url}`
+      : courseLink
+        ? `Explore more on ${brand.name}: ${courseLink}`
+        : undefined;
     return {
       post: {
         ...gen.posts[0],
+        ...(courseLink ? { url: courseLink } : {}),
+        ...(courseComment ? { firstComment: courseComment } : {}),
         ...(newsItem?.link ? { newsSourceUrl: newsItem.link } : {}),
         status: 'pending',
         scheduledAt,
