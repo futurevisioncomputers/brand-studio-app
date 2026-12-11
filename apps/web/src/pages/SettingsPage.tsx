@@ -1479,16 +1479,37 @@ export default function SettingsPage() {
               <button
                 type="button"
                 onClick={() => {
-                  const accent = brand.creative?.primaryColor || '#0f766e';
-                  const site = brand.website || 'https://futurevisioncomputers.com';
-                  const branches = brand.branches || 'Surat · Vesu · Citylight · Pal';
-                  const contactMail = fromEmail || (brand.id === 'nerdit' ? 'admin@nerdit.in' : 'reports@futurevisioncomputers.com');
+                  const isNerdit = brand.id === 'nerdit';
+                  const isFv = brand.id === 'futurevision';
+                  const accent = isFv ? '#b91c1c' : brand.creative?.primaryColor || '#0f766e';
+                  const titleColor = isNerdit ? '#003b6c' : isFv ? '#0f2747' : accent;
+                  const site = brand.website || (isNerdit ? 'https://nerdit.in' : 'https://futurevisioncomputers.com');
+                  const branches = isFv
+                    ? '3 Surat Centres · Vesu · Citylight · Pal (Since 2006)'
+                    : isNerdit
+                      ? 'Python · Agentic AI · Data Analytics · Digital Marketing'
+                      : brand.branches || 'Surat · Official Brand Channel';
+                  const logoUrl = isFv
+                    ? 'https://futurevisioncomputers.com/assets/logo.webp'
+                    : isNerdit
+                      ? 'https://nerdit.in/nerdit-logo.png'
+                      : '';
+                  const contactMail = fromEmail || (isNerdit ? 'admin@nerdit.in' : 'reports@futurevisioncomputers.com');
+                  const replyAddress = replyTo || 'siddhuparakh2006@gmail.com';
+                  const waDigits = (brand.whatsappNumber || (isFv ? '919825771678' : '')).replace(/\D/g, '');
+                  const waLink = waDigits
+                    ? ` &nbsp;|&nbsp; <a href="https://wa.me/${waDigits}" style="color:#0f766e;font-weight:700;text-decoration:none;">WhatsApp: +${waDigits.slice(0, 2)} ${waDigits.slice(2)}</a>`
+                    : '';
                   setSignatureHtml(
-                    `<table cellpadding="0" cellspacing="0" style="font-family:Arial,sans-serif;font-size:13px;color:#0f172a;border-left:4px solid ${accent};padding-left:12px;">` +
-                      `<tr><td><strong style="font-size:15px;color:${accent};">${brand.name}</strong><br/>` +
-                      `<span style="color:#475569;">${branches}</span><br/>` +
-                      `<a href="${site}" style="color:${accent};font-weight:700;text-decoration:none;">${site.replace(/^https?:\/\//, '')}</a> · ` +
-                      `<a href="mailto:${replyTo || contactMail}" style="color:#334155;text-decoration:none;">${replyTo || contactMail}</a>` +
+                    `<table cellpadding="0" cellspacing="0" border="0" style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#0f172a;max-width:520px;border-left:4px solid ${accent};padding-left:14px;">` +
+                      (logoUrl
+                        ? `<tr><td style="padding-bottom:6px;"><img src="${logoUrl}" alt="${brand.name}" height="34" style="display:block;border:0;height:34px;width:auto;" /></td></tr>`
+                        : '') +
+                      `<tr><td style="line-height:1.55;">` +
+                      `<strong style="font-size:15px;color:${titleColor};">${brand.name}</strong><br/>` +
+                      `<span style="color:#475569;font-size:12px;">${branches}</span><br/>` +
+                      `<a href="${site}" style="color:${accent};font-weight:700;text-decoration:none;">${site.replace(/^https?:\/\//, '')}</a>${waLink}<br/>` +
+                      `<span style="color:#64748b;font-size:12px;">Email: <a href="mailto:${contactMail}" style="color:#334155;text-decoration:none;">${contactMail}</a> · Reply-To: <a href="mailto:${replyAddress}" style="color:#334155;text-decoration:none;">${replyAddress}</a></span>` +
                       `</td></tr></table>`,
                   );
                 }}

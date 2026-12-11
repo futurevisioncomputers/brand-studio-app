@@ -915,9 +915,9 @@ async function validateOrRegenerateArticleBody(
   if (countWords(md) < minWords && (geminiApiKey?.trim() || nvidiaApiKey?.trim())) {
     try {
       const retryPrompt = [
-        `Write a complete, non-repetitive Markdown guide titled "${title}" for ${brand.name} (${brand.industryLabel}).`,
+        `Write a clean, simple, explainable educational blog guide titled "${title}" for ${brand.name} (${brand.industryLabel}).`,
         `Target SEO keyword: ${keyword}. Minimum word count required: ${minWords} words.`,
-        'Include distinct, practical sections (implementation walkthrough, real examples, comparison table, and FAQs). Never repeat paragraphs.',
+        'Format like a calm human editorial blog: open with a 2-sentence Key Takeaway paragraph, explain concepts clearly in plain language, connect new AI tools/workflows to real courses taught at this site, include 1 Markdown comparison table (| Column | ... |), bullet/numbered steps, and 2-3 FAQs. Never repeat paragraphs or add hype.',
         'Return ONLY JSON: {"markdown":"# ..."}',
       ].join('\n');
       const retryResult = await generateStructuredJsonWithCloudFallback<{ markdown?: string }>(retryPrompt, {
@@ -1009,7 +1009,7 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
       `Reels audio mode: ${input.brand.creative.rulebook.reels.audioMode}`,
       `Topics requested: ${seedTopics.map((t, idx) => `${idx + 1}. [${t.format}] ${t.title}`).join('; ')}`,
       input.includeArticle
-        ? `Also write 1 SEO article in Markdown (${input.brand.creative.rulebook.articles.minWords} to ${input.brand.creative.rulebook.articles.maxWords} words) on "${seedTopics[0]?.title || input.topicPrompt || input.brand.name}".`
+        ? `Also write 1 calm, simple, explainable informational blog article in Markdown (${input.brand.creative.rulebook.articles.minWords} to ${input.brand.creative.rulebook.articles.maxWords} words) on "${seedTopics[0]?.title || input.topicPrompt || input.brand.name}". Open with a 2-sentence Short Answer/Key Takeaway, explain new AI tools & workflows clearly in plain language connected to courses we teach on ${input.brand.name}, include 1 Markdown comparison table (| Column | ... |) and 2-3 FAQs.`
         : 'Do not write an article.',
       'Return ONLY a raw JSON object with shape:',
       '{"posts":[{"title":"...","format":"carousel|reel|feed|story","instagramCaption":"...","facebookText":"...","linkedinText":"...","manualMusicCue":"..."}],"article":{"title":"...","kind":"buying guide","targetKeyword":"...","secondaryKeywords":["..."],"markdown":"# ..."}}',
