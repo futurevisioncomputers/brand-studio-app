@@ -638,6 +638,29 @@ export function renderApprovalReminderEmailHtml(
 }
 
 /** Sends unapproved article/post reminder email to configured brand recipients. */
+/** A short plain alert to the brand's owner mail (fix 53: offline CLI Bridge). */
+export async function deliverOwnerAlertEmail(
+  brand: BrandProfile,
+  recipients: readonly string[],
+  config: ReportEmailSecret | null,
+  alert: { subject: string; lines: readonly string[] },
+  f: FetchLike = fetch,
+): Promise<EmailDeliveryResult> {
+  const body = alert.lines.map((l) => `<p style="margin:0 0 10px;">${escapeHtml(l)}</p>`).join('');
+  return sendConfiguredEmail(
+    {
+      brandId: brand.id,
+      brandName: brand.name,
+      to: recipients,
+      subject: alert.subject,
+      html: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#0f172a;padding:20px;">${body}</div>`,
+      text: alert.lines.join('\n'),
+    },
+    config,
+    f,
+  );
+}
+
 export async function deliverApprovalReminderEmail(
   brand: BrandProfile,
   recipients: readonly string[],

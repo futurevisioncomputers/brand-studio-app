@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +17,7 @@ import {
   validateCanvaPackManifest,
 } from '../src/runner.mjs';
 import { createCliBridgeServer, isAllowedBridgeOrigin, resolveSafePackPath } from '../src/server.mjs';
+import { runAllEnabledBrands } from '../src/nightly-articles.mjs';
 
 describe('Local CLI Bridge', () => {
   const servers: ReturnType<typeof createCliBridgeServer>[] = [];
@@ -461,5 +462,86 @@ describe('Local CLI Bridge', () => {
       expect(json.error).toMatch(/NerdIT/);
     }
     expect(captured).toHaveLength(0);
+  });
+});
+
+describe('PC daily writer (fix 53)', () => {
+  const servers: ReturnType<typeof createCliBridgeServer>[] = [];
+  afterEach(async () => {
+    for (const s of servers) await new Promise<void>((resolve) => s.close(() => resolve()));
+    servers.length = 0;
+  });
+
+  it('/writer-token saves a valid token from the app and refuses anything else', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bs-writer-'));
+    const tokenPath = join(dir, '.writer-token');
+    try {
+      const server = createCliBridgeServer({ writerTokenPath: tokenPath });
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const good = `bsw_${'a'.repeat(64)}`;
+      const ok = await fetch(`${base}/writer-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://fv-brand-studio.web.app' },
+        body: JSON.stringify({ token: good }),
+      });
+      expect(ok.status).toBe(200);
+      expect(readFileSync(tokenPath, 'utf8').trim()).toBe(good);
+      const bad = await fetch(`${base}/writer-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: 'not-a-token' }),
+      });
+      expect(bad.status).toBe(400);
+      const foreign = await fetch(`${base}/writer-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+        body: JSON.stringify({ token: `bsw_${'b'.repeat(64)}` }),
+      });
+      expect(foreign.status).toBe(403);
+      expect(readFileSync(tokenPath, 'utf8').trim()).toBe(good);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('--all-enabled writes every planned brand and saves each to Brand Studio with the token', async () => {
+    const calls: Array<{ action: string; token: string | null; body: Record<string, unknown> }> = [];
+    const f = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const token = new Headers(init.headers).get('X-Brand-Bridge-Token');
+      calls.push({ action: String(body.action), token, body });
+      if (body.action === 'bridge-daily-plan') {
+        return new Response(JSON.stringify({
+          ok: true,
+          istDate: '2026-12-12',
+          briefs: [
+            { brandId: 'futurevision', brandName: 'FV', industry: 'IT', title: 'Power BI Roadmap', kind: 'career roadmap', targetKeyword: 'power bi', minWords: 600, maxWords: 1400 },
+            { brandId: 'nerdit', brandName: 'NERDIT', industry: 'Tech', title: 'FastAPI Guide', kind: 'career roadmap', targetKeyword: 'fastapi', minWords: 600, maxWords: 1400 },
+          ],
+        }), { status: 200 });
+      }
+      if (body.brandId === 'nerdit') return new Response(JSON.stringify({ ok: false, error: 'Too short' }), { status: 422 });
+      return new Response(JSON.stringify({ ok: true, articleId: 'art-daily-futurevision-20261212' }), { status: 200 });
+    });
+    const out = await runAllEnabledBrands({
+      apiUrl: 'https://example.test/brandApi',
+      token: 'bsw_x',
+      fetch: f as never,
+      writeArticle: async (brief: { title: string }) => ({ markdown: `# ${brief.title}\n\nbody`, secondaryKeywords: ['a'], provider: 'claude' }),
+      saveFiles: () => undefined,
+    });
+    expect(calls.map((c) => c.action)).toEqual(['bridge-daily-plan', 'bridge-save-article', 'bridge-save-article']);
+    expect(calls.every((c) => c.token === 'bsw_x')).toBe(true);
+    expect(calls[1].body).toMatchObject({ brandId: 'futurevision', title: 'Power BI Roadmap', markdown: '# Power BI Roadmap\n\nbody' });
+    expect(out.saved).toEqual(['futurevision']);
+    expect(out.failed).toEqual([{ brandId: 'nerdit', error: 'Too short' }]);
+  });
+
+  it('--all-enabled without a token says how to connect, and writes nothing', async () => {
+    await expect(
+      runAllEnabledBrands({ apiUrl: 'https://example.test/brandApi', token: '', fetch: vi.fn() as never, writeArticle: vi.fn(), saveFiles: vi.fn() }),
+    ).rejects.toThrow(/Connect PC daily writer/);
   });
 });

@@ -68,7 +68,7 @@ export default function ArticlesPage() {
     checkArticleLive,
     syncArticleStats,
     emailArticleCrossPostReport,
-    generateDailyArticle,
+    reportBridgeOffline,
     draftArticleWithCliVisuals,
     illustrateArticleWithPlugin,
     queueArticleCanvaCover,
@@ -113,7 +113,11 @@ export default function ArticlesPage() {
   if (!brand) return null;
 
   async function draftArticleViaCli() {
-    if (!cliBridgeOnline || !cliBridgeUrl) return;
+    if (!cliBridgeOnline || !cliBridgeUrl) {
+      setCliMsg("The CLI Bridge is offline. It starts by itself when the owner's PC is logged in; ask the owner to turn the PC on.");
+      void reportBridgeOffline(brand.id, 'write an article with AI').catch(() => undefined);
+      return;
+    }
     setCliBusy(true);
     setCliMsg('');
     try {
@@ -514,20 +518,6 @@ export default function ArticlesPage() {
     showToast({ message: `Added social teaser${pinEnabled ? ' + Pinterest Pin' : ''} for "${art.title}" to Approvals.` });
   }
 
-  async function handleGenerateDailyArticle() {
-    if (!brand) return;
-    setDailyBusy(true);
-    setPubErr(null);
-    try {
-      const res = await generateDailyArticle(brand.id);
-      showToast({ message: res.message });
-    } catch (err) {
-      setPubErr(err instanceof Error ? err.message : 'Daily article generation failed.');
-    } finally {
-      setDailyBusy(false);
-    }
-  }
-
   async function handleGenerateDailyCliArticle() {
     if (!brand || !cliBridgeOnline) return;
     setDailyBusy(true);
@@ -672,15 +662,6 @@ export default function ArticlesPage() {
 
         {can('propose_draft', brand.id) && (
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={dailyBusy}
-              onClick={() => void handleGenerateDailyArticle()}
-              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
-            >
-              <CalendarClock className="h-3.5 w-3.5" />
-              {dailyBusy ? 'Generating…' : "Generate Today's Scheduled Article"}
-            </button>
             <button
               type="button"
               disabled={dailyBusy || !cliBridgeOnline}
@@ -1200,7 +1181,7 @@ export default function ArticlesPage() {
             </button>
             <button
               type="button"
-              disabled={cliBusy || !cliBridgeOnline}
+              disabled={cliBusy}
               onClick={() => void draftArticleViaCli()}
               className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-stone-50 disabled:opacity-45"
             >

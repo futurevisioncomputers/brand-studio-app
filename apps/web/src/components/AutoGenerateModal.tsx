@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toIstIsoString } from '@brand-studio/shared';
-import { Cloud, Layers, Sparkles, Terminal, X } from 'lucide-react';
+import { Layers, RefreshCw, Sparkles, Terminal, X } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
 import { ScheduleDateTimePicker, istDateKeyOffset } from './ui/DateTimeControls';
 
@@ -15,6 +15,8 @@ export default function AutoGenerateModal({
     visibleBrands,
     activeBrand,
     cliBridgeOnline,
+    checkCliBridge,
+    reportBridgeOffline,
     autoGenerateCampaign,
     showToast,
     setActiveTab,
@@ -28,17 +30,26 @@ export default function AutoGenerateModal({
   );
   const [includeArticle, setIncludeArticle] = useState(defaultIncludeArticle);
   const [referencePhotosDir, setReferencePhotosDir] = useState('');
-  const [engineMode, setEngineMode] = useState<'cloud' | 'cli_bridge' | 'plugin_pack'>(
-    targetBrand?.googleWorkspace?.cloudAiConfigured || !cliBridgeOnline ? 'cloud' : 'cli_bridge',
-  );
+  // Fix 53: no Cloud engine. Articles and posts are written only by the CLI Bridge or the plugin pack.
+  const [engineMode, setEngineMode] = useState<'cli_bridge' | 'plugin_pack'>('cli_bridge');
   const [stepMsg, setStepMsg] = useState('');
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [errMsg, setErrMsg] = useState('');
+  const alertedRef = useRef(false);
+
+  // Someone tried to write while the bridge is offline: the owner gets one mail per brand per day.
+  useEffect(() => {
+    if (cliBridgeOnline || !targetBrand || alertedRef.current) return;
+    alertedRef.current = true;
+    void reportBridgeOffline(targetBrand.id, 'auto-generate posts and an article').catch(() => undefined);
+  }, [cliBridgeOnline, targetBrand, reportBridgeOffline]);
 
   if (!targetBrand) return null;
 
   async function handleRun(e: React.FormEvent) {
     e.preventDefault();
+    if (!cliBridgeOnline) return;
     setBusy(true);
     setErrMsg('');
     setStepMsg('');
@@ -89,7 +100,7 @@ export default function AutoGenerateModal({
               Auto-Generate Posts &amp; Article — {targetBrand.name}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Pulls Ready rows from Google Sheets &amp; clips from Drive, or runs CLI Bridge + Brand Studio Plugin + NERDIT hook/craft checks before Manager approval.
+              Written on the owner's PC by the CLI Bridge (or the plugin pack), with NERDIT hook and craft checks, then sent for Manager approval.
             </p>
           </div>
           <button
@@ -104,7 +115,7 @@ export default function AutoGenerateModal({
 
         <form onSubmit={handleRun} className="space-y-4">
           <label className="block text-xs font-bold text-slate-700">
-            Campaign Topic / Brief (or leave blank to read from Google Sheets Briefs &amp; Drive)
+            Campaign Topic / Brief
             <input
               value={topicPrompt}
               onChange={(e) => setTopicPrompt(e.target.value)}
@@ -147,19 +158,7 @@ export default function AutoGenerateModal({
 
           <div className="space-y-2">
             <p className="text-xs font-bold text-slate-700">Generation Engine</p>
-            <div className="grid gap-2 sm:grid-cols-3 text-xs">
-              <button
-                type="button"
-                onClick={() => setEngineMode('cloud')}
-                className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left font-bold ${
-                  engineMode === 'cloud'
-                    ? 'border-teal-700 bg-teal-50 text-teal-900'
-                    : 'border-stone-200 bg-white text-slate-700'
-                }`}
-              >
-                <Cloud className="h-4 w-4 shrink-0" />
-                <span>Cloud (Drive + Sheets + AI)</span>
-              </button>
+            <div className="grid gap-2 sm:grid-cols-2 text-xs">
               <button
                 type="button"
                 disabled={!cliBridgeOnline}
@@ -171,7 +170,7 @@ export default function AutoGenerateModal({
                 }`}
               >
                 <Terminal className="h-4 w-4 shrink-0" />
-                <span>CLI Bridge + NERDIT Craft {cliBridgeOnline ? '' : '(Offline)'}</span>
+                <span>Local CLI Bridge {cliBridgeOnline ? '' : '(Offline)'}</span>
               </button>
               <button
                 type="button"
@@ -184,9 +183,32 @@ export default function AutoGenerateModal({
                 }`}
               >
                 <Layers className="h-4 w-4 shrink-0" />
-                <span>Full Plugin Pack (Canva + Reels)</span>
+                <span>Plugin pack (Canva + Reels)</span>
               </button>
             </div>
+            {!cliBridgeOnline && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900">
+                <span>
+                  The CLI Bridge is offline. It starts by itself when the owner's PC is logged in; ask the owner to turn the PC on.
+                </span>
+                <button
+                  type="button"
+                  disabled={checking}
+                  onClick={async () => {
+                    setChecking(true);
+                    try {
+                      await checkCliBridge();
+                    } finally {
+                      setChecking(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  {checking ? 'Checking…' : 'Check again'}
+                </button>
+              </div>
+            )}
           </div>
 
           {engineMode === 'plugin_pack' && (
@@ -223,7 +245,7 @@ export default function AutoGenerateModal({
             </button>
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || !cliBridgeOnline}
               className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-5 py-2.5 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-50"
             >
               <Sparkles className="h-4 w-4" />

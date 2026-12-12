@@ -58,7 +58,8 @@ import { getFirebaseClients, isFirebaseConfigured } from '../firebase';
 import {
   cloudAddFestival,
   cloudApprovePost,
-  cloudAutoGenerateContent,
+  cloudBridgeOfflineAlert,
+  cloudCreateBridgeToken,
   cloudBackupMediaToDrive,
   cloudBootstrapFirstAdmin,
   cloudConnectSocial,
@@ -72,7 +73,6 @@ import {
   cloudCreateTrackedLink,
   cloudDisconnectGoogleWorkspace,
   cloudDisconnectSocial,
-  cloudGenerateDailyArticle,
   cloudGenerateDailyPost,
   cloudGenerateInviteLink,
   cloudGenerateMonthlyReport,
@@ -364,7 +364,10 @@ interface StudioContextValue {
     target: 'blogger' | 'wordpress' | 'tumblr',
     input?: { clientId?: string; clientSecret?: string },
   ) => Promise<string>;
-  generateDailyArticle: (brandId: string) => Promise<{ article: BrandArticle; message: string }>;
+  /** Fix 53: one mail per brand per IST day when someone tries to write while the CLI Bridge is offline. */
+  reportBridgeOffline: (brandId: string, what: string) => Promise<void>;
+  /** Fix 53: connects the PC daily writer (admins): a new token, handed to the running CLI Bridge. */
+  connectPcWriter: () => Promise<{ connected: boolean; token?: string; message: string }>;
   triggerGithubCrosspost: (brandId: string, workflows?: string[]) => Promise<{ ok: boolean; dispatched: string[]; message: string }>;
   saveCmsConfig: (
     brandId: string,
@@ -445,7 +448,7 @@ interface StudioContextValue {
       postCount?: number;
       startAt?: string;
       includeArticle?: boolean;
-      mode?: 'cloud' | 'cli_bridge' | 'plugin_pack';
+      mode?: 'cli_bridge' | 'plugin_pack';
       referencePhotosDir?: string;
       onProgress?: (step: string) => void;
     },
@@ -1518,43 +1521,32 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return res.url;
   }
 
-  async function generateDailyArticle(brandId: string): Promise<{ article: BrandArticle; message: string }> {
-    if (isFirebaseConfigured) {
-      const res = await cloudGenerateDailyArticle(brandId);
-      setArticles((prev) => [res.article, ...prev.filter((a) => a.id !== res.article.id)]);
-      await queueArticleCanvaCover(brandId, {
-        title: res.article.title,
-        targetKeyword: res.article.targetKeyword,
-      }).catch(() => {});
-      return res;
+  async function reportBridgeOffline(brandId: string, what: string): Promise<void> {
+    if (!isFirebaseConfigured) return;
+    await cloudBridgeOfflineAlert(brandId, what);
+  }
+
+  async function connectPcWriter(): Promise<{ connected: boolean; token?: string; message: string }> {
+    if (!isFirebaseConfigured) return { connected: false, message: 'Local demo: there is no PC writer to connect.' };
+    const { token } = await cloudCreateBridgeToken();
+    if (cliBridgeOnline && cliBridgeUrl) {
+      try {
+        const res = await fetch(`${cliBridgeUrl.replace(/\/$/, '')}/writer-token`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token }),
+        });
+        const data = (await res.json()) as { ok?: boolean; error?: string };
+        if (res.ok && data.ok) return { connected: true, message: 'PC daily writer connected.' };
+      } catch {
+        // Fall through: show the token once so the owner can put it on the PC by hand.
+      }
     }
-    const brand = brands.find((b) => b.id === brandId);
-    const pool = brand?.dailyArticleTopics?.length ? brand.dailyArticleTopics : [`${brand?.name || 'Brand'} Daily Guide`];
-    const used = new Set(articles.filter((a) => a.brandId === brandId).map((a) => toSlug(a.title)));
-    const topic = pool.find((t) => !used.has(toSlug(t))) || pool[0];
-    const now = new Date();
-    const hhmm = brand?.dailyArticleTimeIst || '10:00';
-    const nextDay = new Date(now.getTime() + 86_400_000).toISOString().slice(0, 10);
-    const art: BrandArticle = {
-      id: `art-daily-${Date.now().toString(36)}`,
-      brandId,
-      title: topic,
-      slug: `${toSlug(topic)}-${now.toISOString().slice(0, 10).replace(/-/g, '')}`,
-      kind: 'career roadmap',
-      targetKeyword: topic,
-      secondaryKeywords: [brand?.name || brandId, brand?.industryLabel || 'Tech'],
-      researchSources: brand?.website ? [{ url: brand.website, quote: `${brand.name} official curriculum` }] : [],
-      markdown: `# ${topic}\n\n${brand?.name || 'Brand'} daily scheduled guide on **${topic}**.\n\n## Core Takeaways\n\n- Practical project structure for ${topic}\n- Step-by-step checklist for students and engineers\n- Explore full details on ${brand?.website || 'our website'}`,
-      status: 'proposed',
-      scheduledPublishAt: `${nextDay}T${hhmm}:00+05:30`,
-      syndicationLinks: {},
-      createdBy: currentUser.uid,
-      createdAt: now.toISOString(),
-      updatedAt: now.toISOString(),
+    return {
+      connected: false,
+      token,
+      message: 'The CLI Bridge is offline. Put this token in BRAND_STUDIO_BRIDGE_TOKEN on the PC; it is shown only once.',
     };
-    setArticles((prev) => [art, ...prev]);
-    await queueArticleCanvaCover(brandId, { title: art.title, targetKeyword: art.targetKeyword }).catch(() => {});
-    return { article: art, message: `Generated "${art.title}", queued 16:9 Canva cover, and scheduled for approval (${nextDay} ${hhmm} IST).` };
   }
 
   async function generateDailyPost(brandId: string): Promise<{ post?: SocialPost; designRequest?: { id: string; topic: string }; message: string }> {
@@ -2656,7 +2648,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       postCount?: number;
       startAt?: string;
       includeArticle?: boolean;
-      mode?: 'cloud' | 'cli_bridge' | 'plugin_pack';
+      mode?: 'cli_bridge' | 'plugin_pack';
       referencePhotosDir?: string;
       onProgress?: (step: string) => void;
     },
@@ -2684,7 +2676,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
     if (input.mode === 'cli_bridge') {
       if (!cliBridgeOnline || !cliBridgeUrl) {
-        throw new Error('Local CLI Bridge is offline. Switch to Cloud mode or run npm run cli-bridge.');
+        void reportBridgeOffline(brandId, 'auto-generate posts and an article').catch(() => undefined);
+        throw new Error("The CLI Bridge is offline. It starts by itself when the owner's PC is logged in; ask the owner to turn the PC on.");
       }
       const res = await fetch(`${cliBridgeUrl.replace(/\/$/, '')}/auto-generate`, {
         method: 'POST',
@@ -2800,79 +2793,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       };
     }
 
-    if (isFirebaseConfigured) {
-      const res = await cloudAutoGenerateContent(brandId, input);
-      if (res.posts?.length) {
-        setPosts((prev) => [...res.posts, ...prev.filter((p) => !res.posts.some((np) => np.id === p.id))]);
-      }
-      if (res.designRequests?.length) {
-        setDesignRequests((prev) => [
-          ...res.designRequests!,
-          ...prev.filter((d) => !res.designRequests!.some((nd) => nd.id === d.id)),
-        ]);
-      }
-      if (res.articles?.length) {
-        setArticles((prev) => [...res.articles, ...prev.filter((a) => !res.articles.some((na) => na.id === a.id))]);
-      }
-      return {
-        engine: res.engine,
-        postsCount: res.posts?.length ?? 0,
-        designRequestsCount: res.designRequests?.length ?? 0,
-        articlesCount: res.articles?.length ?? 0,
-      };
-    }
-
-    // Offline/Local demo synthesis matching the brand rulebook cleanly
-    const topic = (input.topicPrompt || `${brand.name} Campaign`).trim();
-    const times = brand.creative.rulebook.schedule.exactTimes.length
-      ? brand.creative.rulebook.schedule.exactTimes
-      : ['11:30', '19:00'];
-    const baseMs = input.startAt && Number.isFinite(Date.parse(input.startAt)) ? Date.parse(input.startAt) : Date.now() + 86_400_000;
-    for (let i = 0; i < count; i += 1) {
-      const fmt: SocialFormat = i % 3 === 1 ? 'reel' : i % 2 === 0 ? 'carousel' : 'feed';
-      const needsManual = shouldRouteToManualQueue({ format: fmt, requiresManualPost: false }, brand);
-      const scheduledAt =
-        i === 0 && input.startAt
-          ? input.startAt
-          : toIstIsoString(`${new Date(baseMs + i * 86_400_000).toISOString().slice(0, 10)}T${times[i % times.length]}`);
-      createPost({
-        brandId: brand.id,
-        title: count > 1 ? `${topic} — ${fmt.toUpperCase()} #${i + 1}` : topic,
-        format: fmt,
-        status: 'pending',
-        platforms: fmt === 'reel' ? ['instagram', 'facebook'] : ['instagram', 'facebook', 'linkedin'],
-        requiresManualPost: needsManual,
-        ...(fmt === 'reel' && needsManual
-          ? { manualMusicCue: 'Trending Instagram Reels audio (attach before publishing)' }
-          : {}),
-        rulebookVersion: brand.creative.rulebook.version,
-        instagramCaption: `${topic} — ${brand.name}.\n\n${brand.cta} #${brand.slug.replace(/-/g, '')}`,
-        facebookText: `${topic} from ${brand.name}. ${brand.cta}`,
-        linkedinText: `${topic} | Insights from ${brand.name} (${brand.industryLabel}).`,
-        mediaUrls: [],
-        ...(scheduledAt ? { scheduledAt } : {}),
-      });
-    }
-    let artCount = 0;
-    if (includeArticle) {
-      const minW = brand.creative.rulebook.articles.minWords || 600;
-      const basePara = `Practical guide covering **${topic}** for ${brand.name} (${brand.industryLabel}). ${brand.cta}. `;
-      const paddedBody = `# ${topic} — Complete Guide\n\n` + basePara.repeat(Math.ceil(minW / 12));
-      createArticle({
-        brandId: brand.id,
-        title: `${topic} — Complete Guide`,
-        slug: toSlug(`${topic}-complete-guide`),
-        kind: 'buying guide',
-        targetKeyword: topic,
-        secondaryKeywords: [brand.name, brand.industryLabel],
-        researchSources: brand.website ? [{ url: brand.website, quote: `${brand.name} guide` }] : [],
-        markdown: paddedBody.trim(),
-        status: 'proposed',
-        rulebookVersion: brand.creative.rulebook.version,
-      });
-      artCount = 1;
-    }
-    return { engine: 'rulebook_demo', postsCount: count, articlesCount: artCount };
+    // Fix 53: no cloud writing and no template text. Only the CLI Bridge or the plugin pack write content.
+    throw new Error('Choose the Local CLI Bridge or the plugin pack: cloud writing was removed.');
   }
 
   async function draftArticleWithCliVisuals(
@@ -3169,7 +3091,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         checkArticleLive,
         saveSyndicationConfig,
         startSyndicationOAuth,
-        generateDailyArticle,
+        reportBridgeOffline,
+        connectPcWriter,
         generateDailyPost,
         testDmPermissions,
         triggerGithubCrosspost,

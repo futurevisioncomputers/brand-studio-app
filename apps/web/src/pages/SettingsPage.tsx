@@ -65,6 +65,7 @@ export default function SettingsPage() {
     setCliBridgeUrl,
     setCliBridgePreferredProvider,
     checkCliBridge,
+    connectPcWriter,
     firebaseReady,
     resetLocalDemo,
     updateBrand,
@@ -155,6 +156,8 @@ export default function SettingsPage() {
   // System CLI bridge state
   const [bridgeDraftUrl, setBridgeDraftUrl] = useState(cliBridgeUrl);
   const [checkingBridge, setCheckingBridge] = useState(false);
+  const [pcWriterBusy, setPcWriterBusy] = useState(false);
+  const [pcWriterToken, setPcWriterToken] = useState('');
   const [settingsErr, setSettingsErr] = useState('');
 
   // Google Drive & Sheets automation state
@@ -1891,6 +1894,41 @@ export default function SettingsPage() {
               <RefreshCw className={`h-4 w-4 ${checkingBridge ? 'animate-spin' : ''}`} />
               {checkingBridge ? 'Checking…' : 'Save & test bridge'}
             </button>
+
+            {canManageUsers && (
+              <div className="space-y-2 border-t border-stone-200 pt-4">
+                <p className="text-sm font-extrabold text-slate-900">PC daily writer</p>
+                <p className="text-xs text-slate-500">
+                  The PC writes each brand's daily article at 09:30 IST and saves it here for approval. Connect it once;
+                  connecting again replaces the old key.
+                </p>
+                <button
+                  type="button"
+                  disabled={pcWriterBusy}
+                  onClick={async () => {
+                    setPcWriterBusy(true);
+                    setPcWriterToken('');
+                    try {
+                      const res = await connectPcWriter();
+                      if (res.token) setPcWriterToken(res.token);
+                      showToast({ message: res.message });
+                    } catch (err) {
+                      showToast({ message: err instanceof Error ? err.message : 'Could not connect the PC writer.' });
+                    } finally {
+                      setPcWriterBusy(false);
+                    }
+                  }}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-5 py-2.5 text-sm font-bold text-slate-800 hover:bg-stone-100 disabled:opacity-50"
+                >
+                  {pcWriterBusy ? 'Connecting…' : 'Connect PC daily writer'}
+                </button>
+                {pcWriterToken && (
+                  <p className="break-all rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900">
+                    Shown once. On the PC, set BRAND_STUDIO_BRIDGE_TOKEN={pcWriterToken}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

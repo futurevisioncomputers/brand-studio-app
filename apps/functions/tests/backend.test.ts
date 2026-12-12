@@ -40,6 +40,7 @@ import {
   validatePublishNowCandidate,
 } from '../src/brandService';
 import { unwiredPublishAdapter } from '../src/index';
+import { nextDailySlot } from '../src/localWriter';
 import {
   buildBrandedNewsletterHtml,
   createPublicBioCache,
@@ -74,7 +75,6 @@ import {
 } from '../src/paidAnalytics';
 import {
   backupPostsMediaToDrive,
-  buildDailyScheduledArticle,
   buildDailyScheduledPost,
   extractDriveFolderId,
   extractSpreadsheetId,
@@ -1342,13 +1342,14 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     expect(createdFolders).toEqual(['Images', 'Clips & Reels']);
     expect(driveSummary.patches[0].driveWebViewLink).toContain('drive-file-1');
 
-    // Fix 1 & Fix 5: briefs without publishable HTTPS URL create DesignRequest (waiting_for_pc), never media-less posts, and articles never add filler padding
+    // Fix 1 & Fix 5: briefs without publishable HTTPS URL create DesignRequest (waiting_for_pc), never media-less posts.
+    // Fix 53: without AI text no article is saved (no template body), so the article is asked for separately below.
     const autoRes = await generateAutomatedCampaignContent({
       brand: shaurya,
       existingPosts: [],
       topicPrompt: 'Winter Chanderi Kurta Edit',
       postCount: 2,
-      includeArticle: true,
+      includeArticle: false,
       createdBy: 'u-admin',
       driveFiles: [
         {
@@ -1365,12 +1366,18 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     expect(autoRes.designRequests[0].status).toBe('waiting_for_pc');
     expect(autoRes.designRequests[0].format).toBe('reel');
     expect(autoRes.designRequests[0].driveFileId).toBe('df-1');
-    expect(autoRes.articles).toHaveLength(1);
-    expect(autoRes.articles[0].status).toBe('proposed');
-    expect(autoRes.articles[0].needsWriting).toBe(true);
-    expect(autoRes.articles[0].needsWritingReason).toContain('Too short');
-    expect(autoRes.articles[0].markdown).not.toContain('Frequently Asked Questions on');
+    expect(autoRes.articles).toHaveLength(0);
     expect(autoRes.designRequests[0].captions?.instagramCaption || '').not.toMatch(/#BrandStudio|curated by/i);
+    await expect(
+      generateAutomatedCampaignContent({
+        brand: shaurya,
+        existingPosts: [],
+        topicPrompt: 'Winter Chanderi Kurta Edit',
+        postCount: 0,
+        includeArticle: true,
+        createdBy: 'u-admin',
+      }),
+    ).rejects.toThrow(/No AI article text/);
   });
 
   it('cross-posts articles to Hashnode, Dev.to, WordPress, Blogger, Tumblr, Legacy Medium & pings IndexNow', async () => {
@@ -1776,10 +1783,8 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     const topic = pickNextDailyArticleTopic(nerdit, existing);
     expect(topics).toContain(topic);
 
-    const built = await buildDailyScheduledArticle(nerdit, existing, { nowIso: '2026-12-10T04:00:00Z' });
-    expect(built.brandId).toBe('nerdit');
-    expect(built.status).toBe('proposed');
-    expect(built.scheduledPublishAt).toBe('2026-12-10T04:30:00.000Z');
+    // Fix 53: the cloud no longer writes the daily article; the PC writer's article gets the brand's next slot.
+    expect(nextDailySlot(nerdit, '2026-12-10T04:00:00Z')).toBe('2026-12-10T04:30:00.000Z');
 
     // Daily scheduled Path A designRequest + SocialPost with media + Service Account zero-token IAMCredentials fallback
     const postOrReq = await buildDailyScheduledPost(nerdit, SEED_POSTS.filter((p) => p.brandId === 'nerdit'), {

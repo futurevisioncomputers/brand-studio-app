@@ -185,6 +185,9 @@ export async function generateStructuredJsonWithCloudFallback<T>(
           }),
         },
       );
+      if (!gemRes.ok) {
+        console.warn(`AI failure: provider gemini, model gemini-2.5-flash, HTTP ${gemRes.status}: ${(await gemRes.text().catch(() => '')).slice(0, 300)}`);
+      }
       if (gemRes.ok) {
         const raw = await gemRes.text();
         const gemBody = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
@@ -200,9 +203,10 @@ export async function generateStructuredJsonWithCloudFallback<T>(
             data: JSON.parse(cleaned) as T,
           };
         }
+        console.warn('AI failure: provider gemini, model gemini-2.5-flash, the reply was not JSON.');
       }
-    } catch {
-      // Fall through cleanly to NVIDIA NIM waterfall below.
+    } catch (err) {
+      console.warn(`AI failure: provider gemini, model gemini-2.5-flash: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -233,9 +237,13 @@ export async function generateStructuredJsonWithCloudFallback<T>(
             data: JSON.parse(cleaned) as T,
           };
         }
-      } catch {
-        // Return null cleanly so deterministic synthesis handles the fallback.
+        console.warn(`AI failure: provider nvidia, model ${nvRes.model}, the reply was not JSON.`);
+      } catch (err) {
+        console.warn(`AI failure: provider nvidia, model ${nvRes.model}: ${err instanceof Error ? err.message : String(err)}`);
       }
+    } else {
+      // One line per model tried: "<label> (<status>): <error>".
+      console.warn(`AI failure: provider nvidia, models tried: ${nvRes.error}`);
     }
   }
 

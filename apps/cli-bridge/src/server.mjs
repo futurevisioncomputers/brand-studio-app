@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { WRITER_TOKEN_PATH } from './nightly-articles.mjs';
 import {
   APP_ROOT,
   CANVA_CATALOG_PATH,
@@ -131,6 +132,8 @@ export function createCliBridgeServer(deps = {}) {
   const auditCraft = deps.runNerditCraftAudit ?? runNerditCraftAudit;
   const renderVisuals = deps.renderArticleVisuals ?? renderArticleVisuals;
   const usedTemplatesPath = deps.usedTemplatesPath ?? CANVA_USED_TEMPLATES_PATH;
+  // Fix 53: where the PC daily writer's token is kept (git-ignored), handed over by the app's Settings.
+  const writerTokenPath = deps.writerTokenPath ?? WRITER_TOKEN_PATH;
   const checkCanvaPack =
     deps.validateCanvaPackManifest ??
     ((pack, currentDir = '') =>
@@ -179,6 +182,18 @@ export function createCliBridgeServer(deps = {}) {
     }
 
     const url = new URL(req.url || '/', 'http://127.0.0.1');
+
+    if (req.method === 'POST' && url.pathname === '/writer-token') {
+      const body = await readJsonBody(req);
+      const token = String(body.token || '').trim();
+      if (!/^bsw_[0-9a-f]{64}$/.test(token)) {
+        sendJson(res, 400, { ok: false, error: 'Not a PC writer token.' });
+        return;
+      }
+      writeFileSync(writerTokenPath, `${token}\n`, 'utf8');
+      sendJson(res, 200, { ok: true });
+      return;
+    }
 
     if (req.method === 'GET' && url.pathname === '/health') {
       const availableProviders = getProviders();

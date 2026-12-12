@@ -718,15 +718,6 @@ export async function cloudStartSyndicationOAuth(
   });
 }
 
-export async function cloudGenerateDailyArticle(
-  brandId: string,
-): Promise<{ article: BrandArticle; message: string }> {
-  return callCloudFunction('brandApi', {
-    action: 'generate-daily-article',
-    brandId,
-  });
-}
-
 export async function cloudGenerateDailyPost(
   brandId: string,
 ): Promise<{ post?: SocialPost; designRequest?: { id: string; topic: string }; message: string }> {
@@ -1083,15 +1074,14 @@ export async function cloudBackupMediaToDrive(brandId: string): Promise<{
   });
 }
 
-export async function cloudAutoGenerateContent(
-  brandId: string,
-  input: { topicPrompt?: string; postCount?: number; includeArticle?: boolean },
-): Promise<{ engine: string; posts: SocialPost[]; designRequests?: DesignRequest[]; articles: BrandArticle[] }> {
-  return callCloudFunction('workspaceApi', {
-    action: 'auto-generate',
-    brandId,
-    ...input,
-  });
+/** Fix 53: tells the owner (one mail per brand per IST day) that someone tried to write while the bridge was offline. */
+export async function cloudBridgeOfflineAlert(brandId: string, what: string): Promise<{ sent: boolean; message: string }> {
+  return callCloudFunction('brandApi', { action: 'bridge-offline-alert', brandId, what });
+}
+
+/** Fix 53: a new PC writer token (admins only). Returned once; the server keeps only its hash. */
+export async function cloudCreateBridgeToken(): Promise<{ token: string }> {
+  return callCloudFunction('brandApi', { action: 'create-bridge-token' });
 }
 
 export async function cloudCreateDesignRequest(reqItem: DesignRequest): Promise<void> {

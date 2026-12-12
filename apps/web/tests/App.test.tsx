@@ -591,15 +591,15 @@ describe('Brand Studio Graphical App', () => {
     // Auto-generate posts + article from Calendar modal
     fireEvent.click(within(nav).getByRole('button', { name: /^Calendar/i }));
     fireEvent.click(screen.getByRole('button', { name: /Auto-generate posts/i }));
-    expect(screen.getByRole('dialog', { name: /Auto-Generate Posts & Article/i })).toBeInTheDocument();
-
-    fireEvent.change(screen.getByPlaceholderText(/Festive Kurtis Edit/i), {
-      target: { value: 'Bridal Paithani Automated Series' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: /Generate & Queue for Approval/i }));
-
-    expect(await screen.findByText(/Generated 3 pending post\(s\) and 1 article\(s\)/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/Bridal Paithani Automated Series/i).length).toBeGreaterThan(0);
+    const genDialog = screen.getByRole('dialog', { name: /Auto-Generate Posts & Article/i });
+    // Fix 53: no Cloud engine; with the CLI Bridge offline, Run is disabled and the window says why.
+    expect(within(genDialog).queryByRole('button', { name: /Cloud/i })).not.toBeInTheDocument();
+    expect(within(genDialog).getByRole('button', { name: /CLI Bridge/i })).toBeInTheDocument();
+    expect(within(genDialog).getByRole('button', { name: /Plugin pack/i })).toBeInTheDocument();
+    expect(within(genDialog).getByRole('button', { name: /Generate & Queue for Approval/i })).toBeDisabled();
+    expect(within(genDialog).getByText(/The CLI Bridge is offline\. It starts by itself when the owner's PC is logged in/i)).toBeInTheDocument();
+    expect(within(genDialog).getByRole('button', { name: /Check again/i })).toBeInTheDocument();
+    fireEvent.click(within(genDialog).getByRole('button', { name: /Close auto-generator/i }));
 
     // Sync to Google Sheets button also available in Results -> More
     fireEvent.click(within(nav).getByRole('button', { name: /^Results$/i }));
@@ -690,10 +690,13 @@ describe('Brand Studio Graphical App', () => {
     expect(within(dialog).getByText(/Cross-post teaser sent to WordPress/i)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: /Close preview/i }));
 
-    // Daily Auto-Article generator & GitHub Actions cross-post trigger in Articles
-    fireEvent.click(screen.getByRole('button', { name: /Generate Today's Scheduled Article/i }));
-    expect(await screen.findByText(/scheduled for approval/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/10:00\s*am\s*IST/i).length).toBeGreaterThan(0);
+    // Fix 53: the cloud daily-article button is gone (the PC writer writes it); GitHub cross-post trigger stays.
+    expect(screen.queryByRole('button', { name: /Generate Today's Scheduled Article/i })).not.toBeInTheDocument();
+    // Write with AI stays clickable while the bridge is offline and says why nothing was written.
+    fireEvent.click(screen.getAllByRole('button', { name: /^Edit & images$/i })[0]);
+    fireEvent.click(screen.getByRole('button', { name: /Write with AI \(Offline\)/i }));
+    expect(screen.getByText(/The CLI Bridge is offline\. It starts by itself/i)).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
 
     fireEvent.click(screen.getByRole('button', { name: /Run GitHub Cross-Post/i }));
     expect(await screen.findByText(/Dispatched futurevisioncomputers\/nerdit-cloud-poster workflows/i)).toBeInTheDocument();

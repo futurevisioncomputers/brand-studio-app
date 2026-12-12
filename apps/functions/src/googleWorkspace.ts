@@ -1105,14 +1105,16 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
   const generatedArticles: BrandArticle[] = [];
   if (input.includeArticle) {
     const aiArt = aiItems?.article;
+    // Fix 53: no template article. Without AI text nothing is saved, and the caller sees why.
+    if (!aiArt?.markdown?.trim()) {
+      throw new Error('No AI article text came back, so no article was saved. Write it with the CLI Bridge.');
+    }
     const artTitle = sanitizeBannedText(
-      (aiArt?.title || `${seedTopics[0]?.title || input.topicPrompt || input.brand.name} — Complete Guide`).trim(),
+      (aiArt.title || seedTopics[0]?.title || input.topicPrompt || input.brand.name).trim(),
       input.brand.creative.bannedPhrases,
     );
-    const keyword = (aiArt?.targetKeyword || seedTopics[0]?.keyword || artTitle).trim();
-    const rawMd =
-      aiArt?.markdown ||
-      `# ${artTitle}\n\n${input.brand.name} presents a practical breakdown of **${keyword}** across ${input.brand.industryLabel}.\n\n## Key Highlights\n\n- Built specifically around ${keyword}\n- Clear recommendations from ${input.brand.name}\n- Next steps: ${input.brand.cta}`;
+    const keyword = (aiArt.targetKeyword || seedTopics[0]?.keyword || artTitle).trim();
+    const rawMd = aiArt.markdown;
 
     const checkedBody = await validateOrRegenerateArticleBody(
       artTitle,
@@ -1186,60 +1188,6 @@ export function pickNextDailyArticleTopic(
   if (unused) return unused;
   const daySeed = new Date().getUTCDate();
   return pool[daySeed % pool.length] || `${brand.name} Daily Guide`;
-}
-
-/**
- * Generates 1 daily SEO article queued as `proposed` with `scheduledPublishAt` (IST) ready for Manager Approval.
- * Works with zero Google Sheets dependency, and uses Gemini when configured or deterministic rulebook structure.
- */
-export async function buildDailyScheduledArticle(
-  brand: BrandProfile,
-  existingArticles: readonly Pick<BrandArticle, 'title' | 'slug' | 'targetKeyword' | 'createdAt'>[],
-  options: {
-    geminiApiKey?: string;
-    nvidiaApiKey?: string;
-    istDateKey?: string;
-    createdBy?: string;
-    nowIso?: string;
-    fetch?: FetchLike;
-  } = {},
-): Promise<BrandArticle> {
-  const nowIso = options.nowIso ?? new Date().toISOString();
-  const topic = pickNextDailyArticleTopic(brand, existingArticles);
-  const hhmm = /^\d{2}:\d{2}$/.test(brand.dailyArticleTimeIst || '') ? brand.dailyArticleTimeIst! : '10:00';
-  const istToday = options.istDateKey || istDayAndTime(nowIso)?.dateKey || nowIso.slice(0, 10);
-
-  // Schedule for tomorrow at `dailyArticleTimeIst` if today's slot has already passed, otherwise today's slot.
-  const todaySlotIso = toIstIsoString(`${istToday}T${hhmm}:00`) || nowIso;
-  let scheduledPublishAt = todaySlotIso;
-  if (Date.parse(todaySlotIso) <= Date.parse(nowIso)) {
-    const nextDay = new Date(Date.parse(todaySlotIso) + 86_400_000);
-    const nextDateKey = istDayAndTime(nextDay.toISOString())?.dateKey || istToday;
-    scheduledPublishAt = toIstIsoString(`${nextDateKey}T${hhmm}:00`) || todaySlotIso;
-  }
-
-  const gen = await generateAutomatedCampaignContent({
-    brand,
-    existingPosts: [],
-    topicPrompt: topic,
-    postCount: 0,
-    includeArticle: true,
-    createdBy: options.createdBy || 'scheduler-daily-article',
-    geminiApiKey: options.geminiApiKey,
-    nvidiaApiKey: options.nvidiaApiKey,
-    nowIso,
-    fetch: options.fetch,
-  });
-
-  const baseArticle = gen.articles[0];
-  return {
-    ...baseArticle,
-    title: topic,
-    slug: `${toSlug(topic)}-${istToday.replace(/-/g, '')}`,
-    targetKeyword: topic,
-    status: 'proposed',
-    scheduledPublishAt,
-  };
 }
 
 /** Picks the next un-used topic from `brand.dailyPostTopics` (falling back to dailyArticleTopics or industry defaults). */
