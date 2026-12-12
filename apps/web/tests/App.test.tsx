@@ -639,6 +639,26 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getByRole('button', { name: /Remove 18:30 IST/i })).toBeInTheDocument();
   });
 
+  it('the bio page "live" switch saves at once and stays changed after leaving the page (fix 54)', async () => {
+    render(<App />);
+    const nav = getSidebarNav();
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'futurevision' } });
+    fireEvent.click(within(nav).getAllByRole('button', { name: /Bio page & links/i })[0]);
+    const wasLive = Boolean(screen.queryByText('Page is live'));
+    const form = screen.getByText('Bio page visibility').closest('form') as HTMLFormElement;
+    fireEvent.click(within(form).getAllByRole('checkbox')[0]);
+    // Saved the moment it changes, without pressing "Save bio page".
+    expect(await screen.findByText(wasLive ? /Page hidden: .* shows Page Not Found/i : /Page is live at/i)).toBeInTheDocument();
+    fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
+    fireEvent.click(within(nav).getAllByRole('button', { name: /Bio page & links/i })[0]);
+    expect(screen.getByText(wasLive ? 'Page is hidden' : 'Page is live')).toBeInTheDocument();
+    // Other fields still save with the button, and an unsaved change is shown.
+    expect(screen.queryByText(/Unsaved changes/i)).not.toBeInTheDocument();
+    const form2 = screen.getByText('Bio page visibility').closest('form') as HTMLFormElement;
+    fireEvent.change(within(form2).getAllByRole('textbox')[0], { target: { value: 'A new headline' } });
+    expect(screen.getByText(/Unsaved changes: press "Save bio page"/i)).toBeInTheDocument();
+  });
+
   it('configures Auto Cross-Posting in Settings and cross-posts articles to Hashnode + creates social teaser', async () => {
     render(<App />);
     const nav = getSidebarNav();

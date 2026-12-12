@@ -283,6 +283,8 @@ interface StudioContextValue {
   seedStarterWorkspace: () => Promise<void>;
   addBrand: (input: NewBrandInput) => BrandProfile;
   updateBrand: (brandId: string, patch: Partial<BrandProfile>) => void;
+  /** Fix 54: saves a brand change and waits for the cloud; the change is undone and the error thrown if it fails. */
+  saveBrandPatch: (brandId: string, patch: Partial<BrandProfile>) => Promise<void>;
   connectSocial: (
     brandId: string,
     platform: SocialPlatform,
@@ -1030,6 +1032,20 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setActiveBrandId(id);
     runCloud(() => cloudCreateBrand(created));
     return created;
+  }
+
+  async function saveBrandPatch(brandId: string, patch: Partial<BrandProfile>): Promise<void> {
+    const before = brands.find((b) => b.id === brandId);
+    setBrands((prev) =>
+      prev.map((b) => (b.id === brandId ? { ...b, ...patch, updatedAt: new Date().toISOString() } : b)),
+    );
+    if (!isFirebaseConfigured) return;
+    try {
+      await cloudUpdateBrand(brandId, patch);
+    } catch (err) {
+      if (before) setBrands((prev) => prev.map((b) => (b.id === brandId ? before : b)));
+      throw err instanceof Error ? err : new Error('Could not save.');
+    }
   }
 
   function updateBrand(brandId: string, patch: Partial<BrandProfile>) {
@@ -3081,6 +3097,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         seedStarterWorkspace,
         addBrand,
         updateBrand,
+        saveBrandPatch,
         connectSocial,
         disconnectSocial,
         createPost,
