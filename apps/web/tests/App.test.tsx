@@ -654,10 +654,14 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(screen.getByRole('button', { name: /Save Hashnode cross-post settings/i }));
     expect(await screen.findByText(/Hashnode:\s*Connected/i)).toBeInTheDocument();
 
-    // Open Articles -> click Cross-post all API sites -> verify posted link and create social teaser
+    // Open Articles: no copies before the article is live (fix 44); publishing (live at once in the local demo)
+    // posts the Hashnode copy, then the social teaser can be made.
     fireEvent.click(within(nav).getByRole('button', { name: /^Articles$/i }));
-    fireEvent.click(screen.getAllByRole('button', { name: /Cross-post all API sites/i })[0]);
-    expect(await screen.findByText(/Cross-posted to 1 site\(s\)/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Cross-post all API sites/i })).not.toBeInTheDocument();
+    expect(screen.getAllByText(/Copies start after the article is live/i).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getAllByRole('button', { name: /Send draft to NERDIT/i })[0]);
+    expect(await screen.findByText(/Sent to NERDIT as a draft/i)).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /Cross-post all API sites/i }).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/✓ Posted/i).length).toBeGreaterThan(0);
 
     fireEvent.click(screen.getAllByRole('button', { name: /Create social teaser/i })[0]);

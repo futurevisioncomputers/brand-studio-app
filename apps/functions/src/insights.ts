@@ -586,7 +586,7 @@ export async function deliverReportEmail(
 export interface ArticleCrossPostSiteRow {
   target: string;
   label: string;
-  status: 'posted' | 'failed' | 'pending_local_chrome' | 'manual_only' | 'skipped' | 'website';
+  status: 'posted' | 'posting' | 'failed' | 'pending_local_chrome' | 'manual_only' | 'skipped' | 'website';
   url?: string;
   views?: number;
   likes?: number;

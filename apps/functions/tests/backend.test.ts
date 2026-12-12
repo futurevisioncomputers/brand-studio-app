@@ -945,6 +945,8 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     expect(nerditRes.viaDraftImport).toBe(true);
     expect(requests[0].headers['X-Nerdit-Writer-Key']).toBe('nerdit_draft_key_123456');
     expect(requests[0].body.action).toBe('import-pack');
+    // Fix 47: NERDIT learns the article is Brand Studio's, so its Publish posts no copies and Brand Studio posts them.
+    expect(((requests[0].body.article as Record<string, unknown>).schedule as Record<string, unknown>).source).toBe('brand_studio');
 
     const fvRes = await publishArticleViaConnector(
       fv,

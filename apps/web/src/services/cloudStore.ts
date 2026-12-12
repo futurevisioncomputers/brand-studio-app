@@ -12,6 +12,7 @@ import {
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import type { User as FirebaseUser } from 'firebase/auth';
 import type {
+  ArticleStatus,
   ArticleSyndicationTarget,
   BrandArticle,
   BrandProfile,
@@ -646,9 +647,11 @@ export async function cloudPublishArticleToSite(
   brandId: string,
   articleId: string,
 ): Promise<{
+  status?: ArticleStatus;
   canonicalUrl: string;
   viaDraftImport?: boolean;
   syndicationLinks?: Partial<Record<ArticleSyndicationTarget, string>>;
+  syndicationMeta?: BrandArticle['syndicationMeta'];
   message: string;
   promoPostId?: string;
 }> {
@@ -763,7 +766,9 @@ export async function cloudSyndicateArticle(
   target: ArticleSyndicationTarget | 'all' = 'all',
   force = false,
 ): Promise<{
+  status?: ArticleStatus;
   syndicationLinks: Partial<Record<ArticleSyndicationTarget, string>>;
+  syndicationMeta?: BrandArticle['syndicationMeta'];
   results: Array<{ target: ArticleSyndicationTarget; ok: boolean; url?: string; skipped?: boolean; message: string }>;
   message: string;
 }> {
@@ -774,6 +779,23 @@ export async function cloudSyndicateArticle(
     target,
     force,
   });
+}
+
+/** Fix 43: checks a waiting article's URL now (HTTP 200 + canonical); when live, copies start. */
+export async function cloudCheckArticleLive(
+  brandId: string,
+  articleId: string,
+): Promise<{
+  live: boolean;
+  status?: ArticleStatus;
+  reason: string;
+  liveCheckedAt?: string;
+  liveCheckResult?: string;
+  syndicationLinks?: Partial<Record<ArticleSyndicationTarget, string>>;
+  syndicationMeta?: BrandArticle['syndicationMeta'];
+  message: string;
+}> {
+  return callCloudFunction('brandApi', { action: 'check-article-live', brandId, articleId });
 }
 
 export async function cloudUpsertUser(input: {

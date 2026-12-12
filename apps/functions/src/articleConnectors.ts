@@ -89,6 +89,8 @@ export async function publishToNerditImport(
         courseId: courseCandidate,
         writer: 'claude',
         sources: article.researchSources ?? [],
+        // Fix 47: NERDIT's Publish posts no copies of Brand Studio's articles; Brand Studio posts them after its live check.
+        source: 'brand_studio',
       },
     },
   };

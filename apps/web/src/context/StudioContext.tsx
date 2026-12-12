@@ -95,6 +95,7 @@ import {
   cloudStartSyndicationOAuth,
   cloudSeedStarterWorkspace,
   cloudSyndicateArticle,
+  cloudCheckArticleLive,
   cloudSyncArticleStats,
   cloudSyncGoogleSheets,
   cloudSyncInsights,
@@ -330,6 +331,8 @@ interface StudioContextValue {
     results: Array<{ target: ArticleSyndicationTarget; ok: boolean; url?: string; skipped?: boolean; message: string }>;
     message: string;
   }>;
+  /** Fix 43: checks a waiting article's URL now; when live, copies start. */
+  checkArticleLive: (articleId: string) => Promise<{ live: boolean; message: string }>;
   saveSyndicationConfig: (
     brandId: string,
     input: {
@@ -592,10 +595,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   });
   const [autoRunLocalPosterOnPublish, setAutoRunLocalPosterOnPublishState] = useState<boolean>(() => {
     try {
-      const saved = window.localStorage.getItem('brand-studio:auto-local-poster');
-      return saved === null ? true : saved === 'true';
+      // Off by default (fix 47): the Local Poster posts NerdIT articles only, and only once they are live.
+      return window.localStorage.getItem('brand-studio:auto-local-poster') === 'true';
     } catch {
-      return true;
+      return false;
     }
   });
   const knownArticleStatusesRef = useRef<Map<string, string> | null>(null);
@@ -769,6 +772,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         ...(input?.canonicalUrl ? { canonicalUrl: input.canonicalUrl } : {}),
         ...(input?.brandId ? { brandId: input.brandId } : {}),
         ...(input?.brandName ? { brandName: input.brandName } : {}),
+        // The bridge refuses brands whose website is not NERDIT (fix 47).
+        websiteCmsType: brands.find((b) => b.id === input?.brandId)?.websiteCms.type ?? '',
       }),
     });
     const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
@@ -781,7 +786,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     };
   }
 
-  // Auto-trigger Local Poster whenever a previously un-published article finishes scheduled publishing.
+  // Auto-trigger Local Poster when a NerdIT article passes its live check (waiting_live -> published_site).
   useEffect(() => {
     if (articles.length === 0) return;
     if (knownArticleStatusesRef.current === null) {
@@ -799,8 +804,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     if (!newlyPublished.length || !cliBridgeOnline || !cliBridgeUrl || !autoRunLocalPosterOnPublish) return;
     for (const art of newlyPublished) {
       if (dispatchedLocalPosterRef.current.has(art.id)) continue;
-      dispatchedLocalPosterRef.current.add(art.id);
       const b = brands.find((item) => item.id === art.brandId);
+      if (b?.websiteCms.type !== 'nerdit_firestore') continue;
+      dispatchedLocalPosterRef.current.add(art.id);
       void triggerLocalArticlePoster({
         slug: art.slug,
         title: art.title,
@@ -1355,39 +1361,23 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const brand = brands.find((b) => b.id === target.brandId);
     if (isFirebaseConfigured) {
       const res = await cloudPublishArticleToSite(target.brandId, articleId);
-      dispatchedLocalPosterRef.current.add(articleId);
+      // Fix 43: the server says where the article is (usually waiting_live). The Local Poster starts from the
+      // status effect above once the article is live, never at publish time.
       setArticles((prev) =>
         prev.map((a) =>
           a.id === articleId
             ? {
                 ...a,
-                status: res.syndicationLinks && Object.keys(res.syndicationLinks).length > 0 ? 'syndicated' : 'published_site',
+                status: res.status ?? 'waiting_live',
                 canonicalUrl: res.canonicalUrl,
                 ...(res.syndicationLinks ? { syndicationLinks: res.syndicationLinks } : {}),
+                ...(res.syndicationMeta ? { syndicationMeta: res.syndicationMeta } : {}),
                 updatedAt: new Date().toISOString(),
               }
             : a,
         ),
       );
-      let localPosterNote = '';
-      if (cliBridgeOnline && cliBridgeUrl && autoRunLocalPosterOnPublish) {
-        try {
-          await triggerLocalArticlePoster({
-            slug: target.slug,
-            title: target.title,
-            canonicalUrl: res.canonicalUrl,
-            brandId: target.brandId,
-            brandName: brand?.name,
-          });
-          localPosterNote = ' + auto-started Local Poster.';
-        } catch {
-          // Non-fatal: website publish already succeeded.
-        }
-      }
-      return {
-        ...res,
-        ...(localPosterNote ? { message: `${res.message || 'Published article.'}${localPosterNote}` } : {}),
-      };
+      return res;
     }
     const baseUrl = brand?.website ? brand.website.replace(/\/$/, '') : '';
     const canonical =
@@ -1426,29 +1416,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       approvedBy: currentUser.uid,
       updatedAt: new Date().toISOString(),
     };
-    dispatchedLocalPosterRef.current.add(articleId);
     setArticles((prev) => prev.map((a) => (a.id === articleId ? { ...a, ...patch } : a)));
-    let localPosterNote = '';
-    if (cliBridgeOnline && cliBridgeUrl && autoRunLocalPosterOnPublish) {
-      try {
-        await triggerLocalArticlePoster({
-          slug: target.slug,
-          title: target.title,
-          canonicalUrl: canonical,
-          brandId: target.brandId,
-          brandName: brand?.name,
-        });
-        localPosterNote = ' + auto-started Local Poster.';
-      } catch {
-        // Non-fatal in local demo / bridge hiccups.
-      }
-    }
     return {
       canonicalUrl: canonical,
       message:
-        (brand?.websiteCms.type === 'nerdit_firestore'
+        brand?.websiteCms.type === 'nerdit_firestore'
           ? 'Sent to NERDIT as a draft via X-Nerdit-Writer-Key (local demo).'
-          : `Published locally (${brand?.websiteCms.type || 'cms'}).`) + localPosterNote,
+          : `Published locally (${brand?.websiteCms.type || 'cms'}).`,
     };
   }
 
@@ -1676,13 +1650,17 @@ export function StudioProvider({ children }: { children: ReactNode }) {
             ? {
                 ...a,
                 syndicationLinks: res.syndicationLinks,
-                status: Object.keys(res.syndicationLinks).length > 0 && a.status === 'published_site' ? 'syndicated' : a.status,
+                ...(res.syndicationMeta ? { syndicationMeta: res.syndicationMeta } : {}),
+                status: res.status ?? a.status,
                 updatedAt: new Date().toISOString(),
               }
             : a,
         ),
       );
       return res;
+    }
+    if (art.status !== 'published_site' && art.status !== 'syndicated') {
+      return { syndicationLinks: art.syndicationLinks, results: [], message: 'Publish to the website first.' };
     }
     const targets: ArticleSyndicationTarget[] =
       target === 'all'
@@ -1735,6 +1713,34 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     };
   }
 
+  async function checkArticleLive(articleId: string): Promise<{ live: boolean; message: string }> {
+    const art = articles.find((a) => a.id === articleId);
+    if (!art) return { live: false, message: 'Article not found.' };
+    if (!isFirebaseConfigured) {
+      // Local demo has no website to fetch: a waiting article goes live at once.
+      if (art.status === 'waiting_live') {
+        setArticles((prev) => prev.map((a) => (a.id === articleId ? { ...a, status: 'published_site', updatedAt: new Date().toISOString() } : a)));
+      }
+      return { live: true, message: 'Live (local demo).' };
+    }
+    const res = await cloudCheckArticleLive(art.brandId, articleId);
+    setArticles((prev) =>
+      prev.map((a) =>
+        a.id === articleId
+          ? {
+              ...a,
+              ...(res.status ? { status: res.status } : {}),
+              ...(res.liveCheckedAt ? { liveCheckedAt: res.liveCheckedAt } : {}),
+              ...(res.liveCheckResult ? { liveCheckResult: res.liveCheckResult } : {}),
+              ...(res.syndicationLinks ? { syndicationLinks: res.syndicationLinks } : {}),
+              ...(res.syndicationMeta ? { syndicationMeta: res.syndicationMeta } : {}),
+            }
+          : a,
+      ),
+    );
+    return { live: res.live, message: res.message };
+  }
+
   async function saveCmsConfig(
     brandId: string,
     input: {
@@ -1777,7 +1783,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   function addSyndicationLink(articleId: string, target: ArticleSyndicationTarget, url: string) {
     const existing = articles.find((a) => a.id === articleId);
     const nextLinks = { ...(existing?.syndicationLinks ?? {}), [target]: url.trim() };
-    const patch = { status: 'syndicated' as const, syndicationLinks: nextLinks, updatedAt: new Date().toISOString() };
+    const live = existing?.status === 'published_site' || existing?.status === 'syndicated';
+    const patch = {
+      ...(live ? { status: 'syndicated' as const } : {}),
+      syndicationLinks: nextLinks,
+      updatedAt: new Date().toISOString(),
+    };
     setArticles((prev) => prev.map((a) => (a.id === articleId ? { ...a, ...patch } : a)));
     runCloud(() => cloudUpdateArticle(articleId, patch));
   }
@@ -3155,6 +3166,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         approveArticle,
         publishArticleToSite,
         syndicateArticle,
+        checkArticleLive,
         saveSyndicationConfig,
         startSyndicationOAuth,
         generateDailyArticle,

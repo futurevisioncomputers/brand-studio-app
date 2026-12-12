@@ -583,6 +583,11 @@ export function createCliBridgeServer(deps = {}) {
           return;
         }
 
+        // Fix 47: the Local Poster is NERDIT's article poster. It posts NerdIT articles only, so other brands are refused.
+        if (String(body.websiteCmsType || '').trim() !== 'nerdit_firestore') {
+          sendJson(res, 409, { ok: false, error: 'The Local Poster posts NerdIT articles only (website type NERDIT).' });
+          return;
+        }
         const posterScript = resolve(
           WORKSPACE_ROOT,
           'nerdit-plugin-json-generator/skills/nerdit-article-poster/scripts/scheduled_run.ps1',

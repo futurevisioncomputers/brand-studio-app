@@ -447,7 +447,8 @@ export interface SocialPost {
   updatedAt: string;
 }
 
-export type ArticleStatus = 'draft' | 'proposed' | 'approved' | 'published_site' | 'syndicated';
+/** `waiting_live`: sent to the website, not live yet; only the live check moves it on (fix 43). */
+export type ArticleStatus = 'draft' | 'proposed' | 'approved' | 'waiting_live' | 'published_site' | 'syndicated';
 
 export interface BrandArticle {
   id: string;
@@ -467,6 +468,9 @@ export interface BrandArticle {
   scheduledPublishAt?: string;
   shopifyArticleId?: string;
   status: ArticleStatus;
+  /** Last live check while `waiting_live` (fix 43): at most once an hour from the scheduler. */
+  liveCheckedAt?: string;
+  liveCheckResult?: string;
   /** Flagged when AI/fallback draft did not reach rulebook minimum word count (no boilerplate padding). */
   needsWriting?: boolean;
   needsWritingReason?: string;
@@ -479,9 +483,11 @@ export interface BrandArticle {
       {
         externalId?: string;
         url?: string;
-        status?: 'posted' | 'failed' | 'pending_local_chrome' | 'manual_only' | 'skipped';
+        /** `posting`: claimed by a run that is posting it now (fix 47); skipped by others for 15 minutes. */
+        status?: 'posted' | 'posting' | 'failed' | 'pending_local_chrome' | 'manual_only' | 'skipped';
         error?: string;
         postedAt?: string;
+        claimedAt?: string;
         media?: Record<string, { id: number; url: string }>;
         updatedAt?: string;
         stats?: {

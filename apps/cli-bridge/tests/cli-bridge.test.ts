@@ -427,6 +427,7 @@ describe('Local CLI Bridge', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         mode: 'local_poster',
+        websiteCmsType: 'nerdit_firestore',
         slug: 'fastapi-pydantic-guide',
         title: 'Python Backend Architecture with FastAPI & Pydantic',
         canonicalUrl: 'https://nerdit.in/blog/fastapi-pydantic-guide',
@@ -440,5 +441,25 @@ describe('Local CLI Bridge', () => {
     expect(captured).toHaveLength(1);
     expect(captured[0].prompt).toContain('post article fastapi-pydantic-guide');
     expect(captured[0].prompt).toContain('https://nerdit.in/blog/fastapi-pydantic-guide');
+  });
+
+  it('refuses local_poster for brands whose website is not NERDIT (fix 47: it posts NerdIT articles only)', async () => {
+    const captured: unknown[] = [];
+    const server = createCliBridgeServer({ runLocalPoster: (info: unknown) => void captured.push(info) });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    for (const websiteCmsType of ['shopify_blog', undefined]) {
+      const res = await fetch(`${base}/crosspost-article`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'local_poster', websiteCmsType, slug: 'fv-guide', canonicalUrl: 'https://fv.example/blog/fv-guide' }),
+      });
+      const json = (await res.json()) as { ok: boolean; error?: string };
+      expect(res.status).toBe(409);
+      expect(json.ok).toBe(false);
+      expect(json.error).toMatch(/NerdIT/);
+    }
+    expect(captured).toHaveLength(0);
   });
 });

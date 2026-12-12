@@ -77,6 +77,16 @@ import {
   type SyndicationOAuthTarget,
   type SyndicationTargetSecret,
 } from './articleSyndication';
+import {
+  checkArticleLive,
+  claimMetaSite,
+  crossPostSite,
+  nerditCopyClient,
+  pickLiveChecks,
+  syndicateAllowed,
+  updatableTargets,
+  type ClaimResult,
+} from './articleLive';
 import { HttpError, requireAction, verifyBearerToken } from './auth';
 import {
   assertNotAdminSelfLockout,
@@ -603,25 +613,27 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       const force = Boolean(req.body?.force);
       if (!articleId) throw new HttpError(400, 'articleId is required.');
 
-      const [brandSnap, articleSnap, synSecretSnap, ghSecretSnap] = await Promise.all([
+      const [brandSnap, articleSnap] = await Promise.all([
         db().doc(`brands/${brandId}`).get(),
         db().doc(`articles/${articleId}`).get(),
-        db().doc(`brands/${brandId}/integrationSecrets/syndicationTargets`).get(),
-        db().doc(`brands/${brandId}/integrationSecrets/githubActions`).get(),
       ]);
       if (!brandSnap.exists || !articleSnap.exists) throw new HttpError(404, 'Brand or article not found.');
 
       const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
       const article = { id: articleSnap.id, ...(articleSnap.data() as Omit<BrandArticle, 'id'>) };
       if (article.brandId !== brandId) throw new HttpError(403, 'Article does not belong to this brand.');
+      // Fix 44: copies point at the article's URL, so they wait until the article is live on its website.
+      if (!syndicateAllowed(article.status)) throw new HttpError(409, 'Publish to the website first.');
 
-      const secretsMap = (synSecretSnap.exists ? synSecretSnap.data() : {}) as BrandSyndicationSecretsMap;
-      const ghToken = String((ghSecretSnap.data() as { ghToken?: string } | undefined)?.ghToken || process.env.CROSSPOST_GH_TOKEN || '').trim();
-      const googleSecret = await loadGoogleWorkspaceSecret(brandId);
-      const requestedTargets: ArticleSyndicationTarget[] = [];
-      if (targetParam === 'all') {
-        for (const t of Object.keys(secretsMap) as ArticleSyndicationTarget[]) {
-          if (secretsMap[t]?.enabled) requestedTargets.push(t);
+      const deps = await loadCrossPostDeps(brand);
+      let requestedTargets: ArticleSyndicationTarget[] = [];
+      if (force) {
+        // Update all copies: only copies Brand Studio posted on a site that can edit a post in place.
+        const editable = updatableTargets(article.syndicationMeta);
+        requestedTargets = targetParam === 'all' ? editable : editable.filter((t) => t === targetParam);
+      } else if (targetParam === 'all') {
+        for (const t of Object.keys(deps.secretsMap) as ArticleSyndicationTarget[]) {
+          if (deps.secretsMap[t]?.enabled) requestedTargets.push(t);
         }
         const [liSnap, pinSnap] = await Promise.all([
           db().doc(`brands/${brandId}/socialSecrets/linkedin`).get(),
@@ -647,85 +659,51 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
           ok: true,
           results: [],
           syndicationLinks: article.syndicationLinks ?? {},
-          message: 'No API syndication targets enabled for this brand yet.',
+          syndicationMeta: article.syndicationMeta ?? {},
+          message: force ? 'No posted copies that can be updated in place.' : 'No API syndication targets enabled for this brand yet.',
         });
         return;
       }
 
-      const nextLinks: Partial<Record<ArticleSyndicationTarget, string>> = { ...(article.syndicationLinks ?? {}) };
-      const nextMeta: NonNullable<BrandArticle['syndicationMeta']> = { ...(article.syndicationMeta ?? {}) };
-      const results: SyndicationExecutionResult[] = [];
-      for (const t of requestedTargets) {
-        if (!force && nextLinks[t]) {
-          results.push({ target: t, ok: true, skipped: true, url: nextLinks[t], message: `${t} already posted.` });
-          continue;
-        }
-        try {
-          const outcome = await syndicateOneTargetWithSocialFallback(
-            brand,
-            article,
-            t,
-            secretsMap,
-            googleSecret,
-            ghToken,
-          );
-          results.push(outcome);
-          const nowStamp = new Date().toISOString();
-          if (outcome.ok && outcome.url) {
-            nextLinks[t] = outcome.url;
-            nextMeta[t] = {
-              ...nextMeta[t],
-              ...(outcome.externalId ? { externalId: outcome.externalId } : {}),
-              url: outcome.url,
-              status: 'posted',
-              postedAt: nextMeta[t]?.postedAt || nowStamp,
-              error: '',
-              ...(outcome.mediaCache ? { media: outcome.mediaCache } : {}),
-              updatedAt: nowStamp,
-            };
-          } else if (!outcome.ok) {
-            nextMeta[t] = {
-              ...nextMeta[t],
-              status: 'failed',
-              error: outcome.message,
-              updatedAt: nowStamp,
-            };
-          }
-          if (outcome.secretPatch) {
-            await mergeSyndicationTargetSecret(brand.id, t, outcome.secretPatch);
-          }
-        } catch (err) {
-          const errMsg = err instanceof Error ? err.message : `Failed on ${t}.`;
-          results.push({ target: t, ok: false, message: errMsg });
-          nextMeta[t] = {
-            ...nextMeta[t],
-            status: 'failed',
-            error: errMsg,
-            updatedAt: new Date().toISOString(),
-          };
-        }
-      }
-
-      const nowIso = new Date().toISOString();
-      const anyPosted = Object.keys(nextLinks).length > 0;
-      await articleSnap.ref.update({
-        syndicationLinks: nextLinks,
-        syndicationMeta: nextMeta,
-        ...(anyPosted && article.status === 'published_site' ? { status: 'syndicated' } : {}),
-        updatedAt: nowIso,
-      });
-
+      const results = await crossPostArticleTargets(brand, articleSnap.ref, requestedTargets, deps, { force });
+      const after = await readArticleDoc(articleSnap.ref);
       const okCount = results.filter((r) => r.ok && !r.skipped).length;
       const failMsgs = results.filter((r) => !r.ok).map((r) => `${r.target}: ${r.message}`);
       res.status(200).json({
         ok: true,
         results,
-        syndicationLinks: nextLinks,
-        syndicationMeta: nextMeta,
+        status: after.status,
+        syndicationLinks: after.syndicationLinks ?? {},
+        syndicationMeta: after.syndicationMeta ?? {},
         message:
           okCount > 0
-            ? `Cross-posted to ${okCount} site(s).${failMsgs.length ? ` Issues: ${failMsgs.join(' | ')}` : ''}`
+            ? `${force ? 'Updated' : 'Cross-posted to'} ${okCount} site(s).${failMsgs.length ? ` Issues: ${failMsgs.join(' | ')}` : ''}`
             : failMsgs[0] || 'No new cross-posts run.',
+      });
+      return;
+    }
+
+    if (req.body?.action === 'check-article-live') {
+      await requireAction(req.headers.authorization, 'publish_article', brandId);
+      const articleId = String(req.body?.articleId || '').trim();
+      if (!articleId) throw new HttpError(400, 'articleId is required.');
+      const [brandSnap, articleSnap] = await Promise.all([
+        db().doc(`brands/${brandId}`).get(),
+        db().doc(`articles/${articleId}`).get(),
+      ]);
+      if (!brandSnap.exists || !articleSnap.exists) throw new HttpError(404, 'Brand or article not found.');
+      const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+      if ((articleSnap.data() as BrandArticle).brandId !== brandId) throw new HttpError(403, 'Article does not belong to this brand.');
+      const outcome = await checkAndCompleteArticleLive(brand, articleSnap.ref);
+      const after = await readArticleDoc(articleSnap.ref);
+      res.status(200).json({
+        ok: true,
+        ...outcome,
+        syndicationLinks: after.syndicationLinks ?? {},
+        syndicationMeta: after.syndicationMeta ?? {},
+        liveCheckedAt: after.liveCheckedAt,
+        liveCheckResult: after.liveCheckResult,
+        message: outcome.live ? 'Live on the website. Copies started.' : `Not live yet: ${outcome.reason}`,
       });
       return;
     }
@@ -1206,6 +1184,22 @@ export const runScheduledSocialPosts = onSchedule(
           await executePublishArticle(b, artDoc, artData.approvedBy || 'scheduler-articles');
         } catch (err) {
           console.warn(`Scheduled article publish failed for ${artDoc.id}:`, err instanceof Error ? err.message : err);
+        }
+      }
+    }
+
+    // 2.7 Waiting Articles -> Live check (fix 43): each at most once an hour, at most 10 per run, inside the budget.
+    if (Date.now() < startMs + SCHEDULER_BUDGET_MS) {
+      const waitingSnap = await db().collection('articles').where('status', '==', 'waiting_live').limit(50).get();
+      const waiting = waitingSnap.docs.map((d) => ({ ref: d.ref, ...(d.data() as BrandArticle), id: d.id }));
+      for (const art of pickLiveChecks(waiting, nowIso)) {
+        if (Date.now() >= startMs + SCHEDULER_BUDGET_MS) break;
+        const b = await loadBrandOnce(art.brandId);
+        if (!b || !b.active) continue;
+        try {
+          await checkAndCompleteArticleLive(b, art.ref);
+        } catch (err) {
+          console.warn(`Live check failed for ${art.id}:`, err instanceof Error ? err.message : err);
         }
       }
     }
@@ -2222,6 +2216,262 @@ async function syndicateOneTargetWithSocialFallback(
   });
 }
 
+/** How copies of this brand's articles are posted, claimed and recorded (fixes 44, 47). */
+interface CrossPostDeps {
+  secretsMap: BrandSyndicationSecretsMap;
+  googleSecret: GoogleWorkspaceSecret | null;
+  ghToken: string;
+  /** NERDIT's copy list, for NerdIT articles; null where the article's own `syndicationMeta` is the only list. */
+  nerdit: ReturnType<typeof nerditCopyClient> | null;
+}
+
+async function loadCrossPostDeps(brand: BrandProfile): Promise<CrossPostDeps> {
+  const [synSecretSnap, ghSecretSnap, cmsSnap] = await Promise.all([
+    db().doc(`brands/${brand.id}/integrationSecrets/syndicationTargets`).get(),
+    db().doc(`brands/${brand.id}/integrationSecrets/githubActions`).get(),
+    db().doc(`brands/${brand.id}/integrationSecrets/websiteCms`).get(),
+  ]);
+  let nerdit: CrossPostDeps['nerdit'] = null;
+  if (brand.websiteCms.type === 'nerdit_firestore') {
+    const cms = cmsSnap.exists ? (cmsSnap.data() as WebsiteCmsSecret) : null;
+    const endpoint = (cms?.endpointUrl || brand.websiteCms.endpointUrl || '').trim();
+    const key = (cms?.apiKey || '').trim();
+    if (!endpoint.startsWith('https://') || !key) {
+      throw new HttpError(400, 'Copies of NerdIT articles need the NERDIT articleAction URL and writer key in Settings → Website.');
+    }
+    nerdit = nerditCopyClient(endpoint, key);
+  }
+  return {
+    secretsMap: (synSecretSnap.exists ? synSecretSnap.data() : {}) as BrandSyndicationSecretsMap,
+    googleSecret: await loadGoogleWorkspaceSecret(brand.id),
+    ghToken: String((ghSecretSnap.data() as { ghToken?: string } | undefined)?.ghToken || process.env.CROSSPOST_GH_TOKEN || '').trim(),
+    nerdit,
+  };
+}
+
+type SyndicationMetaEntry = NonNullable<NonNullable<BrandArticle['syndicationMeta']>[ArticleSyndicationTarget]>;
+
+async function readArticleDoc(ref: FirebaseFirestore.DocumentReference): Promise<BrandArticle> {
+  const snap = await ref.get();
+  return { id: snap.id, ...(snap.data() as Omit<BrandArticle, 'id'>) };
+}
+
+/**
+ * Posts each site once through `crossPostSite` (fixes 44, 47): the claim on the article's own `syndicationMeta` is a
+ * Firestore transaction, and NerdIT articles are also claimed on NERDIT's list. Writes use field paths, so other
+ * sites' entries and each site's media cache stay as they are.
+ */
+async function crossPostArticleTargets(
+  brand: BrandProfile,
+  articleRef: FirebaseFirestore.DocumentReference,
+  targets: readonly ArticleSyndicationTarget[],
+  deps: CrossPostDeps,
+  o: { force?: boolean } = {},
+): Promise<SyndicationExecutionResult[]> {
+  const results: SyndicationExecutionResult[] = [];
+  for (const t of targets) {
+    const article = await readArticleDoc(articleRef);
+    const prev = article.syndicationMeta?.[t];
+    const edit = Boolean(o.force && prev?.status === 'posted' && prev.externalId);
+    const field = (name: string) => `syndicationMeta.${t}.${name}`;
+    let before: SyndicationMetaEntry | undefined;
+    const r = await crossPostSite<SyndicationExecutionResult>({
+      target: t,
+      slug: article.slug || toSlug(article.title),
+      edit,
+      ...(prev?.url ? { prevUrl: prev.url } : {}),
+      ...(article.syndicationLinks?.[t] ? { legacyUrl: article.syndicationLinks[t] } : {}),
+      nerdit: deps.nerdit,
+      post: () => syndicateOneTargetWithSocialFallback(brand, article, t, deps.secretsMap, deps.googleSecret, deps.ghToken),
+      local: {
+        claim: (asEdit) => {
+          const nowIso = new Date().toISOString();
+          return db().runTransaction(async (tx): Promise<ClaimResult> => {
+            const s = await tx.get(articleRef);
+            before = (s.data() as BrandArticle | undefined)?.syndicationMeta?.[t];
+            const c = claimMetaSite(before, nowIso, { force: asEdit });
+            if ('skip' in c) return { ok: false, reason: c.skip, ...(c.url ? { url: c.url } : {}) };
+            tx.update(articleRef, { [field('status')]: 'posting', [field('claimedAt')]: nowIso, [field('updatedAt')]: nowIso });
+            return { ok: true };
+          });
+        },
+        restore: async () => {
+          await articleRef.update(
+            before
+              ? {
+                  [field('status')]: before.status ?? FieldValue.delete(),
+                  [field('claimedAt')]: before.claimedAt ?? FieldValue.delete(),
+                  [field('updatedAt')]: before.updatedAt ?? FieldValue.delete(),
+                }
+              : { [`syndicationMeta.${t}`]: FieldValue.delete() },
+          );
+        },
+        posted: async (res) => {
+          const ts = new Date().toISOString();
+          await articleRef.update({
+            [`syndicationLinks.${t}`]: res.url,
+            [field('status')]: 'posted',
+            [field('url')]: res.url,
+            ...(res.externalId ? { [field('externalId')]: res.externalId } : {}),
+            [field('postedAt')]: prev?.postedAt || ts,
+            [field('error')]: '',
+            [field('claimedAt')]: FieldValue.delete(),
+            ...(res.mediaCache ? { [field('media')]: res.mediaCache } : {}),
+            [field('updatedAt')]: ts,
+          });
+        },
+        failed: async (message, keepPosted) => {
+          await articleRef.update({
+            ...(keepPosted ? {} : { [field('status')]: 'failed' }),
+            [field('error')]: message,
+            [field('updatedAt')]: new Date().toISOString(),
+          });
+        },
+        note: async (message) => {
+          await articleRef.update({ [field('error')]: message });
+        },
+      },
+    });
+    const outcome: SyndicationExecutionResult = { ...r, message: r.message ?? '' };
+    if (outcome.secretPatch) await mergeSyndicationTargetSecret(brand.id, t, outcome.secretPatch);
+    results.push(outcome);
+  }
+
+  if (results.some((r) => r.ok && r.url && !r.skipped)) {
+    const fresh = await readArticleDoc(articleRef);
+    if (fresh.status === 'published_site') {
+      await articleRef.update({ status: 'syndicated', updatedAt: new Date().toISOString() });
+    }
+  }
+  return results;
+}
+
+/** Sites the Local Poster posts in the owner's Chrome (some are not API targets, so plain names). */
+const LOCAL_CHROME_TARGETS: readonly string[] = ['medium', 'substack', 'dailydev', 'pinterest', 'linkedin'];
+
+/**
+ * The live check passed (fix 43): move `waiting_live` to `published_site` once (a transaction, so two checks at the
+ * same time do it once), then everything that uses the live URL: IndexNow, auto cross-posting, Local Poster rows,
+ * the email report and the promo post.
+ */
+async function completeArticleGoLive(
+  brand: BrandProfile,
+  articleRef: FirebaseFirestore.DocumentReference,
+  liveReason: string,
+): Promise<{ moved: boolean; syndicationResults: SyndicationExecutionResult[]; promoPostId?: string }> {
+  const nowIso = new Date().toISOString();
+  const moved = await db().runTransaction(async (tx) => {
+    const s = await tx.get(articleRef);
+    if ((s.data() as BrandArticle | undefined)?.status !== 'waiting_live') return false;
+    tx.update(articleRef, { status: 'published_site', liveCheckedAt: nowIso, liveCheckResult: liveReason, updatedAt: nowIso });
+    return true;
+  });
+  if (!moved) return { moved: false, syndicationResults: [] };
+
+  let article = await readArticleDoc(articleRef);
+  const liveUrl = article.canonicalUrl || '';
+  if (brand.indexNowKey && liveUrl && brand.websiteCms.type !== 'nerdit_firestore') {
+    await pingIndexNow(liveUrl, brand.indexNowKey).catch(() => {});
+  }
+
+  let syndicationResults: SyndicationExecutionResult[] = [];
+  if (brand.autoCrossPostOnPublish) {
+    try {
+      const deps = await loadCrossPostDeps(brand);
+      const targets = filterSupportedArticleTargets(brand.articleTargets).filter(
+        (t) => deps.secretsMap[t]?.enabled && deps.secretsMap[t]?.autoPostOnPublish,
+      );
+      syndicationResults = await crossPostArticleTargets(brand, articleRef, targets, deps);
+    } catch (err) {
+      console.warn(`Auto cross-post failed for ${article.id}:`, err instanceof Error ? err.message : err);
+    }
+    article = await readArticleDoc(articleRef);
+    const markers: Record<string, string> = {};
+    for (const t of filterSupportedArticleTargets(brand.articleTargets)) {
+      if (LOCAL_CHROME_TARGETS.includes(t) && !article.syndicationLinks?.[t] && !article.syndicationMeta?.[t]?.status) {
+        markers[`syndicationMeta.${t}.status`] = 'pending_local_chrome';
+        markers[`syndicationMeta.${t}.updatedAt`] = nowIso;
+      }
+    }
+    if (Object.keys(markers).length > 0) {
+      await articleRef.update(markers);
+      article = await readArticleDoc(articleRef);
+    }
+  }
+
+  // Per-site cross-post report to the brand's report email.
+  try {
+    const emailSnap = await db().doc(`brands/${brand.id}/integrationSecrets/reportEmail`).get();
+    const emailCfg = emailSnap.exists ? (emailSnap.data() as ReportEmailSecret) : null;
+    const recipients = resolveBrandEmailRecipients(brand, emailCfg);
+    if (emailCfg && recipients.length > 0) {
+      const rows = buildArticleCrossPostSiteRows(brand, article);
+      const delivery = await deliverArticleCrossPostReportEmail(brand, article, rows, recipients, emailCfg);
+      if (delivery.status === 'sent') {
+        await articleRef.update({ crossPostReportSentAt: new Date().toISOString() });
+      }
+    }
+  } catch (err) {
+    console.warn(`Article cross-post email report failed for ${article.id}:`, err instanceof Error ? err.message : err);
+  }
+
+  let promoPostId: string | undefined;
+  const candidatePromoId = `post-art-${article.id}`;
+  const promoRef = db().doc(`socialPosts/${candidatePromoId}`);
+  const existingPromo = await promoRef.get();
+  if (!existingPromo.exists && liveUrl) {
+    const pinEnabled = Boolean(article.coverImageUrl && brand.autoQueueArticlePinterest !== false);
+    const promoPlatforms: SocialPlatform[] = pinEnabled ? ['linkedin', 'facebook', 'pinterest'] : ['linkedin', 'facebook'];
+    const promo: Omit<SocialPost, 'id'> = {
+      brandId: brand.id,
+      title: `Article: ${article.title}`,
+      format: 'feed',
+      status: 'pending',
+      platforms: promoPlatforms,
+      searchKeyword: article.targetKeyword,
+      ...(article.coverImageUrl ? { imageAltTexts: [`${article.title} — ${article.targetKeyword}`] } : {}),
+      instagramCaption: `${article.title}\n\nRead full guide: ${liveUrl}`,
+      facebookText: `${article.title}\n\nRead full guide at ${liveUrl}`,
+      linkedinText: `${article.title} — practical guide on ${brand.name}.\n\n${liveUrl}`,
+      ...(pinEnabled
+        ? {
+            pinterestTitle: article.title.slice(0, 100),
+            pinterestText: `${article.title} (${article.targetKeyword}). Read the complete guide at ${liveUrl}`,
+          }
+        : {}),
+      firstComment: `Full guide with examples: ${liveUrl}`,
+      mediaUrls: article.coverImageUrl ? [article.coverImageUrl] : [],
+      url: liveUrl,
+      rulebookVersion: brand.creative.rulebook.version,
+      isAiGeneratedImage: false,
+      results: {},
+      createdBy: article.approvedBy || article.createdBy,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await promoRef.set(promo);
+    promoPostId = candidatePromoId;
+  }
+
+  return { moved: true, syndicationResults, ...(promoPostId ? { promoPostId } : {}) };
+}
+
+/** Live check for one waiting article (button and scheduler): records the result, and goes live when it passes. */
+async function checkAndCompleteArticleLive(brand: BrandProfile, articleRef: FirebaseFirestore.DocumentReference) {
+  const article = await readArticleDoc(articleRef);
+  if (article.status !== 'waiting_live') {
+    return { live: syndicateAllowed(article.status), status: article.status, reason: 'Not waiting to go live.' };
+  }
+  const check = await checkArticleLive(article.canonicalUrl || '');
+  if (!check.live) {
+    await articleRef.update({ liveCheckedAt: new Date().toISOString(), liveCheckResult: check.reason });
+    return { live: false, status: 'waiting_live' as const, reason: check.reason };
+  }
+  const done = await completeArticleGoLive(brand, articleRef, check.reason);
+  const after = await readArticleDoc(articleRef);
+  return { live: true, status: after.status, reason: check.reason, ...done };
+}
+
 async function executePublishArticle(
   brand: BrandProfile,
   articleSnap: FirebaseFirestore.DocumentSnapshot,
@@ -2233,172 +2483,49 @@ async function executePublishArticle(
     throw new HttpError(400, validation.hardErrors.join(' '));
   }
 
-  const [secretSnap, synSecretSnap, ghSecretSnap] = await Promise.all([
-    db().doc(`brands/${brand.id}/integrationSecrets/websiteCms`).get(),
-    db().doc(`brands/${brand.id}/integrationSecrets/syndicationTargets`).get(),
-    db().doc(`brands/${brand.id}/integrationSecrets/githubActions`).get(),
-  ]);
+  const secretSnap = await db().doc(`brands/${brand.id}/integrationSecrets/websiteCms`).get();
   const secret = secretSnap.exists ? (secretSnap.data() as WebsiteCmsSecret) : null;
-  const ghToken = String((ghSecretSnap.data() as { ghToken?: string } | undefined)?.ghToken || process.env.CROSSPOST_GH_TOKEN || '').trim();
   const result = await publishArticleViaConnector(brand, article, secret);
-  const nowIso = new Date().toISOString();
 
-  const nextLinks: Partial<Record<ArticleSyndicationTarget, string>> = { ...(article.syndicationLinks ?? {}) };
-  const nextMeta: NonNullable<BrandArticle['syndicationMeta']> = { ...(article.syndicationMeta ?? {}) };
-  const syndicationResults: SyndicationExecutionResult[] = [];
-
-  if (brand.indexNowKey && result.canonicalUrl && !result.viaDraftImport) {
-    await pingIndexNow(result.canonicalUrl, brand.indexNowKey).catch(() => {});
-  }
-
-  if (brand.autoCrossPostOnPublish && !result.viaDraftImport) {
-    const secretsMap = (synSecretSnap.exists ? synSecretSnap.data() : {}) as BrandSyndicationSecretsMap;
-    const googleSecret = await loadGoogleWorkspaceSecret(brand.id);
-    const articleWithUrl: BrandArticle = { ...article, canonicalUrl: result.canonicalUrl };
-    for (const t of filterSupportedArticleTargets(brand.articleTargets)) {
-      const tSecret = secretsMap[t];
-      if (!tSecret?.enabled || !tSecret.autoPostOnPublish || nextLinks[t]) continue;
-      try {
-        const outcome = await syndicateOneTargetWithSocialFallback(
-          brand,
-          articleWithUrl,
-          t,
-          secretsMap,
-          googleSecret,
-          ghToken,
-        );
-        syndicationResults.push(outcome);
-        if (outcome.ok && outcome.url) {
-          nextLinks[t] = outcome.url;
-          nextMeta[t] = {
-            ...nextMeta[t],
-            ...(outcome.externalId ? { externalId: outcome.externalId } : {}),
-            url: outcome.url,
-            status: 'posted',
-            postedAt: nextMeta[t]?.postedAt || nowIso,
-            error: '',
-            ...(outcome.mediaCache ? { media: outcome.mediaCache } : {}),
-            updatedAt: nowIso,
-          };
-        } else if (!outcome.ok) {
-          nextMeta[t] = {
-            ...nextMeta[t],
-            status: 'failed',
-            error: outcome.message,
-            updatedAt: nowIso,
-          };
-        }
-        if (outcome.secretPatch) {
-          await mergeSyndicationTargetSecret(brand.id, t, outcome.secretPatch);
-        }
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : `Failed on ${t}`;
-        syndicationResults.push({ target: t, ok: false, message: errMsg });
-        nextMeta[t] = {
-          ...nextMeta[t],
-          status: 'failed',
-          error: errMsg,
-          updatedAt: nowIso,
-        };
-      }
-    }
-    for (const t of filterSupportedArticleTargets(brand.articleTargets)) {
-      if (!nextLinks[t] && !nextMeta[t]?.status && ['medium', 'substack', 'dailydev', 'pinterest', 'linkedin'].includes(t)) {
-        nextMeta[t] = {
-          ...nextMeta[t],
-          status: 'pending_local_chrome',
-          updatedAt: nowIso,
-        };
-      }
-    }
-  }
-
-  const hasSyndicated = Object.keys(nextLinks).length > Object.keys(article.syndicationLinks ?? {}).length;
-  const articlePatch: Record<string, unknown> = {
-    status: hasSyndicated ? 'syndicated' : 'published_site',
+  // Fix 43: nothing uses the URL until the page is live, so publishing ends in waiting_live.
+  await articleSnap.ref.update({
+    status: 'waiting_live',
     canonicalUrl: result.canonicalUrl,
-    syndicationLinks: nextLinks,
-    syndicationMeta: nextMeta,
-    ...(result.externalId && brand.websiteCms.type === 'shopify_blog'
-      ? { shopifyArticleId: result.externalId }
-      : {}),
+    ...(result.externalId && brand.websiteCms.type === 'shopify_blog' ? { shopifyArticleId: result.externalId } : {}),
     approvedBy: article.approvedBy || actorUid,
-    updatedAt: nowIso,
-  };
-  await articleSnap.ref.update(articlePatch);
+    liveCheckedAt: FieldValue.delete(),
+    liveCheckResult: FieldValue.delete(),
+    updatedAt: new Date().toISOString(),
+  });
 
-  // Send per-site cross-post status report via configured brand email when publishing/syndicating.
-  try {
-    const emailSnap = await db().doc(`brands/${brand.id}/integrationSecrets/reportEmail`).get();
-    const emailCfg = emailSnap.exists ? (emailSnap.data() as ReportEmailSecret) : null;
-    const recipients = resolveBrandEmailRecipients(brand, emailCfg);
-    if (emailCfg && recipients.length > 0 && !result.viaDraftImport) {
-      const updatedArticle: BrandArticle = {
-        ...article,
-        canonicalUrl: result.canonicalUrl,
-        syndicationLinks: nextLinks,
-        syndicationMeta: nextMeta,
-      };
-      const rows = buildArticleCrossPostSiteRows(brand, updatedArticle);
-      const delivery = await deliverArticleCrossPostReportEmail(brand, updatedArticle, rows, recipients, emailCfg);
-      if (delivery.status === 'sent') {
-        await articleSnap.ref.update({ crossPostReportSentAt: new Date().toISOString() });
-      }
-    }
-  } catch (err) {
-    console.warn(`Article cross-post email report failed for ${article.id}:`, err instanceof Error ? err.message : err);
-  }
-
-  let promoPostId: string | undefined;
+  // CMS and webhook sites are often live at once: check now. A miss is not stamped, so the next scheduler run
+  // (within 15 minutes) checks again; a NERDIT draft waits for the owner's Publish in the NERDIT admin.
+  let goLive: Awaited<ReturnType<typeof completeArticleGoLive>> | null = null;
+  let liveReason = '';
   if (!result.viaDraftImport) {
-    const candidatePromoId = `post-art-${article.id}`;
-    const promoRef = db().doc(`socialPosts/${candidatePromoId}`);
-    const existingPromo = await promoRef.get();
-    if (!existingPromo.exists) {
-      const pinEnabled = Boolean(article.coverImageUrl && brand.autoQueueArticlePinterest !== false);
-      const promoPlatforms: SocialPlatform[] = pinEnabled ? ['linkedin', 'facebook', 'pinterest'] : ['linkedin', 'facebook'];
-      const promo: Omit<SocialPost, 'id'> = {
-        brandId: brand.id,
-        title: `Article: ${article.title}`,
-        format: 'feed',
-        status: 'pending',
-        platforms: promoPlatforms,
-        searchKeyword: article.targetKeyword,
-        ...(article.coverImageUrl ? { imageAltTexts: [`${article.title} — ${article.targetKeyword}`] } : {}),
-        instagramCaption: `${article.title}\n\nRead full guide: ${result.canonicalUrl}`,
-        facebookText: `${article.title}\n\nRead full guide at ${result.canonicalUrl}`,
-        linkedinText: `${article.title} — practical guide on ${brand.name}.\n\n${result.canonicalUrl}`,
-        ...(pinEnabled
-          ? {
-              pinterestTitle: article.title.slice(0, 100),
-              pinterestText: `${article.title} (${article.targetKeyword}). Read the complete guide at ${result.canonicalUrl}`,
-            }
-          : {}),
-        firstComment: `Full guide with examples: ${result.canonicalUrl}`,
-        mediaUrls: article.coverImageUrl ? [article.coverImageUrl] : [],
-        url: result.canonicalUrl,
-        rulebookVersion: brand.creative.rulebook.version,
-        isAiGeneratedImage: false,
-        results: {},
-        createdBy: actorUid,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-      await promoRef.set(promo);
-      promoPostId = candidatePromoId;
-    }
+    const check = await checkArticleLive(result.canonicalUrl);
+    liveReason = check.reason;
+    if (check.live) goLive = await completeArticleGoLive(brand, articleSnap.ref, check.reason);
+    else await articleSnap.ref.update({ liveCheckResult: check.reason });
   }
 
-  const okAuto = syndicationResults.filter((r) => r.ok && r.url).length;
+  const after = await readArticleDoc(articleSnap.ref);
+  const syndicationResults = goLive?.syndicationResults ?? [];
+  const okAuto = syndicationResults.filter((r) => r.ok && r.url && !r.skipped).length;
+  const waiting = after.status === 'waiting_live';
+  const waitNote = result.viaDraftImport
+    ? ' Waiting until it is live: publish it in the NERDIT admin. Copies start after that.'
+    : ` Waiting until it is live (${liveReason || 'the website is updating'}). Copies start after that.`;
   return {
     ok: true,
+    status: after.status,
     canonicalUrl: result.canonicalUrl,
     viaDraftImport: Boolean(result.viaDraftImport),
-    syndicationLinks: nextLinks,
-    syndicationMeta: nextMeta,
+    syndicationLinks: after.syndicationLinks ?? {},
+    syndicationMeta: after.syndicationMeta ?? {},
     syndicationResults,
-    message: okAuto > 0 ? `${result.message} Auto-cross-posted to ${okAuto} site(s).` : result.message,
-    ...(promoPostId ? { promoPostId } : {}),
+    message: `${result.message}${waiting ? waitNote : okAuto > 0 ? ` Live. Auto-cross-posted to ${okAuto} site(s).` : ' Live.'}`,
+    ...(goLive?.promoPostId ? { promoPostId: goLive.promoPostId } : {}),
   };
 }
 

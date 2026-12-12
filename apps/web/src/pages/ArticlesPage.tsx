@@ -26,6 +26,7 @@ import {
   ImagePlus,
   Mail,
   Plus,
+  RefreshCw,
   Send,
   Share2,
   Sparkles,
@@ -42,6 +43,9 @@ import { InfoTip } from '../components/ui/InfoTip';
 import { ConfirmDialog, EmptyStateCard, Field, SlideOverDrawer } from '../components/ui/StudioControls';
 import { useStudio } from '../context/StudioContext';
 import { HELP_TEXT } from '../help/helpText';
+
+/** Sites whose API edits a posted copy in place (matches the functions' updatable list). */
+const UPDATABLE_TARGETS: ArticleSyndicationTarget[] = ['hashnode', 'devto', 'wordpress', 'blogger', 'tumblr', 'telegraph', 'gist'];
 
 export default function ArticlesPage() {
   const {
@@ -61,6 +65,7 @@ export default function ArticlesPage() {
     deleteArticle,
     publishArticleToSite,
     syndicateArticle,
+    checkArticleLive,
     syncArticleStats,
     emailArticleCrossPostReport,
     generateDailyArticle,
@@ -94,6 +99,7 @@ export default function ArticlesPage() {
   const [cliMsg, setCliMsg] = useState('');
   const [publishingArticleId, setPublishingArticleId] = useState<string | null>(null);
   const [syndicatingKey, setSyndicatingKey] = useState<string | null>(null);
+  const [liveCheckingId, setLiveCheckingId] = useState<string | null>(null);
   const [dailyBusy, setDailyBusy] = useState(false);
   const [illustratingId, setIllustratingId] = useState<string | null>(null);
   const [statsBusyId, setStatsBusyId] = useState<string | null>(null);
@@ -401,6 +407,19 @@ export default function ArticlesPage() {
     }
   }
 
+  async function handleCheckLive(articleId: string) {
+    setLiveCheckingId(articleId);
+    setPubErr(null);
+    try {
+      const res = await checkArticleLive(articleId);
+      showToast({ message: res.message });
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Live check failed.');
+    } finally {
+      setLiveCheckingId(null);
+    }
+  }
+
   async function handleSyndicate(articleId: string, target: ArticleSyndicationTarget | 'all', force = false) {
     const key = `${articleId}:${target}`;
     setSyndicatingKey(key);
@@ -682,6 +701,8 @@ export default function ArticlesPage() {
                   <Share2 className="h-3.5 w-3.5 text-teal-700" />
                   {crosspostBusy === 'github' ? 'Dispatching…' : 'Run GitHub Cross-Post'}
                 </button>
+                {brand.websiteCms.type === 'nerdit_firestore' && (
+                <>
                 <button
                   type="button"
                   disabled={crosspostBusy === 'local' || !cliBridgeOnline}
@@ -693,7 +714,7 @@ export default function ArticlesPage() {
                   {crosspostBusy === 'local' ? 'Starting…' : cliBridgeOnline ? 'Run Local Poster' : 'Local Poster (Offline)'}
                 </button>
                 <label
-                  title="When enabled and Local CLI Bridge is running, publishing any article automatically launches Local Poster"
+                  title="When on and the Local CLI Bridge is running, the Local Poster starts once a NerdIT article is live"
                   className={`inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
                     autoRunLocalPosterOnPublish
                       ? 'border-teal-300 bg-teal-50 text-teal-900'
@@ -705,8 +726,10 @@ export default function ArticlesPage() {
                     checked={autoRunLocalPosterOnPublish}
                     onChange={(e) => setAutoRunLocalPosterOnPublish(e.target.checked)}
                   />
-                  Auto on publish
+                  Auto when live
                 </label>
+                </>
+                )}
               </>
             )}
           </div>
@@ -719,6 +742,11 @@ export default function ArticlesPage() {
           const artBrand = visibleBrands.find((b) => b.id === art.brandId);
           const linkEntry = backlinkInput[art.id] ?? { target: artBrand?.articleTargets[0] ?? 'medium', url: '' };
           const embeddedCount = extractMarkdownImages(art.markdown).length;
+          // Fix 44: copies, teasers and backlinks use the article's URL, so they wait until it is live.
+          const isLive = art.status === 'published_site' || art.status === 'syndicated';
+          const editableCopies = Object.entries(art.syndicationMeta ?? {}).filter(
+            ([t, e]) => e?.status === 'posted' && Boolean(e.externalId) && UPDATABLE_TARGETS.includes(t as ArticleSyndicationTarget),
+          ).length;
           return (
             <div key={art.id} className="rounded-3xl border border-stone-200 bg-white p-6 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-4">
@@ -740,8 +768,12 @@ export default function ArticlesPage() {
                       {artBrand && <BrandAvatar brand={artBrand} size="sm" />}
                       {artBrand && <span className="text-xs font-extrabold text-slate-700">{artBrand.name}</span>}
                       <span className="rounded-full bg-teal-50 px-3 py-0.5 text-xs font-bold text-teal-800">{art.kind}</span>
-                      <span className="rounded-full bg-sky-100 px-3 py-0.5 text-xs font-bold capitalize text-sky-900">
-                        {art.status.replace(/_/g, ' ')}
+                      <span
+                        className={`rounded-full px-3 py-0.5 text-xs font-bold capitalize ${
+                          art.status === 'waiting_live' ? 'bg-amber-100 text-amber-900' : 'bg-sky-100 text-sky-900'
+                        }`}
+                      >
+                        {art.status === 'waiting_live' ? 'Waiting to go live' : art.status.replace(/_/g, ' ')}
                       </span>
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
@@ -772,6 +804,17 @@ export default function ArticlesPage() {
                     {art.canonicalUrl && (
                       <p className="flex items-center gap-1.5 text-xs font-semibold text-teal-700">
                         <Globe className="h-4 w-4" /> Canonical: {art.canonicalUrl}
+                      </p>
+                    )}
+                    {art.status === 'waiting_live' && (
+                      <p className="text-xs font-medium text-amber-800">
+                        {artBrand?.websiteCms.type === 'nerdit_firestore'
+                          ? 'Publish it in the NERDIT admin. Copies start when the page is live.'
+                          : 'The website is updating. Copies start when the page is live.'}
+                        {art.liveCheckResult ? ` Last check: ${art.liveCheckResult}` : ''}
+                        {art.liveCheckedAt
+                          ? ` (${new Date(art.liveCheckedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })} IST)`
+                          : ''}
                       </p>
                     )}
                   </div>
@@ -819,8 +862,8 @@ export default function ArticlesPage() {
                   )}
                   {can('publish_article', art.brandId) &&
                     artBrand?.websiteCms.type !== 'none' &&
-                    art.status !== 'published_site' &&
-                    art.status !== 'syndicated' && (
+                    !isLive &&
+                    art.status !== 'waiting_live' && (
                       <button
                         type="button"
                         disabled={publishingArticleId === art.id}
@@ -835,6 +878,17 @@ export default function ArticlesPage() {
                             : 'Publish to website'}
                       </button>
                     )}
+                  {can('publish_article', art.brandId) && art.status === 'waiting_live' && (
+                    <button
+                      type="button"
+                      disabled={liveCheckingId === art.id}
+                      onClick={() => void handleCheckLive(art.id)}
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-sm font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+                    >
+                      <RefreshCw className="h-4 w-4" />
+                      {liveCheckingId === art.id ? 'Checking…' : 'Check if live'}
+                    </button>
+                  )}
                   {can('publish_article', art.brandId) && (
                     <button
                       type="button"
@@ -853,8 +907,23 @@ export default function ArticlesPage() {
                   <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
                     Auto Cross-Post &amp; Backlinks
                   </p>
-                  {can('publish_article', art.brandId) && (
+                  {!isLive && (
+                    <p className="text-xs font-medium text-slate-500">Copies start after the article is live on the website.</p>
+                  )}
+                  {can('publish_article', art.brandId) && isLive && (
                     <div className="flex flex-wrap items-center gap-2">
+                      {editableCopies > 0 && (
+                        <button
+                          type="button"
+                          disabled={syndicatingKey === `${art.id}:all`}
+                          onClick={() => void handleSyndicate(art.id, 'all', true)}
+                          title="Edit every copy Brand Studio posted, in place, with the article's current text"
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-bold text-teal-900 hover:bg-teal-100 disabled:opacity-50"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          {syndicatingKey === `${art.id}:all` ? 'Updating…' : `Update all copies (${editableCopies})`}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={syndicatingKey === `${art.id}:all`}
@@ -864,7 +933,7 @@ export default function ArticlesPage() {
                         <Send className="h-3.5 w-3.5" />
                         {syndicatingKey === `${art.id}:all` ? 'Cross-posting…' : 'Cross-post all API sites'}
                       </button>
-                      {(art.status === 'published_site' || art.status === 'syndicated') && (
+                      {isLive && (
                         <>
                           <button
                             type="button"
@@ -910,6 +979,7 @@ export default function ArticlesPage() {
                     const siteStats = siteMeta?.stats;
                     const siteFailed = !liveUrl && siteMeta?.status === 'failed';
                     const sitePendingLocal = !liveUrl && siteMeta?.status === 'pending_local_chrome';
+                    const sitePosting = !liveUrl && siteMeta?.status === 'posting';
                     const socialConnected =
                       (t === 'linkedin' || t === 'pinterest') &&
                       Boolean(connections[art.brandId]?.some((c) => c.platform === t && c.connected));
@@ -921,9 +991,7 @@ export default function ArticlesPage() {
                       (t === 'hashnode' || t === 'gist') && Boolean(artBrand?.githubActionsRepo);
                     const rowBusy = syndicatingKey === `${art.id}:${t}`;
                     const canUpdateInPlace = Boolean(
-                      liveUrl &&
-                        apiConfigured &&
-                        ['hashnode', 'devto', 'wordpress', 'blogger', 'tumblr', 'telegraph', 'gist'].includes(t),
+                      liveUrl && apiConfigured && siteMeta?.externalId && UPDATABLE_TARGETS.includes(t),
                     );
                     const statsChips = [
                       typeof siteStats?.views === 'number' ? `${siteStats.views} views` : '',
@@ -945,7 +1013,7 @@ export default function ArticlesPage() {
                                   ? 'bg-emerald-100 text-emerald-800'
                                   : siteFailed
                                     ? 'bg-rose-100 text-rose-800'
-                                    : sitePendingLocal
+                                    : sitePosting || sitePendingLocal
                                       ? 'bg-amber-100 text-amber-800'
                                       : apiConfigured
                                         ? 'bg-teal-100 text-teal-800'
@@ -958,7 +1026,9 @@ export default function ArticlesPage() {
                                 ? '✓ Posted'
                                 : siteFailed
                                   ? 'Failed'
-                                  : sitePendingLocal
+                                  : sitePosting
+                                    ? 'Posting…'
+                                    : sitePendingLocal
                                     ? 'Local Chrome'
                                     : apiConfigured
                                       ? 'API Ready'
@@ -972,7 +1042,7 @@ export default function ArticlesPage() {
                               {statsChips.join(' · ')}
                             </p>
                           )}
-                          {siteFailed && siteMeta?.error && (
+                          {(siteFailed || liveUrl) && siteMeta?.error && (
                             <p className="mt-0.5 truncate text-[10px] font-medium text-rose-700" title={siteMeta.error}>
                               {siteMeta.error}
                             </p>
@@ -1001,7 +1071,9 @@ export default function ArticlesPage() {
                               )}
                             </>
                           ) : (
-                            can('publish_article', art.brandId) && (
+                            can('publish_article', art.brandId) &&
+                            isLive &&
+                            !sitePosting && (
                               <>
                                 {apiConfigured && (
                                   <button
@@ -1030,7 +1102,7 @@ export default function ArticlesPage() {
                   })}
                 </div>
 
-                {can('publish_article', art.brandId) && (
+                {can('publish_article', art.brandId) && isLive && (
                   <div className="flex flex-wrap items-center gap-2.5 text-xs">
                     <InfoTip helpId="articles.syndication" label="Syndicated backlink log" visible={showHelpIcons} />
                     <select
