@@ -1316,6 +1316,25 @@ export async function buildDailyScheduledPost(
   }
 
   const cleanMedia = String(options.mediaUrl || '').trim();
+  // Fix 27 + rule 53: with no finished picture the daily post is a plain brief for the PC.
+  // The PC (Canva + its writer) makes the design and the captions, so the scheduler makes no AI call here.
+  if (!cleanMedia) {
+    return {
+      designRequest: {
+        id: `dreq-daily-${Date.now().toString(36)}`,
+        brandId: brand.id,
+        topic: sanitizeBannedText(enrichedPrompt, brand.creative.bannedPhrases),
+        format: 'carousel',
+        targetKeyword: topic,
+        status: 'waiting_for_pc',
+        source: 'daily_post',
+        scheduledAt,
+        createdBy: options.createdBy || 'scheduler-daily-post',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    };
+  }
   const gen = await generateAutomatedCampaignContent({
     brand,
     existingPosts,

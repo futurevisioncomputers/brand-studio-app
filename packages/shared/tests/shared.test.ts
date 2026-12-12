@@ -817,3 +817,27 @@ describe('fix 52: each brand links only its own courses', () => {
     expect(injectRelatedCoursesMarkdown(md, 'akruti-sarees', 'Python data analytics')).toBe(md);
   });
 });
+
+describe('article sites per brand (fix 26) and teasers (fix 46)', () => {
+  it('Telegraph and Medium are never offered; Dev.to, Hashnode and Gist only to tech brands', async () => {
+    const { articleSitesFor, articleTeaserPlatforms, unusedTopicByTitle } = await import('../src/syndication');
+    const nerdit = articleSitesFor({ id: 'nerdit' });
+    const fv = articleSitesFor({ id: 'futurevision' });
+    const akruti = articleSitesFor({ id: 'akruti-sarees' });
+    for (const list of [nerdit, fv, akruti]) {
+      expect(list).not.toContain('telegraph');
+      expect(list).not.toContain('medium');
+    }
+    expect(nerdit).toEqual(expect.arrayContaining(['devto', 'hashnode', 'gist']));
+    expect(fv).toEqual(expect.arrayContaining(['devto', 'hashnode', 'gist']));
+    for (const t of ['devto', 'hashnode', 'gist']) expect(akruti).not.toContain(t);
+    expect(akruti).toEqual(expect.arrayContaining(['wordpress', 'blogger', 'tumblr']));
+
+    // Fix 46: no Instagram teaser without a cover (it would be a post with no media).
+    expect(articleTeaserPlatforms(false, true)).not.toContain('instagram');
+    expect(articleTeaserPlatforms(true, true)).toEqual(expect.arrayContaining(['instagram', 'pinterest']));
+
+    // Fix 46: the CLI daily topic compares titles, so a "-YYYYMMDD" slug never hides a used topic.
+    expect(unusedTopicByTitle(['Topic A', 'Topic B'], [{ title: 'Topic A', slug: 'topic-a-20261210' }])).toBe('Topic B');
+  });
+});

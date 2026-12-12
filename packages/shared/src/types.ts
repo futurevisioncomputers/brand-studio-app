@@ -249,6 +249,8 @@ export interface BrandProfile {
     updatedAt?: string;
   };
   articleTargets: ArticleSyndicationTarget[];
+  /** True for a brand that teaches or sells tech (Dev.to, Hashnode, Gist). Unset: NERDIT and Future Vision only. */
+  techBrand?: boolean;
   /** When true, publishing an article to the website automatically cross-posts to enabled API syndication targets. */
   autoCrossPostOnPublish?: boolean;
   /** Public-safe non-secret summary of each configured syndication connector. */

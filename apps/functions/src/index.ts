@@ -7,6 +7,7 @@ import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import {
   ARTICLE_SYNDICATION_META,
+  articleSitesFor,
   ARTICLE_SYNDICATION_TARGETS,
   SEED_ARTICLES,
   SEED_BRANDS,
@@ -141,6 +142,7 @@ import {
   accountFieldsFromBody,
   accountSourceFor,
   effectiveSecretsMap,
+  offeredSecretsMap,
   pickAccountFields,
   rowSummary,
   sharedAccountPatch,
@@ -584,6 +586,10 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
         }
         const prev = existingMap[target];
         const enabled = req.body?.enabled !== false;
+        // Fix 26: switching a site on needs it to be offered to this brand (switching off is always allowed).
+        if (enabled && !articleSitesFor(brandData).includes(target)) {
+          throw new HttpError(400, `${ARTICLE_SYNDICATION_META[target].label} is not offered to ${brandData.name}.`);
+        }
         // Fix 52: "Shared account" (default) or "This brand's own account". Keys typed on a shared row go to the
         // shared account (admins only); the brand's own keys stay saved, unused, until the row is switched back.
         const accountChoice = req.body?.account === 'own' ? true : req.body?.account === 'shared' ? false : prev?.useOwnAccount;
@@ -2402,8 +2408,9 @@ async function loadCrossPostDeps(brand: BrandProfile): Promise<CrossPostDeps> {
     nerdit = nerditCopyClient(endpoint, key);
   }
   return {
-    secretsMap: effective.map,
-    accountSources: effective.sources,
+    // Fix 26: a site this brand is not offered (Telegraph, Medium; developer sites for non-tech brands) never posts.
+    secretsMap: offeredSecretsMap(brand, effective.map) as BrandSyndicationSecretsMap,
+    accountSources: offeredSecretsMap(brand, effective.sources),
     googleSecret: await loadGoogleWorkspaceSecret(brand.id),
     ghToken: String((ghSecretSnap.data() as { ghToken?: string } | undefined)?.ghToken || process.env.CROSSPOST_GH_TOKEN || '').trim(),
     nerdit,
@@ -2549,7 +2556,8 @@ async function completeArticleGoLive(
     }
     article = await readArticleDoc(articleRef);
     const markers: Record<string, string> = {};
-    for (const t of filterSupportedArticleTargets(brand.articleTargets)) {
+    const offered = articleSitesFor(brand);
+    for (const t of filterSupportedArticleTargets(brand.articleTargets).filter((x) => offered.includes(x))) {
       if (LOCAL_CHROME_TARGETS.includes(t) && !article.syndicationLinks?.[t] && !article.syndicationMeta?.[t]?.status) {
         markers[`syndicationMeta.${t}.status`] = 'pending_local_chrome';
         markers[`syndicationMeta.${t}.updatedAt`] = nowIso;

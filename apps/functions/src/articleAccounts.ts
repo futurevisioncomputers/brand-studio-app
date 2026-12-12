@@ -1,4 +1,4 @@
-import type { ArticleSyndicationTarget, SyndicationTargetSummary } from '@brand-studio/shared';
+import { articleSitesFor, type ArticleSyndicationTarget, type SyndicationTargetSummary } from '@brand-studio/shared';
 import { maskSyndicationSummary, type BrandSyndicationSecretsMap, type SyndicationTargetSecret } from './articleSyndication';
 
 /**
@@ -101,4 +101,17 @@ export function rowSummary(
 ): SyndicationTargetSummary {
   const { map, sources } = effectiveSecretsMap({ [target]: brandEntry }, sharedMap);
   return { ...maskSyndicationSummary(target, map[target] as SyndicationTargetSecret), account: sources[target] ?? 'shared' };
+}
+
+/** Fix 26: only the sites this brand is offered (no Telegraph or Medium; Dev.to, Hashnode and Gist for tech brands only). */
+export function offeredSecretsMap<T>(
+  brand: { id: string; techBrand?: boolean },
+  map: Partial<Record<ArticleSyndicationTarget, T>>,
+): Partial<Record<ArticleSyndicationTarget, T>> {
+  const offered = new Set(articleSitesFor(brand));
+  const out: Partial<Record<ArticleSyndicationTarget, T>> = {};
+  for (const [t, v] of Object.entries(map) as [ArticleSyndicationTarget, T][]) {
+    if (offered.has(t)) out[t] = v;
+  }
+  return out;
 }

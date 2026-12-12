@@ -1,6 +1,8 @@
 import { useState, type ChangeEvent } from 'react';
 import {
   ARTICLE_SYNDICATION_META,
+  articleSitesFor,
+  articleTeaserPlatforms,
   buildArticleSyndicationKit,
   buildUtmUrl,
   extractMarkdownImages,
@@ -9,6 +11,7 @@ import {
   toIstDatetimeLocalValue,
   toIstIsoString,
   toSlug,
+  unusedTopicByTitle,
   validateArticleAgainstRulebook,
   type ArticleSyndicationTarget,
   type BrandArticle,
@@ -45,7 +48,7 @@ import { useStudio } from '../context/StudioContext';
 import { HELP_TEXT } from '../help/helpText';
 
 /** Sites whose API edits a posted copy in place (matches the functions' updatable list). */
-const UPDATABLE_TARGETS: ArticleSyndicationTarget[] = ['hashnode', 'devto', 'wordpress', 'blogger', 'tumblr', 'telegraph', 'gist'];
+const UPDATABLE_TARGETS: ArticleSyndicationTarget[] = ['hashnode', 'devto', 'wordpress', 'blogger', 'tumblr', 'gist'];
 
 export default function ArticlesPage() {
   const {
@@ -493,12 +496,14 @@ export default function ArticlesPage() {
     const tracked = buildUtmUrl(baseLink, { brandSlug: b.slug, postId: art.id, platform: 'linkedin' });
     const summary = buildArticleSyndicationKit(art, b, 'linkedin').summary;
     const pinEnabled = Boolean(art.coverImageUrl && b.autoQueueArticlePinterest !== false);
+    // Fix 46: Instagram and Pinterest need a picture, so without the cover the teaser goes to LinkedIn and Facebook only.
+    const teaserPlatforms = articleTeaserPlatforms(Boolean(art.coverImageUrl), pinEnabled);
     createPost({
       brandId: b.id,
       title: `Article Teaser: ${art.title}`,
       format: 'feed',
       status: 'pending',
-      platforms: pinEnabled ? ['linkedin', 'facebook', 'instagram', 'pinterest'] : ['linkedin', 'facebook', 'instagram'],
+      platforms: teaserPlatforms,
       url: tracked,
       searchKeyword: art.targetKeyword,
       ...(art.coverImageUrl ? { imageAltTexts: [`${art.title} — ${art.targetKeyword}`] } : {}),
@@ -516,7 +521,11 @@ export default function ArticlesPage() {
       rulebookVersion: b.creative.rulebook.version,
       isAiGeneratedImage: false,
     });
-    showToast({ message: `Added social teaser${pinEnabled ? ' + Pinterest Pin' : ''} for "${art.title}" to Approvals.` });
+    showToast({
+      message: `Added social teaser${pinEnabled ? ' + Pinterest Pin' : ''} for "${art.title}" to Approvals.${
+        art.coverImageUrl ? '' : ' LinkedIn and Facebook only: add a cover for Instagram.'
+      }`,
+    });
   }
 
   async function handleGenerateDailyCliArticle() {
@@ -532,8 +541,8 @@ export default function ArticlesPage() {
                 ? 'How New AI Tools Help Students Learn Coding & Python Faster'
                 : 'New AI Tools Every Student & Working Professional in Surat Should Learn',
             ];
-      const usedSlugs = new Set(scoped.map((a) => a.slug));
-      const topic = topicPool.find((t) => !usedSlugs.has(toSlug(t))) || topicPool[0];
+      // Fix 46: compare titles, so a dated "-YYYYMMDD" slug never hides a topic already written.
+      const topic = unusedTopicByTitle(topicPool, scoped);
       const drafted = await draftArticleWithCliVisuals(brand.id, {
         title: topic,
         kind: 'career roadmap',
@@ -954,7 +963,10 @@ export default function ArticlesPage() {
                   {filterSupportedArticleTargets([
                     ...(artBrand?.articleTargets ?? []),
                     ...(Object.keys(art.syndicationLinks ?? {}) as ArticleSyndicationTarget[]),
-                  ]).map((t) => {
+                  ])
+                    // Fix 26: only the sites this brand is offered; a copy already posted elsewhere keeps its row.
+                    .filter((t) => (artBrand ? articleSitesFor(artBrand).includes(t) : true) || Boolean(art.syndicationLinks?.[t]))
+                    .map((t) => {
                     const meta = ARTICLE_SYNDICATION_META[t];
                     const liveUrl = art.syndicationLinks?.[t];
                     const siteMeta = art.syndicationMeta?.[t];
@@ -967,8 +979,7 @@ export default function ArticlesPage() {
                       Boolean(connections[art.brandId]?.some((c) => c.platform === t && c.connected));
                     const apiConfigured =
                       Boolean(artBrand?.syndicationTargets?.[t]?.configured) ||
-                      socialConnected ||
-                      t === 'telegraph';
+                      socialConnected;
                     const ghConfigured =
                       (t === 'hashnode' || t === 'gist') && Boolean(artBrand?.githubActionsRepo);
                     const rowBusy = syndicatingKey === `${art.id}:${t}`;

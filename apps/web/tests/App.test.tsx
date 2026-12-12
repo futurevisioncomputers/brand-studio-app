@@ -659,6 +659,24 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getByText(/Unsaved changes: press "Save bio page"/i)).toBeInTheDocument();
   });
 
+  it('offers each brand only its article sites: no Telegraph or Medium, developer sites for tech brands only (fix 26)', () => {
+    render(<App />);
+    const nav = getSidebarNav();
+    const siteOptions = () =>
+      Array.from((screen.getByLabelText(/Cross-post target platform/i) as HTMLSelectElement).options).map((o) => o.value);
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'nerdit' } });
+    fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Website for articles/i }));
+    expect(siteOptions()).toEqual(expect.arrayContaining(['hashnode', 'devto', 'gist', 'wordpress']));
+    expect(siteOptions()).not.toContain('telegraph');
+    expect(siteOptions()).not.toContain('medium');
+
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'akruti-sarees' } });
+    fireEvent.click(screen.getByRole('tab', { name: /Website for articles/i }));
+    expect(siteOptions()).toEqual(expect.arrayContaining(['wordpress', 'blogger', 'tumblr']));
+    for (const t of ['hashnode', 'devto', 'gist', 'telegraph', 'medium']) expect(siteOptions()).not.toContain(t);
+  });
+
   it('configures Auto Cross-Posting in Settings and cross-posts articles to Hashnode + creates social teaser', async () => {
     render(<App />);
     const nav = getSidebarNav();
@@ -692,6 +710,8 @@ describe('Brand Studio Graphical App', () => {
 
     fireEvent.click(screen.getAllByRole('button', { name: /Create social teaser/i })[0]);
     expect(await screen.findByText(/Added social teaser/i)).toBeInTheDocument();
+    // Fix 46: with no cover yet the teaser skips Instagram (a post there needs a picture).
+    expect(screen.getByText(/LinkedIn and Facebook only: add a cover for Instagram/i)).toBeInTheDocument();
 
     // Edit & images: attach 16:9 cover image + body illustration diagram and preview both website & cross-post teaser
     fireEvent.click(screen.getAllByRole('button', { name: /Edit & images/i })[0]);
@@ -783,9 +803,10 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getByLabelText(/Search posts/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/Filter by format/i)).toBeInTheDocument();
 
-    // 2. Articles shows API targets (Telegraph & GitHub Gist) with zero Substack/daily.dev/Quora
+    // 2. Articles shows API targets (GitHub Gist) with zero Substack/daily.dev/Quora; fix 26: no Telegraph or Medium.
     fireEvent.click(within(nav).getByRole('button', { name: /^Articles/i }));
-    expect(screen.getAllByText(/Telegraph \(teleg\.ph\)/i).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Telegraph/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Medium/i)).not.toBeInTheDocument();
     expect(screen.getAllByText(/GitHub Gist/i).length).toBeGreaterThan(0);
     expect(screen.queryByText(/Browser Kit/i)).not.toBeInTheDocument();
 

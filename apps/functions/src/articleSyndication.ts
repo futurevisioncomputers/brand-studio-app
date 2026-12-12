@@ -404,7 +404,15 @@ export async function syndicateArticleToTarget(
       },
       body: JSON.stringify({ query, variables }),
     });
-    const body = await readJsonSafe(res);
+    const rawBody = await res.text();
+    let body: Record<string, unknown>;
+    try {
+      body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+    } catch {
+      // Fix 45: Hashnode (or its firewall) answered with a web page, not JSON. Log it; show a short message.
+      console.warn(`Hashnode returned a non-JSON reply (HTTP ${res.status}): ${rawBody.slice(0, 200)}`);
+      throw new Error(`Hashnode refused the request (HTTP ${res.status}). Try again later, or post it from the PC.`);
+    }
     const gqlErrors = Array.isArray(body.errors)
       ? (body.errors as Array<{ message?: string }>).map((e) => e.message).filter(Boolean).join('; ')
       : '';
