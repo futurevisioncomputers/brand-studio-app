@@ -124,6 +124,7 @@ import {
   deliverOwnerAlertEmail,
   deliverReportEmail,
   dispatchNewsletterToSubscribers,
+  subscriberConsentFields,
   evaluatePeriodicSchedulerTasks,
   renderWeeklyDigestEmailHtml,
   runIsolatedMonthlyReports,
@@ -1458,6 +1459,11 @@ export const runScheduledSocialPosts = onSchedule(
       }
     }
 
+    // 2.95 Newsletter chunks (fix 28): the next 50 of each campaign still sending.
+    if (Date.now() < startMs + SCHEDULER_BUDGET_MS) {
+      await continueNewsletterCampaigns(startMs + SCHEDULER_BUDGET_MS);
+    }
+
     // 3. One-job periodic tasks (once-a-day insights sync & isolated per-brand monthly reports)
     // Only run if sufficient time budget remains before the 540s function limit.
     if (Date.now() < startMs + SCHEDULER_BUDGET_MS) {
@@ -2628,6 +2634,53 @@ async function checkAndCompleteArticleLive(brand: BrandProfile, articleRef: Fire
   return { live: true, status: after.status, reason: check.reason, ...done };
 }
 
+const NEWSLETTER_UNSUB_URL = 'https://asia-south1-fv-brand-studio.cloudfunctions.net/unsubscribeMail';
+
+/** Fix 28: 'sending' while subscribers are left for the scheduler; then sent / partial / draft as before. */
+function newsletterStatus(c: Pick<MailCampaign, 'sentCount' | 'failedCount'>, remaining: number): MailCampaign['status'] {
+  if (remaining > 0) return 'sending';
+  return c.failedCount === 0 ? 'sent' : c.sentCount > 0 ? 'partial' : 'draft';
+}
+
+/** Fix 28: the scheduler sends the next chunk of each newsletter still sending, skipping everyone already sent. */
+async function continueNewsletterCampaigns(deadlineMs: number) {
+  const campsSnap = await db().collection('mailCampaigns').where('status', '==', 'sending').limit(5).get();
+  for (const campDoc of campsSnap.docs) {
+    if (Date.now() >= deadlineMs) break;
+    const camp = { ...(campDoc.data() as MailCampaign), id: campDoc.id };
+    try {
+      const [brandSnap, secretSnap, subsSnap, sentSnap] = await Promise.all([
+        db().doc(`brands/${camp.brandId}`).get(),
+        db().doc(`brands/${camp.brandId}/integrationSecrets/reportEmail`).get(),
+        db().collection('mailSubscribers').where('brandId', '==', camp.brandId).get(),
+        campDoc.ref.collection('sent').get(),
+      ]);
+      if (!brandSnap.exists || !secretSnap.exists) continue;
+      const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+      const tag = (camp.tagFilter || '').toLowerCase();
+      const subs = subsSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<MailSubscriber, 'id'>) }))
+        .filter((s) => !tag || s.tags.some((t) => t.toLowerCase() === tag));
+      const outcome = await dispatchNewsletterToSubscribers(
+        brand,
+        camp,
+        subs,
+        secretSnap.data() as ReportEmailSecret,
+        NEWSLETTER_UNSUB_URL,
+        fetch,
+        {
+          alreadySent: new Set(sentSnap.docs.map((d) => d.id)),
+          recordSent: (subId, status) => campDoc.ref.collection('sent').doc(subId).set({ status, at: new Date().toISOString() }).then(() => undefined),
+        },
+      );
+      const next = { sentCount: camp.sentCount + outcome.sentCount, failedCount: camp.failedCount + outcome.failedCount };
+      await campDoc.ref.update({ ...next, status: newsletterStatus(next, outcome.remaining), sentAt: new Date().toISOString() });
+    } catch (err) {
+      console.warn(`Newsletter chunk failed for ${camp.id}:`, err instanceof Error ? err.message : err);
+    }
+  }
+}
+
 /** Fix 53: counts today's PC writer failures on the brand, for the 13:00 IST offline mail. */
 async function recordWriterFailure(brandId: string, day: string, error: string) {
   const ref = db().doc(`brands/${brandId}`);
@@ -3212,10 +3265,12 @@ export const insightsApi = onRequest(
       }
 
       if (action === 'upsert-subscribers') {
-        await requireAction(req.headers.authorization, 'edit_brand_settings', brandId);
+        const { user } = await requireAction(req.headers.authorization, 'edit_brand_settings', brandId);
         const rows = Array.isArray(req.body?.entries) ? (req.body.entries as { email?: string; name?: string; tags?: string[] }[]) : [];
         if (rows.length === 0) throw new HttpError(400, 'Provide at least one subscriber email.');
         const nowIso = new Date().toISOString();
+        // Fix 30: DPDP needs specific consent for marketing mail; it is recorded on each subscriber.
+        const consent = subscriberConsentFields(req.body, user.uid, nowIso);
         const existingSnap = await db().collection('mailSubscribers').where('brandId', '==', brandId).get();
         const byEmail = new Map<string, string>();
         for (const d of existingSnap.docs) {
@@ -3235,6 +3290,7 @@ export const insightsApi = onRequest(
               {
                 ...(item.name ? { name: item.name.trim() } : {}),
                 ...(tags.length > 0 ? { tags } : {}),
+                ...consent,
               },
               { merge: true },
             );
@@ -3249,6 +3305,7 @@ export const insightsApi = onRequest(
               status: 'subscribed',
               unsubscribeToken: randomBytes(12).toString('hex'),
               subscribedAt: nowIso,
+              ...consent,
             };
             batch.set(db().doc(`mailSubscribers/${id}`), sub);
             added += 1;
@@ -3326,13 +3383,17 @@ export const insightsApi = onRequest(
           createdAt: nowIso,
         };
 
-        const unsubBaseUrl = 'https://asia-south1-fv-brand-studio.cloudfunctions.net/unsubscribeMail';
-        const outcome = await dispatchNewsletterToSubscribers(brand, campaign, targetSubs, cfg, unsubBaseUrl);
+        // Fix 28: the campaign exists before the first mail; each send is recorded; the scheduler sends the rest.
+        const campRef = db().doc(`mailCampaigns/${campId}`);
+        await campRef.set(campaign);
+        const outcome = await dispatchNewsletterToSubscribers(brand, campaign, targetSubs, cfg, NEWSLETTER_UNSUB_URL, fetch, {
+          recordSent: (subId, status) => campRef.collection('sent').doc(subId).set({ status, at: new Date().toISOString() }).then(() => undefined),
+        });
         campaign.sentCount = outcome.sentCount;
         campaign.failedCount = outcome.failedCount;
-        campaign.status = outcome.failedCount === 0 ? 'sent' : outcome.sentCount > 0 ? 'partial' : 'draft';
+        campaign.status = newsletterStatus(campaign, outcome.remaining);
         campaign.sentAt = new Date().toISOString();
-        await db().doc(`mailCampaigns/${campId}`).set(campaign);
+        await campRef.set(campaign);
         await brandSnap.ref.set({ mailConfig: { ...(brand.mailConfig ?? {}), lastSentAt: campaign.sentAt } }, { merge: true });
 
         res.status(200).json({
@@ -3818,12 +3879,34 @@ export const articleOAuth = onRequest(
 );
 
 /** Public RFC-8058 one-click newsletter unsubscribe handler. */
+const escapeHtmlText = (s: string) =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+/** Fix 29: the page a reader sees when opening the link; only its button (a POST) unsubscribes. */
+function unsubscribeConfirmHtml(brandId: string, subId: string, token: string): string {
+  const action = `?brandId=${encodeURIComponent(brandId)}&subId=${encodeURIComponent(subId)}&token=${encodeURIComponent(token)}`;
+  return [
+    '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Unsubscribe</title></head>',
+    '<body style="font-family:sans-serif;padding:40px;text-align:center;">',
+    '<h2>Unsubscribe from these emails?</h2>',
+    `<form method="post" action="${escapeHtmlText(action)}">`,
+    '<input type="hidden" name="List-Unsubscribe" value="One-Click">',
+    '<button type="submit" style="font-size:16px;padding:12px 24px;border-radius:10px;border:0;background:#0f2747;color:#fff;">Unsubscribe</button>',
+    '</form></body></html>',
+  ].join('');
+}
+
 export const unsubscribeMail = onRequest({ cors: true, invoker: 'public' }, async (req, res) => {
   const brandId = String(req.query.brandId || req.body?.brandId || '').trim();
   const subId = String(req.query.subId || req.body?.subId || '').trim();
   const token = String(req.query.token || req.body?.token || '').trim();
   if (!brandId || !subId || !token) {
     res.status(400).send('Invalid unsubscribe link.');
+    return;
+  }
+  // Fix 29: mail scanners open links (GET). Only a POST unsubscribes: Gmail/Yahoo one-click (RFC 8058) or the button.
+  if (req.method !== 'POST') {
+    res.status(200).type('html').send(unsubscribeConfirmHtml(brandId, subId, token));
     return;
   }
   const subRef = db().doc(`mailSubscribers/${subId}`);

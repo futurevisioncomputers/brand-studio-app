@@ -87,6 +87,8 @@ export default function ReportsPage() {
   const [campaigns, setCampaigns] = useState<MailCampaign[]>([]);
   const [mailLoading, setMailLoading] = useState(false);
   const [subBulkInput, setSubBulkInput] = useState('');
+  // Fix 30: subscribers are added only after the consent tick.
+  const [subConsent, setSubConsent] = useState(false);
   const [subTagInput, setSubTagInput] = useState('newsletter');
   const [campSubject, setCampSubject] = useState('');
   const [campPreheader, setCampPreheader] = useState('');
@@ -1114,8 +1116,18 @@ export default function ReportsPage() {
                     onChange={(e) => setSubTagInput(e.target.value)}
                     className="w-36 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs"
                   />
+                  <label className="flex w-full items-start gap-2 text-xs font-semibold text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={subConsent}
+                      onChange={(e) => setSubConsent(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-teal-700"
+                    />
+                    <span>These people agreed to get email from {brand.name}</span>
+                  </label>
                   <button
                     type="button"
+                    disabled={!subConsent}
                     onClick={async () => {
                       const tokens = subBulkInput
                         .split(/[\n,;]+/)
@@ -1137,6 +1149,7 @@ export default function ReportsPage() {
                       try {
                         const res = await upsertSubscribers(brand.id, entries);
                         setSubBulkInput('');
+                        setSubConsent(false);
                         const refreshed = await listMailData(brand.id);
                         setSubscribers(refreshed.subscribers);
                         showToast({ message: `Added/updated ${res.added} subscriber(s).` });
@@ -1144,7 +1157,7 @@ export default function ReportsPage() {
                         setErrorMsg(err instanceof Error ? err.message : 'Failed to add subscribers.');
                       }
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
                   >
                     <UserPlus className="h-3.5 w-3.5" /> Add Subscribers
                   </button>

@@ -794,6 +794,11 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getByText(/AI Search Referrals/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /^7d$/i }));
     expect(screen.getByLabelText(/Add or import subscriber emails/i)).toBeInTheDocument();
+    // Fix 30: adding subscribers needs the consent tick.
+    const addSubs = screen.getByRole('button', { name: /Add Subscribers/i });
+    expect(addSubs).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(/These people agreed to get email from/i));
+    expect(addSubs).toBeEnabled();
     expect(screen.getByLabelText(/Campaign subject/i)).toBeInTheDocument();
 
     // 4. Settings shows GoDaddy SMTP option & NVIDIA NIM Cloud AI status

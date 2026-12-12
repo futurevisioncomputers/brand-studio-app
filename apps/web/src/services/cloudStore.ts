@@ -924,6 +924,8 @@ export async function cloudUpsertSubscribers(
     action: 'upsert-subscribers',
     brandId,
     entries,
+    // Fix 30: the page sends this only after the owner's consent tick.
+    consent: true,
   });
 }
 

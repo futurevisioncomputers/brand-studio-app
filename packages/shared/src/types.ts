@@ -548,6 +548,10 @@ export interface MailSubscriber {
   unsubscribeToken: string;
   subscribedAt: string;
   unsubscribedAt?: string;
+  /** Fix 30: how and when consent to marketing mail was recorded (DPDP). */
+  consentSource?: 'import_confirmed';
+  consentAt?: string;
+  consentBy?: string;
 }
 
 export interface MailCampaign {

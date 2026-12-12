@@ -11,6 +11,13 @@ import type {
 } from '@brand-studio/shared';
 import type { SecretPayload } from './brandService';
 import { FACEBOOK_GRAPH, instagramApiBase, type FetchLike } from './livePublisher';
+import { HttpError } from './auth';
+
+/** Fix 28: one SMTP connection reused for a whole newsletter chunk. */
+export interface MailTransportLike {
+  sendMail(options: Record<string, unknown>): Promise<unknown>;
+  close?: () => void;
+}
 
 export interface ReportEmailSecret {
   mode: 'godaddy_smtp' | 'resend' | 'webhook';
@@ -449,6 +456,7 @@ export async function sendConfiguredEmail(
   msg: GenericEmailMessage,
   config: ReportEmailSecret | null,
   f: FetchLike = fetch,
+  opts: { transport?: MailTransportLike } = {},
 ): Promise<EmailDeliveryResult> {
   const validRecipients = msg.to
     .map((e) => e.trim())
@@ -470,12 +478,14 @@ export async function sendConfiguredEmail(
       return { status: 'not_configured', sentTo: [] };
     }
     try {
-      const transporter = nodemailer.createTransport({
-        host,
-        port,
-        secure: port === 465,
-        auth: { user, pass },
-      });
+      const transporter: MailTransportLike =
+        opts.transport ??
+        nodemailer.createTransport({
+          host,
+          port,
+          secure: port === 465,
+          auth: { user, pass },
+        });
       await transporter.sendMail({
         from: fromHeader,
         to: validRecipients.join(', '),
@@ -827,7 +837,43 @@ function escapeSyndicationHtmlSafe(url: string): string {
   return String(url || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }
 
-/** Sends a newsletter campaign to active subscribers individually so each gets a personal unsubscribe link & header. */
+/** Fix 28: newsletter mails sent per run (request or scheduler), well inside the function time limit. */
+export const NEWSLETTER_CHUNK = 50;
+
+/** Fix 28: one pooled SMTP connection for a chunk (GoDaddy SMTP only; other modes send by HTTP). */
+export function createPooledSmtpTransport(config: ReportEmailSecret | null): MailTransportLike | null {
+  if (!config || config.mode !== 'godaddy_smtp') return null;
+  const user = (config.smtpUser || config.fromEmail || '').trim();
+  const pass = (config.smtpPass || config.apiKey || '').trim();
+  if (!user || !pass) return null;
+  const port = Number(config.smtpPort) || 465;
+  return nodemailer.createTransport({
+    host: (config.smtpHost || 'smtpout.secureserver.net').trim(),
+    port,
+    secure: port === 465,
+    auth: { user, pass },
+    pool: true,
+    maxConnections: 1,
+    maxMessages: NEWSLETTER_CHUNK,
+  });
+}
+
+/** Fix 30: an import is saved only with the owner's tick that these people agreed to get the brand's email. */
+export function subscriberConsentFields(
+  body: { consent?: unknown } | undefined,
+  uid: string,
+  nowIso: string,
+): { consentSource: 'import_confirmed'; consentAt: string; consentBy: string } {
+  if (body?.consent !== true) {
+    throw new HttpError(400, 'Tick "These people agreed to get email from this brand" before adding them.');
+  }
+  return { consentSource: 'import_confirmed', consentAt: nowIso, consentBy: uid };
+}
+
+/**
+ * Sends one chunk of a newsletter (fix 28): only subscribers not yet sent, each recorded as soon as it is sent
+ * (or failed), through one pooled connection. The scheduler sends the next chunk, so a stop never double-sends.
+ */
 export async function dispatchNewsletterToSubscribers(
   brand: BrandProfile,
   campaign: MailCampaign,
@@ -835,15 +881,22 @@ export async function dispatchNewsletterToSubscribers(
   config: ReportEmailSecret | null,
   unsubscribeBaseUrl: string,
   f: FetchLike = fetch,
-): Promise<{ sentCount: number; failedCount: number; errors: string[] }> {
-  const activeSubs = subscribers
-    .filter((s) => s.status === 'subscribed')
-    .slice(0, MAIL_CAMPAIGN_SEND_CAP);
+  opts: {
+    alreadySent?: ReadonlySet<string>;
+    recordSent?: (subId: string, status: 'sent' | 'failed') => Promise<void>;
+    chunkSize?: number;
+    transport?: MailTransportLike;
+  } = {},
+): Promise<{ sentCount: number; failedCount: number; errors: string[]; remaining: number }> {
+  const pending = subscribers.filter((s) => s.status === 'subscribed' && !opts.alreadySent?.has(s.id));
+  const activeSubs = pending.slice(0, Math.min(opts.chunkSize ?? NEWSLETTER_CHUNK, MAIL_CAMPAIGN_SEND_CAP));
+  const transport = opts.transport ?? createPooledSmtpTransport(config) ?? undefined;
 
   let sentCount = 0;
   let failedCount = 0;
   const errors: string[] = [];
 
+  try {
   for (const sub of activeSubs) {
     const unsubUrl = `${unsubscribeBaseUrl}?brandId=${encodeURIComponent(brand.id)}&subId=${encodeURIComponent(sub.id)}&token=${encodeURIComponent(sub.unsubscribeToken)}`;
     const html = buildBrandedNewsletterHtml(brand, campaign, unsubUrl, config?.signatureHtml);
@@ -862,16 +915,22 @@ export async function dispatchNewsletterToSubscribers(
       },
       config,
       f,
+      transport ? { transport } : {},
     );
     if (res.status === 'sent') {
       sentCount += 1;
+      await opts.recordSent?.(sub.id, 'sent');
     } else {
       failedCount += 1;
+      await opts.recordSent?.(sub.id, 'failed');
       if (res.error && errors.length < 5) errors.push(`${sub.email}: ${res.error}`);
     }
   }
+  } finally {
+    if (!opts.transport) transport?.close?.();
+  }
 
-  return { sentCount, failedCount, errors };
+  return { sentCount, failedCount, errors, remaining: pending.length - activeSubs.length };
 }
 
 export const MAX_MONTHLY_REPORT_ATTEMPTS_PER_DAY = 3;
