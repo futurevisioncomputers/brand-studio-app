@@ -137,6 +137,8 @@ export interface DailyWriterBrief {
   maxWords: number;
   /** The brand's own courses or products to link (never another brand's). */
   courses: string[];
+  /** Fix 53: the brand's colours for the animated visuals the PC records. */
+  colors: { primary: string; accent: string };
 }
 
 type ExistingArticle = Pick<BrandArticle, 'title' | 'slug' | 'targetKeyword' | 'createdAt'>;
@@ -187,6 +189,7 @@ export function dailyWriterPlan(
       minWords: b.creative.rulebook.articles.minWords || 600,
       maxWords: b.creative.rulebook.articles.maxWords || 1400,
       courses: (BRAND_COURSE_CATALOG[b.id] ?? []).map((c) => c.title),
+      colors: { primary: b.creative.primaryColor, accent: b.creative.accentColor },
     });
   }
   return { briefs, noFreshTopic };

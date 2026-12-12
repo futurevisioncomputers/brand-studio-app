@@ -564,6 +564,62 @@ describe('PC daily writer (fix 53)', () => {
     }
   });
 
+  it('the daily writer uploads each animated visual and its still, places it, and saves the article with them (fix 53)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bs-dvis-'));
+    try {
+      mkdirSync(join(dir, 'motion'), { recursive: true });
+      writeFileSync(join(dir, 'motion', 'motion-1.gif'), 'GIF89a-one');
+      writeFileSync(join(dir, 'motion', 'motion-1.png'), 'png-one');
+      writeFileSync(join(dir, 'motion', 'motion-2.gif'), 'GIF89a-two');
+      writeFileSync(join(dir, 'motion', 'motion-2.png'), 'png-two');
+      const calls: Array<Record<string, unknown>> = [];
+      const f = vi.fn(async (_url: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        calls.push(body);
+        if (body.action === 'bridge-daily-plan') {
+          return new Response(JSON.stringify({ ok: true, istDate: '2026-12-12', briefs: [{ brandId: 'nerdit', brandName: 'NERDIT', title: 'T', kind: 'k', targetKeyword: 't' }] }), { status: 200 });
+        }
+        if (body.action === 'bridge-upload-visual') {
+          return new Response(JSON.stringify({ ok: true, url: `https://store.test/${String(body.name)}` }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      });
+      const out = await runAllEnabledBrands({
+        apiUrl: 'https://api.test/brandApi',
+        token: `bsw_${'c'.repeat(64)}`,
+        fetch: f as never,
+        now: new Date('2026-12-12T06:00:00Z'),
+        writeArticle: async () => ({
+          markdown: '# T\n\nIntro.\n\n## A\n\nText.\n\n## B\n\nMore.',
+          secondaryKeywords: [],
+          packDir: dir,
+          visualFiles: [
+            { relPath: './motion/motion-1.gif', still: './motion/motion-1.png', style: 'journey', caption: 'Flow.', anchorHeading: '## A', position: 'after' },
+            { relPath: './motion/motion-2.gif', still: './motion/motion-2.png', style: 'chart', caption: 'Numbers.', anchorHeading: '## B', position: 'after' },
+          ],
+        }),
+        saveFiles: () => undefined,
+      });
+      expect(out.saved).toEqual(['nerdit']);
+      const uploads = calls.filter((c) => c.action === 'bridge-upload-visual');
+      expect(uploads.map((u) => [u.name, u.contentType])).toEqual([
+        ['nerdit-2026-12-12-motion-1.gif', 'image/gif'],
+        ['nerdit-2026-12-12-motion-1.png', 'image/png'],
+        ['nerdit-2026-12-12-motion-2.gif', 'image/gif'],
+        ['nerdit-2026-12-12-motion-2.png', 'image/png'],
+      ]);
+      expect(Buffer.from(String(uploads[0].dataBase64), 'base64').toString()).toBe('GIF89a-one');
+      const save = calls.find((c) => c.action === 'bridge-save-article') as Record<string, unknown>;
+      expect(String(save.markdown)).toContain('## A\n\n![Flow.](https://store.test/nerdit-2026-12-12-motion-1.gif)');
+      expect(save.motionVisuals).toEqual([
+        { gif: 'https://store.test/nerdit-2026-12-12-motion-1.gif', png: 'https://store.test/nerdit-2026-12-12-motion-1.png', style: 'journey', caption: 'Flow.' },
+        { gif: 'https://store.test/nerdit-2026-12-12-motion-2.gif', png: 'https://store.test/nerdit-2026-12-12-motion-2.png', style: 'chart', caption: 'Numbers.' },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('--all-enabled writes every planned brand and saves each to Brand Studio with the token', async () => {
     const calls: Array<{ action: string; token: string | null; body: Record<string, unknown> }> = [];
     const f = vi.fn(async (_url: string, init: RequestInit) => {

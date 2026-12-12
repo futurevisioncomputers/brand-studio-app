@@ -10,7 +10,7 @@
  * saves it to Brand Studio for approval with the PC writer token (Settings → "Connect PC daily writer").
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PC_HOURS_NOTE, insidePcHours } from './pcHours.mjs';
 import {
@@ -20,6 +20,8 @@ import {
   parseCliJsonResponse,
   resolveProvider,
   runNerditCraftAudit,
+  makeArticleVisuals,
+  placeArticleVisualMd,
 } from './runner.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -55,6 +57,39 @@ export function readWriterToken() {
  * The daily run for every brand with the daily article on (fix 53): plan, write, keep a local copy, save to Brand
  * Studio. A brand that fails (short text, already saved) is reported and the others go on.
  */
+/**
+ * Fix 53: uploads each animated visual (GIF) and its still (PNG) through brandApi, places the GIF in the text and
+ * returns the article's motionVisuals. A visual that fails to upload is left out (the picture gate counts the rest).
+ */
+async function uploadAndPlaceVisuals(call, brandId, day, written) {
+  let markdown = String(written.markdown || '');
+  const motionVisuals = [];
+  const files = Array.isArray(written.visualFiles) ? written.visualFiles : [];
+  const root = written.packDir ? resolve(written.packDir) : '';
+  const upload = async (rel, contentType) => {
+    const full = resolve(root, rel);
+    if (!full.startsWith(root + sep)) throw new Error(`Visual path outside the pack: ${rel}`);
+    const name = `${brandId}-${day}-${basename(full)}`;
+    const r = await call({ action: 'bridge-upload-visual', brandId, name, contentType, dataBase64: readFileSync(full).toString('base64') });
+    if (!r.res.ok || !r.json.url) throw new Error(`Visual upload failed (HTTP ${r.res.status}): ${r.json.error || 'no link'}`);
+    return String(r.json.url);
+  };
+  for (let i = 0; i < files.length; i += 1) {
+    const vf = files[i] || {};
+    if (!root || !vf.relPath || !vf.still || !vf.style) continue;
+    try {
+      const gif = await upload(vf.relPath, 'image/gif');
+      const png = await upload(vf.still, 'image/png');
+      const caption = String(vf.caption || vf.alt || 'Teaching visual');
+      markdown = placeArticleVisualMd(markdown, { url: gif, caption, anchorHeading: vf.anchorHeading, position: vf.position }, i);
+      motionVisuals.push({ gif, png, style: vf.style, caption, ...(vf.alt ? { alt: String(vf.alt) } : {}) });
+    } catch (err) {
+      console.warn(`${brandId}: ${err instanceof Error ? err.message : err}`);
+    }
+  }
+  return { markdown, motionVisuals };
+}
+
 export async function runAllEnabledBrands({ apiUrl, token, fetch: f = fetch, writeArticle, saveFiles, now = new Date(), manual = false }) {
   // Fix 55: the automatic run works only inside PC hours; a run started by hand (--manual) works at any time.
   if (!manual && !insidePcHours(now)) {
@@ -82,6 +117,7 @@ export async function runAllEnabledBrands({ apiUrl, token, fetch: f = fetch, wri
     try {
       const written = await writeArticle(brief);
       saveFiles(brief, written);
+      const placed = await uploadAndPlaceVisuals(call, brief.brandId, plan.json.istDate || 'daily', written);
       const r = await call({
         action: 'bridge-save-article',
         brandId: brief.brandId,
@@ -89,7 +125,8 @@ export async function runAllEnabledBrands({ apiUrl, token, fetch: f = fetch, wri
         kind: brief.kind,
         targetKeyword: brief.targetKeyword,
         secondaryKeywords: written.secondaryKeywords ?? [],
-        markdown: written.markdown,
+        markdown: placed.markdown,
+        ...(placed.motionVisuals.length ? { motionVisuals: placed.motionVisuals } : {}),
       });
       if (r.res.ok && r.json.ok !== false) saved.push(brief.brandId);
       else failed.push({ brandId: brief.brandId, error: String(r.json.error || `HTTP ${r.res.status}`) });
@@ -201,11 +238,19 @@ async function runAllEnabledFromCli(args) {
       const parsed = parseCliJsonResponse(raw);
       const markdown = String(parsed.markdown || '');
       const craft = await runNerditCraftAudit({ articleMarkdown: markdown });
+      // Fix 53: the animated visuals, recorded on this PC (one retry through the illustrate prompt).
+      const packDir = resolve(outDir, `${dateStamp}-${String(brief.brandId).replace(/[^a-z0-9-]+/gi, '-')}-visuals`);
+      const visuals = await makeArticleVisuals({ provider, body: brief, markdown, motions: parsed.motions, packDir });
+      if (visuals.visualFiles.length < 2) {
+        console.warn(`${brief.brandId}: ${visuals.visualFiles.length} animated visuals passed; "Make pictures" in the app adds them.`);
+      }
       return {
         provider,
         markdown,
         secondaryKeywords: Array.isArray(parsed.secondaryKeywords) ? parsed.secondaryKeywords : [],
         craft,
+        packDir,
+        visualFiles: visuals.visualFiles,
       };
     },
     saveFiles: (brief, written) => {

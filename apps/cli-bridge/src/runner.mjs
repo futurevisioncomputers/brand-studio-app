@@ -377,6 +377,55 @@ export function renderArticleMotions(packDir, markdown, motions, colors = {}, ti
   return runArticleMotionPy({ outDir: packDir, markdown, motions, colors }, timeoutMs);
 }
 
+/**
+ * Fix 53: records the article's animated visuals; when fewer than 2 pass, asks the CLI once more through the
+ * illustrate prompt (with the refusal reasons). Never invents a chart: no specs means no visuals.
+ */
+export async function makeArticleVisuals({
+  provider,
+  body = {},
+  markdown,
+  motions,
+  packDir,
+  runCli = executeLocalCliPrompt,
+  renderMotions = renderArticleMotions,
+}) {
+  const colors = body && typeof body.colors === 'object' && body.colors ? body.colors : {};
+  let out = { ok: false, visualFiles: [], refused: [] };
+  if (Array.isArray(motions) && motions.length > 0) {
+    out = await renderMotions(packDir, markdown, motions, colors);
+  }
+  if (out.visualFiles.length >= 2 || !provider) return out;
+  try {
+    const raw = await runCli(provider, buildArticleIllustratePrompt({ ...body, markdown, refused: out.refused }), 120_000);
+    const parsed = parseCliJsonResponse(raw);
+    if (Array.isArray(parsed.motions) && parsed.motions.length > 0) {
+      out = await renderMotions(packDir, markdown, parsed.motions, colors);
+    }
+  } catch (err) {
+    console.warn(`Article visuals retry failed (${provider}): ${err instanceof Error ? err.message : err}`);
+  }
+  return out;
+}
+
+/** The app's placeArticleVisual (packages/shared/src/articlePictures.ts), for the PC writer. */
+export function placeArticleVisualMd(markdown, img, fallbackIndex) {
+  const md = String(markdown || '');
+  const alt = String(img.caption || '').replace(/[[\]\n]/g, ' ').trim() || 'Teaching visual';
+  const line = `![${alt}](${img.url})`;
+  const anchor = String(img.anchorHeading || '').trim();
+  const lines = md.split('\n');
+  let at = anchor ? lines.findIndex((l) => l.trim() === anchor) : -1;
+  if (at < 0) {
+    const heads = lines.map((l, i) => (/^##\s+/.test(l) ? i : -1)).filter((i) => i >= 0);
+    if (!heads.length) return `${md}\n\n${line}\n`;
+    at = heads[Math.min(Math.max(0, fallbackIndex), heads.length - 1)];
+  }
+  if (img.position === 'before') lines.splice(at, 0, line, '');
+  else lines.splice(at + 1, 0, '', line);
+  return lines.join('\n');
+}
+
 export function buildAutoCampaignPrompt(input) {
   const count = Math.min(Math.max(Number(input.postCount) || 3, 1), 10);
   const banned = Array.isArray(input.bannedPhrases) && input.bannedPhrases.length > 0

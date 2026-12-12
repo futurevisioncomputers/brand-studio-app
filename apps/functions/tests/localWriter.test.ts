@@ -88,6 +88,8 @@ describe('local daily article (fix 53)', () => {
     expect(plan[0].title.length).toBeGreaterThan(5);
     // The brief carries the brand's own courses, never hard-coded ones.
     expect(plan[0].courses).toContain(BRAND_COURSE_CATALOG.futurevision[0].title);
+    // Fix 53: the animated visuals use the brand's own colours.
+    expect(plan[0].colors).toEqual({ primary: expect.stringMatching(/^#/), accent: expect.stringMatching(/^#/) });
   });
 });
 

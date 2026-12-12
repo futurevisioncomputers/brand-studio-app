@@ -1,4 +1,5 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { getStorage } from 'firebase-admin/storage';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { onRequest } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
@@ -152,6 +153,7 @@ import {
   sharedAccountPatch,
   type AccountSource,
 } from './articleAccounts';
+import { checkVisualUpload, cleanMotionVisuals, visualDownloadUrl, visualUrlPrefix } from './pcVisuals';
 import { checkWebsiteOwner, websiteTargetDocId, websiteTargetKey, type WebsiteTargetStore } from './websiteTargets';
 import { processInstagramCommentAutomationsForBrand, testInstagramCommentPermissions } from './commentAutomation';
 import {
@@ -371,6 +373,27 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
         return;
       }
 
+      if (req.body?.action === 'bridge-upload-visual') {
+        // Fix 53: one animated visual (GIF) or its still (PNG) for today's article, into the brand's visuals folder.
+        let checked: ReturnType<typeof checkVisualUpload>;
+        try {
+          checked = checkVisualUpload(req.body ?? {}, today);
+        } catch (err) {
+          throw new HttpError(400, err instanceof Error ? err.message : 'Bad visual.');
+        }
+        const upBrand = await db().doc(`brands/${String(req.body?.brandId)}`).get();
+        if (!upBrand.exists) throw new HttpError(404, 'Brand not found.');
+        const bucket = getStorage().bucket();
+        const downloadToken = randomUUID();
+        await bucket.file(checked.path).save(checked.bytes, {
+          contentType: checked.contentType,
+          resumable: false,
+          metadata: { cacheControl: 'public, max-age=31536000', metadata: { firebaseStorageDownloadTokens: downloadToken } },
+        });
+        res.status(200).json({ ok: true, url: visualDownloadUrl(bucket.name, checked.path, downloadToken) });
+        return;
+      }
+
       if (req.body?.action === 'bridge-save-article') {
         const saveBrandId = String(req.body?.brandId || '').trim();
         const brandSnap = saveBrandId ? await db().doc(`brands/${saveBrandId}`).get() : null;
@@ -386,7 +409,10 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
         };
         const refusal = checkLocalArticle(brand, input);
         if (refusal) throw new HttpError(422, refusal);
-        const article = buildLocalDailyArticle(brand, input, nowIso);
+        const built = buildLocalDailyArticle(brand, input, nowIso);
+        // Fix 53: the PC's animated visuals, only from this brand's own visuals folder.
+        const motionVisuals = cleanMotionVisuals(req.body?.motionVisuals, visualUrlPrefix(getStorage().bucket().name, brand.id));
+        const article = motionVisuals.length ? { ...built, motionVisuals } : built;
         const artRef = db().doc(`articles/${article.id}`);
         const created = await db().runTransaction(async (tx) => {
           if ((await tx.get(artRef)).exists) return false;
