@@ -464,6 +464,8 @@ export type ArticleStatus = 'draft' | 'proposed' | 'approved' | 'waiting_live' |
 
 export interface BrandArticle {
   id: string;
+  /** Fix 53: the PC's animated teaching visuals (GIF in the text + PNG still); the picture gate counts them. */
+  motionVisuals?: import('./articlePictures').ArticleMotionVisual[];
   brandId: string;
   title: string;
   slug: string;

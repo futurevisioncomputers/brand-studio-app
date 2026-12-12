@@ -14,7 +14,6 @@ import {
   buildArticleDraftPrompt,
   buildArticleIllustratePrompt,
   buildAutoCampaignPrompt,
-  buildFallbackArticleDiagrams,
   buildPluginPackJobPrompt,
   buildPostDraftPrompt,
   detectAvailableProviders,
@@ -22,7 +21,7 @@ import {
   executeWorkspaceCliJob,
   parseCliJsonResponse,
   recordUsedCanvaTemplates,
-  renderArticleVisuals,
+  renderArticleMotions,
   resolvePathAProvider,
   resolveProvider,
   runNerditCraftAudit,
@@ -131,7 +130,30 @@ export function createCliBridgeServer(deps = {}) {
   const runCli = deps.executeLocalCliPrompt ?? executeLocalCliPrompt;
   const runWorkspaceJob = deps.executeWorkspaceCliJob ?? executeWorkspaceCliJob;
   const auditCraft = deps.runNerditCraftAudit ?? runNerditCraftAudit;
-  const renderVisuals = deps.renderArticleVisuals ?? renderArticleVisuals;
+  const renderMotions = deps.renderArticleMotions ?? renderArticleMotions;
+
+  /**
+   * Fix 53: records the article's animated visuals; when fewer than 2 pass, asks the CLI once more through the
+   * illustrate prompt (with the refusal reasons). Never invents a chart: no specs means no visuals.
+   */
+  async function makeArticleVisuals(provider, body, markdown, motions, packDir) {
+    const colors = body && typeof body.colors === 'object' && body.colors ? body.colors : {};
+    let out = { ok: false, visualFiles: [], refused: [] };
+    if (Array.isArray(motions) && motions.length > 0) {
+      out = await renderMotions(packDir, markdown, motions, colors);
+    }
+    if (out.visualFiles.length >= 2 || !provider) return out;
+    try {
+      const raw = await runCli(provider, buildArticleIllustratePrompt({ ...body, markdown, refused: out.refused }), 120_000);
+      const parsed = parseCliJsonResponse(raw);
+      if (Array.isArray(parsed.motions) && parsed.motions.length > 0) {
+        out = await renderMotions(packDir, markdown, parsed.motions, colors);
+      }
+    } catch (err) {
+      console.warn(`Article visuals retry failed (${provider}): ${err instanceof Error ? err.message : err}`);
+    }
+    return out;
+  }
   const usedTemplatesPath = deps.usedTemplatesPath ?? CANVA_USED_TEMPLATES_PATH;
   // Fix 53: where the PC daily writer's token is kept (git-ignored), handed over by the app's Settings.
   const writerTokenPath = deps.writerTokenPath ?? WRITER_TOKEN_PATH;
@@ -254,15 +276,7 @@ export function createCliBridgeServer(deps = {}) {
           .toLowerCase()
           .replace(/[^a-z0-9-]+/g, '-') || 'brand';
         const articlePackDir = resolve(packsRoot, 'cli-articles', `${brandSlug}-${Date.now().toString(36)}`);
-        const rawDiagrams = Array.isArray(parsed.diagrams) && parsed.diagrams.length > 0
-          ? parsed.diagrams
-          : buildFallbackArticleDiagrams({
-              brandId: body.brandId,
-              brandName: body.brandName,
-              title: body.title,
-              markdown,
-            });
-        const rendered = await renderVisuals(articlePackDir, rawDiagrams);
+        const rendered = await makeArticleVisuals(provider, body, markdown, parsed.motions, articlePackDir);
         const craftAudit = await auditCraft({ articleMarkdown: markdown });
         sendJson(res, 200, {
           ok: true,
@@ -273,6 +287,8 @@ export function createCliBridgeServer(deps = {}) {
             ? parsed.secondaryKeywords.map((x) => String(x)).filter(Boolean)
             : [],
           visualFiles: rendered.visualFiles,
+          visualsRefused: rendered.refused,
+          ...(rendered.visualFiles.length < 2 ? { visualsError: rendered.error || 'Fewer than 2 animated visuals passed.' } : {}),
           craftAudit,
         });
         return;
@@ -296,45 +312,48 @@ export function createCliBridgeServer(deps = {}) {
         const availableProviders = getProviders();
         const requested = typeof body.provider === 'string' ? body.provider : process.env.CLI_PROVIDER;
         const provider = pickProvider(requested, availableProviders);
-        let rawDiagrams = [];
-        let usedProvider = provider || 'fallback';
-        if (provider) {
-          try {
-            const prompt = buildArticleIllustratePrompt(body);
-            const raw = await runCli(provider, prompt, 120_000);
-            const parsed = parseCliJsonResponse(raw);
-            if (Array.isArray(parsed.diagrams) && parsed.diagrams.length > 0) {
-              rawDiagrams = parsed.diagrams;
-            }
-          } catch {
-            // Fall through cleanly to deterministic SVG diagrams built from the article H2 structure.
-          }
+        if (!provider) {
+          sendJson(res, 503, { ok: false, error: 'No matching local AI CLI is installed on PATH (codex, claude, or gemini).' });
+          return;
         }
-        if (rawDiagrams.length === 0) {
-          usedProvider = provider ? `${provider}+fallback` : 'svg-fallback';
-          rawDiagrams = buildFallbackArticleDiagrams({
-            brandId: body.brandId,
-            brandName: body.brandName,
-            title: body.title,
-            markdown,
-          });
+        let motions = [];
+        try {
+          const raw = await runCli(provider, buildArticleIllustratePrompt(body), 120_000);
+          const parsed = parseCliJsonResponse(raw);
+          if (Array.isArray(parsed.motions)) motions = parsed.motions;
+        } catch (err) {
+          console.warn(`Make pictures: the CLI answer could not be read (${provider}): ${err instanceof Error ? err.message : err}`);
         }
         const brandSlug = String(body.brandId || body.brandName || 'brand')
           .toLowerCase()
           .replace(/[^a-z0-9-]+/g, '-') || 'brand';
         const articlePackDir = resolve(packsRoot, 'cli-articles', `${brandSlug}-illus-${Date.now().toString(36)}`);
-        const rendered = await renderVisuals(articlePackDir, rawDiagrams);
+        const rendered = await makeArticleVisuals(provider, body, markdown, motions, articlePackDir);
+        if (rendered.visualFiles.length < 2) {
+          sendJson(res, 422, {
+            ok: false,
+            provider,
+            visualFiles: rendered.visualFiles,
+            refused: rendered.refused,
+            error: `${rendered.visualFiles.length} animated visuals passed; an article needs at least 2. ${rendered.refused
+              .slice(0, 3)
+              .map((r) => r.reason)
+              .join(' ')}`.trim(),
+          });
+          return;
+        }
         sendJson(res, 200, {
           ok: true,
-          provider: usedProvider,
+          provider,
           packDir: articlePackDir,
           visualFiles: rendered.visualFiles,
+          refused: rendered.refused,
         });
         return;
       } catch (err) {
         sendJson(res, 400, {
           ok: false,
-          error: err instanceof Error ? err.message : 'Failed to generate SVG/graph visuals via plugin.',
+          error: err instanceof Error ? err.message : 'Failed to make the animated visuals.',
         });
         return;
       }
@@ -365,15 +384,13 @@ export function createCliBridgeServer(deps = {}) {
             .toLowerCase()
             .replace(/[^a-z0-9-]+/g, '-') || 'brand';
           articlePackDir = resolve(packsRoot, 'cli-articles', `${brandSlug}-${Date.now().toString(36)}`);
-          const rawDiagrams = Array.isArray(article.diagrams) && article.diagrams.length > 0
-            ? article.diagrams
-            : buildFallbackArticleDiagrams({
-                brandId: body.brandId,
-                brandName: body.brandName,
-                title: article.title || body.topicPrompt,
-                markdown: article.markdown,
-              });
-          const rendered = await renderVisuals(articlePackDir, rawDiagrams);
+          const rendered = await makeArticleVisuals(
+            provider,
+            { ...body, title: article.title || body.topicPrompt },
+            article.markdown,
+            article.motions,
+            articlePackDir,
+          );
           visualFiles = rendered.visualFiles;
         }
         const craftAudit = await auditCraft({

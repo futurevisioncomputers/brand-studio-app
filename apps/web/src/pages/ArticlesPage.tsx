@@ -13,6 +13,7 @@ import {
   toSlug,
   unusedTopicByTitle,
   validateArticleAgainstRulebook,
+  type ArticleMotionVisual,
   type ArticleSyndicationTarget,
   type BrandArticle,
 } from '@brand-studio/shared';
@@ -95,6 +96,8 @@ export default function ArticlesPage() {
   const [targetKeyword, setTargetKeyword] = useState('');
   const [coverImageUrl, setCoverImageUrl] = useState('');
   const [markdown, setMarkdown] = useState('');
+  // Fix 53: the PC's animated visuals in this draft (saved with it; the picture gate counts them).
+  const [motionVisuals, setMotionVisuals] = useState<ArticleMotionVisual[]>([]);
   const [bodyImageUrl, setBodyImageUrl] = useState('');
   const [bodyImageAlt, setBodyImageAlt] = useState('');
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -130,8 +133,11 @@ export default function ArticlesPage() {
         targetKeyword: targetKeyword.trim() || title.trim(),
       });
       setMarkdown(res.markdown);
+      setMotionVisuals(res.motionVisuals);
       setCliMsg(
-        `Drafted via local ${res.provider} CLI (${res.uploadedGraphsCount} graph/diagram PNGs + 5 related courses embedded). Attach a 16:9 Canva cover below before publishing.`,
+        `Drafted via local ${res.provider} CLI (${res.motionVisuals.length} animated visuals + 5 related courses).${
+          res.visualsError ? ` ${res.visualsError} Press "Make pictures" to try again.` : ''
+        } The 16:9 Canva cover is made on the PC.`,
       );
     } catch (err) {
       setCliMsg(err instanceof Error ? err.message : 'Failed to reach AI helper.');
@@ -151,6 +157,7 @@ export default function ArticlesPage() {
     setTargetKeyword('');
     setCoverImageUrl('');
     setMarkdown('');
+    setMotionVisuals([]);
     setScheduledPublishAtLocal('');
     setBodyImageUrl('');
     setBodyImageAlt('');
@@ -165,6 +172,7 @@ export default function ArticlesPage() {
     setTargetKeyword(art.targetKeyword || '');
     setCoverImageUrl(art.coverImageUrl || '');
     setMarkdown(art.markdown || '');
+    setMotionVisuals(art.motionVisuals ?? []);
     setScheduledPublishAtLocal(toIstDatetimeLocalValue(art.scheduledPublishAt));
     setBodyImageUrl('');
     setBodyImageAlt('');
@@ -238,7 +246,7 @@ export default function ArticlesPage() {
         queueCanvaCover: !art.coverImageUrl,
       });
       showToast({
-        message: `Added ${res.uploadedGraphsCount} SVG/PNG visual(s) to "${art.title}" via ${res.provider}${res.queuedCanvaCover ? ' + queued 16:9 Canva cover' : ''}.`,
+        message: `Added ${res.motionVisuals.length} animated visual(s) to "${art.title}" via ${res.provider}${res.queuedCanvaCover ? ' + queued 16:9 Canva cover' : ''}.`,
       });
     } catch (err) {
       setPubErr(err instanceof Error ? err.message : 'Failed to generate plugin visuals.');
@@ -261,9 +269,8 @@ export default function ArticlesPage() {
         markdown,
       });
       setMarkdown(res.markdown);
-      setCliMsg(
-        `Added ${res.uploadedGraphsCount} plugin SVG->PNG diagram(s)/graph(s) (${res.provider}). Save changes when ready.`,
-      );
+      setMotionVisuals((prev) => [...prev.filter((v) => res.markdown.includes(v.gif)), ...res.motionVisuals]);
+      setCliMsg(`Added ${res.motionVisuals.length} animated visual(s) (${res.provider}). Save changes when ready.`);
     } catch (err) {
       setCliMsg(err instanceof Error ? err.message : 'Failed to generate SVG/graph visuals.');
     } finally {
@@ -373,6 +380,7 @@ export default function ArticlesPage() {
         coverImageUrl: cleanCover || undefined,
         ...(scheduledPublishAt ? { scheduledPublishAt } : {}),
         markdown: markdown.trim() || `# ${title.trim()}\n\nUpdated guide for ${brand.name}.`,
+        motionVisuals: motionVisuals.filter((v) => markdown.includes(v.gif)),
       });
       showToast({ message: `Updated article "${title.trim()}" & visuals.` });
       setEditingArticleId(null);
@@ -390,10 +398,12 @@ export default function ArticlesPage() {
       ...(cleanCover ? { coverImageUrl: cleanCover } : {}),
       ...(scheduledPublishAt ? { scheduledPublishAt } : {}),
       markdown: markdown.trim() || `# ${title.trim()}\n\nProposed draft for ${brand.name}.`,
+      ...(motionVisuals.length ? { motionVisuals: motionVisuals.filter((v) => markdown.includes(v.gif)) } : {}),
       status: 'proposed',
       rulebookVersion: brand.creative.rulebook.version,
     });
     showToast({ message: `Submitted article "${title.trim()}" for review.` });
+    setMotionVisuals([]);
     setTitle('');
     setTargetKeyword('');
     setCoverImageUrl('');
@@ -561,6 +571,7 @@ export default function ArticlesPage() {
         secondaryKeywords: drafted.secondaryKeywords,
         researchSources: brand.website ? [{ url: brand.website, quote: `${brand.name} reference` }] : [],
         markdown: drafted.markdown,
+        ...(drafted.motionVisuals.length ? { motionVisuals: drafted.motionVisuals } : {}),
         status: 'proposed',
         scheduledPublishAt: slotIso,
         rulebookVersion: brand.creative.rulebook.version,

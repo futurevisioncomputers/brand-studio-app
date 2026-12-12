@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildArticleDraftPrompt,
   buildArticleIllustratePrompt,
-  buildFallbackArticleDiagrams,
   buildPluginPackJobPrompt,
   buildPostDraftPrompt,
   parseClaudeStreamLine,
@@ -337,15 +336,6 @@ describe('Local CLI Bridge', () => {
       const badJson = (await badCrosspost.json()) as { ok: boolean; error?: string };
       expect(badJson.ok).toBe(false);
 
-      const fallbackDiagrams = buildFallbackArticleDiagrams({
-        brandId: 'nerdit',
-        brandName: 'NERDIT',
-        title: 'AI Learning Guide',
-        markdown: '# AI Learning Guide\n\n## Pick One Goal\n\nStep 1\n\n## Build With AI\n\nStep 2',
-      });
-      expect(fallbackDiagrams).toHaveLength(2);
-      expect(fallbackDiagrams[0].svg).toContain('<svg');
-      expect(fallbackDiagrams[1].svg).toContain('<svg');
       expect(buildPluginPackJobPrompt({ brandId: 'nerdit', packDir: tmpPacksRoot, includeArticle: true })).toContain(
         'article-cover.png',
       );
@@ -362,56 +352,121 @@ describe('Local CLI Bridge', () => {
     }
   });
 
-  it('illustrates existing articles via /illustrate-article with CLI or SVG fallback diagrams', async () => {
+  it('Make pictures (/illustrate-article) asks for animated specs, retries once when fewer than 2 pass, and never invents a chart (fix 53)', async () => {
     const tmpPacks = mkdtempSync(join(tmpdir(), 'bs-illus-'));
     try {
-      const renderMock = vi.fn().mockResolvedValue({
-        ok: true,
-        visualFiles: [
-          {
-            file: 'workflow-diagram.png',
-            svgFile: 'workflow-diagram.svg',
-            relPath: './diagrams/workflow-diagram.png',
-            svgRelPath: './diagrams/workflow-diagram.svg',
-            caption: 'FastAPI request validation flow',
-            anchorHeading: '## Routing Flow',
-          },
-        ],
+      const motionFile = (n: number, style: string) => ({
+        file: `motion-${n}.gif`,
+        relPath: `./motion/motion-${n}.gif`,
+        still: `./motion/motion-${n}.png`,
+        style,
+        caption: 'A caption.',
+        anchorHeading: '## Routing Flow',
+        position: 'after',
       });
+      const renderMock = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, visualFiles: [motionFile(1, 'journey')], refused: [{ id: 'motion-2', reason: "not in the article text: '42'" }] })
+        .mockResolvedValueOnce({ ok: true, visualFiles: [motionFile(1, 'journey'), motionFile(2, 'chart')], refused: [] });
+      const prompts: string[] = [];
       const server = createCliBridgeServer({
         packsRoot: tmpPacks,
         detectAvailableProviders: () => ['codex'],
         resolveProvider: () => 'codex',
-        executeLocalCliPrompt: async () => 'non-json output forcing fallback',
-        renderArticleVisuals: renderMock,
+        executeLocalCliPrompt: async (_p: string, prompt: string) => {
+          prompts.push(prompt);
+          return JSON.stringify({ motions: [{ v: 1, style: 'journey' }, { v: 1, style: 'chart' }] });
+        },
+        renderArticleMotions: renderMock,
       });
       servers.push(server);
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
       const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-
-      const res = await fetch(`${base}/illustrate-article`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          brandId: 'nerdit',
-          brandName: 'NERDIT',
-          title: 'FastAPI Guide',
-          markdown: '# FastAPI Guide\n\n## Routing Flow\n\nTyped requests\n\n## Benchmarks\n\nMetrics',
-        }),
+      const body = JSON.stringify({
+        brandId: 'nerdit',
+        brandName: 'NERDIT',
+        title: 'FastAPI Guide',
+        markdown: '# FastAPI Guide\n\n## Routing Flow\n\nTyped requests\n\n## Benchmarks\n\nMetrics',
       });
-      const json = (await res.json()) as {
-        ok: boolean;
-        provider: string;
-        visualFiles: Array<{ file: string; svgFile: string }>;
-      };
+      const res = await fetch(`${base}/illustrate-article`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      const json = (await res.json()) as { ok: boolean; visualFiles: Array<{ style: string }> };
       expect(res.status).toBe(200);
       expect(json.ok).toBe(true);
-      expect(json.provider).toBe('codex+fallback');
-      expect(json.visualFiles).toHaveLength(1);
-      expect(json.visualFiles[0].svgFile).toBe('workflow-diagram.svg');
-      expect(renderMock).toHaveBeenCalledTimes(1);
+      expect(json.visualFiles.map((v) => v.style)).toEqual(['journey', 'chart']);
+      expect(renderMock).toHaveBeenCalledTimes(2);
+      expect(prompts).toHaveLength(2);
+      expect(prompts[0]).toMatch(/"motions"/);
+      expect(prompts[1]).toMatch(/not in the article text: '42'/);
+
+      // The CLI answers with no usable specs twice: no made-up chart, a plain error instead.
+      const emptyServer = createCliBridgeServer({
+        packsRoot: tmpPacks,
+        detectAvailableProviders: () => ['codex'],
+        resolveProvider: () => 'codex',
+        executeLocalCliPrompt: async () => 'not json',
+        renderArticleMotions: vi.fn().mockResolvedValue({ ok: false, visualFiles: [], refused: [] }),
+      });
+      servers.push(emptyServer);
+      await new Promise<void>((resolve) => emptyServer.listen(0, '127.0.0.1', () => resolve()));
+      const base2 = `http://127.0.0.1:${(emptyServer.address() as AddressInfo).port}`;
+      const res2 = await fetch(`${base2}/illustrate-article`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      const json2 = (await res2.json()) as { ok: boolean; error?: string; visualFiles: unknown[] };
+      expect(res2.status).toBe(422);
+      expect(json2.ok).toBe(false);
+      expect(json2.visualFiles).toEqual([]);
+      expect(json2.error).toMatch(/at least 2/);
     } finally {
       rmSync(tmpPacks, { recursive: true, force: true });
+    }
+  });
+
+  it('Write with AI (/draft-article) records the writer\'s animated specs with the article and passes the brand colours (fix 53)', async () => {
+    const tmpPacks = mkdtempSync(join(tmpdir(), 'bs-draft-'));
+    try {
+      const renderMock = vi.fn().mockResolvedValue({
+        ok: true,
+        visualFiles: [
+          { file: 'motion-1.gif', relPath: './motion/motion-1.gif', still: './motion/motion-1.png', style: 'journey' },
+          { file: 'motion-2.gif', relPath: './motion/motion-2.gif', still: './motion/motion-2.png', style: 'data' },
+        ],
+        refused: [],
+      });
+      const server = createCliBridgeServer({
+        packsRoot: tmpPacks,
+        detectAvailableProviders: () => ['claude'],
+        resolveProvider: () => 'claude',
+        executeLocalCliPrompt: async () =>
+          JSON.stringify({ markdown: '# T\n\n## A\n\nText', secondaryKeywords: [], motions: [{ v: 1, style: 'journey' }, { v: 1, style: 'data' }] }),
+        renderArticleMotions: renderMock,
+        runNerditCraftAudit: async () => ({ ok: true }),
+      });
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const res = await fetch(`${base}/draft-article`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brandId: 'nerdit', brandName: 'NERDIT', title: 'T', colors: { primary: '#003b6c', accent: '#0f766e' } }),
+      });
+      const json = (await res.json()) as { ok: boolean; markdown: string; visualFiles: unknown[] };
+      expect(json.ok).toBe(true);
+      expect(json.visualFiles).toHaveLength(2);
+      expect(renderMock).toHaveBeenCalledTimes(1);
+      expect(renderMock.mock.calls[0][1]).toContain('## A');
+      expect(renderMock.mock.calls[0][3]).toEqual({ primary: '#003b6c', accent: '#0f766e' });
+    } finally {
+      rmSync(tmpPacks, { recursive: true, force: true });
+    }
+  });
+
+  it('the article prompts ask for animated specs in the motion.md styles with traceable numbers (fix 53)', () => {
+    const draft = buildArticleDraftPrompt({ brandId: 'futurevision', brandName: 'Future Vision', title: 'Python Guide' });
+    const illus = buildArticleIllustratePrompt({ brandId: 'nerdit', brandName: 'NERDIT', title: 'FastAPI', markdown: '# FastAPI\n\n## A\n\nB' });
+    for (const p of [draft, illus]) {
+      expect(p).toMatch(/"motions"/);
+      for (const style of ['journey', 'data', 'story', 'bands', 'chart']) expect(p).toContain(style);
+      expect(p).toMatch(/must appear in the article/i);
+      expect(p).not.toMatch(/<svg/);
     }
   });
 

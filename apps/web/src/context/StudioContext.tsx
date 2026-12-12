@@ -3,6 +3,8 @@ import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase
 import {
   ARTICLE_SYNDICATION_META,
   EMPTY_CONNECTIONS,
+  placeArticleVisual,
+  type ArticleMotionVisual,
   SEED_ARTICLES,
   SEED_BRANDS,
   SEED_ENQUIRIES,
@@ -155,6 +157,19 @@ export interface ToastMessage {
 }
 
 const STORAGE_KEY = 'brand-studio:local-state:v5';
+
+/** A visual the CLI Bridge made for an article (fix 53: an animated GIF plus its last-frame PNG). */
+type CliVisualFile = {
+  file?: string;
+  relPath?: string;
+  still?: string;
+  style?: ArticleMotionVisual['style'];
+  position?: 'before' | 'after';
+  alt?: string;
+  caption?: string;
+  anchor?: string;
+  anchorHeading?: string;
+};
 
 interface PersistedState {
   users: UserProfile[];
@@ -470,6 +485,8 @@ interface StudioContextValue {
     markdown: string;
     secondaryKeywords: string[];
     uploadedGraphsCount: number;
+    motionVisuals: ArticleMotionVisual[];
+    visualsError?: string;
   }>;
   illustrateArticleWithPlugin: (
     brandId: string,
@@ -484,6 +501,7 @@ interface StudioContextValue {
     provider: string;
     markdown: string;
     uploadedGraphsCount: number;
+    motionVisuals: ArticleMotionVisual[];
     queuedCanvaCover: boolean;
   }>;
   queueArticleCanvaCover: (
@@ -2395,58 +2413,61 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return { uploadedCount: brandPosts.length, skippedCount: posts.filter((p) => p.brandId === brandId).length - brandPosts.length, errors: [] };
   }
 
+  /** The brand's colours for the PC's animated visuals (fix 53). */
+  function brandColors(brand: BrandProfile) {
+    return { primary: brand.creative.primaryColor, accent: brand.creative.accentColor };
+  }
+
   async function uploadCliVisualFilesToArticleMarkdown(
     brand: BrandProfile,
     packDir: string | undefined,
     rawMarkdown: string,
-    visualFiles: Array<{ file?: string; relPath?: string; alt?: string; caption?: string; anchor?: string; anchorHeading?: string }> | undefined,
+    visualFiles: CliVisualFile[] | undefined,
     topicHint: string,
-  ): Promise<{ markdown: string; uploadedCount: number }> {
+  ): Promise<{ markdown: string; uploadedCount: number; motionVisuals: ArticleMotionVisual[] }> {
     let md = String(rawMarkdown || '').trim();
     let uploadedCount = 0;
+    const motionVisuals: ArticleMotionVisual[] = [];
     const base = cliBridgeUrl.replace(/\/$/, '');
+    async function uploadPackFile(relPath: string): Promise<string | null> {
+      const binRes = await fetch(`${base}/load-pack-file`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ packDir, file: relPath }),
+      });
+      if (!binRes.ok) return null;
+      const blob = await binRes.blob();
+      const fname = relPath.split('/').pop() || `visual-${uploadedCount + 1}.png`;
+      const lower = fname.toLowerCase();
+      const mime = lower.endsWith('.gif') ? 'image/gif' : lower.endsWith('.svg') ? 'image/svg+xml' : 'image/png';
+      return uploadMedia(brand.id, new File([blob], fname, { type: mime }));
+    }
     if (packDir && Array.isArray(visualFiles) && visualFiles.length > 0) {
       for (const vf of visualFiles) {
-        const relPath = vf.relPath || (vf.file ? `./diagrams/${vf.file}` : '');
+        const relPath = vf.relPath || (vf.file ? `./motion/${vf.file}` : '');
         if (!relPath) continue;
         try {
-          const binRes = await fetch(`${base}/load-pack-file`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ packDir, file: relPath }),
-          });
-          if (!binRes.ok) continue;
-          const blob = await binRes.blob();
-          const fname = relPath.split('/').pop() || `chart-${uploadedCount + 1}.png`;
-          const mime = fname.toLowerCase().endsWith('.svg') ? 'image/svg+xml' : 'image/png';
-          const fileObj = new File([blob], fname, { type: mime });
-          const url = await uploadMedia(brand.id, fileObj);
-          const altOrCaption = vf.caption?.trim() || vf.alt?.trim() || `${topicHint} diagram`;
-          const imgMd = `\n![${altOrCaption}](${url})\n`;
-          const anchorLine = vf.anchor?.trim();
-          const anchorHeading = vf.anchorHeading?.trim();
-          if (anchorLine && md.includes(anchorLine)) {
-            md = md.replace(anchorLine, `${anchorLine}\n${imgMd}`);
-          } else if (anchorHeading && md.includes(anchorHeading)) {
-            md = md.replace(anchorHeading, `${anchorHeading}\n${imgMd}`);
-          } else {
-            const headings = [...md.matchAll(/^##\s+.+$/gm)];
-            const targetHeading = headings[Math.min(uploadedCount, Math.max(0, headings.length - 1))];
-            if (targetHeading && typeof targetHeading.index === 'number') {
-              const insertAt = targetHeading.index + targetHeading[0].length;
-              md = `${md.slice(0, insertAt)}\n${imgMd}${md.slice(insertAt)}`;
-            } else {
-              md = `${md}\n${imgMd}`;
-            }
+          const url = await uploadPackFile(relPath);
+          if (!url) continue;
+          // Fix 53: the GIF plays in the text; its last-frame PNG serves Pinterest, share cards and reduced motion.
+          const stillUrl = vf.still ? await uploadPackFile(vf.still) : null;
+          const caption = vf.caption?.trim() || vf.alt?.trim() || `${topicHint} diagram`;
+          md = placeArticleVisual(
+            md,
+            { url, caption, anchorHeading: vf.anchorHeading || vf.anchor, position: vf.position === 'before' ? 'before' : 'after' },
+            uploadedCount,
+          );
+          if (vf.style && stillUrl) {
+            motionVisuals.push({ gif: url, png: stillUrl, style: vf.style, caption, ...(vf.alt ? { alt: vf.alt } : {}) });
           }
           uploadedCount += 1;
-        } catch {
-          // Non-fatal: continue injecting remaining graphs/markdown cleanly.
+        } catch (err) {
+          console.warn(`Visual upload failed (${relPath}):`, err instanceof Error ? err.message : err);
         }
       }
     }
     md = injectRelatedCoursesMarkdown(md, brand.id, topicHint, 5);
-    return { markdown: md, uploadedCount };
+    return { markdown: md, uploadedCount, motionVisuals };
   }
 
   async function runLocalPluginPackJob(opts: {
@@ -2600,7 +2621,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         targetKeyword?: string;
         secondaryKeywords?: string[];
         coverFile?: string;
-        visualFiles?: Array<{ file?: string; relPath?: string; caption?: string; anchorHeading?: string }>;
+        visualFiles?: CliVisualFile[];
         markdown?: string;
       };
     };
@@ -2613,7 +2634,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           coverUrl = await uploadMedia(brand.id, coverFileObj);
         }
       }
-      const { markdown: enrichedMd } = await uploadCliVisualFilesToArticleMarkdown(
+      const { markdown: enrichedMd, motionVisuals: packMotions } = await uploadCliVisualFilesToArticleMarkdown(
         brand,
         finishedPackDir,
         rawPack.article.markdown,
@@ -2630,6 +2651,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         ...(coverUrl ? { coverImageUrl: coverUrl } : {}),
         researchSources: brand.website ? [{ url: brand.website, quote: `${brand.name} reference` }] : [],
         markdown: enrichedMd,
+        ...(packMotions.length ? { motionVisuals: packMotions } : {}),
         status: 'proposed',
         rulebookVersion: brand.creative.rulebook.version,
       });
@@ -2807,13 +2829,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           bannedPhrases: brand.creative.bannedPhrases,
           maxHashtags: brand.creative.rulebook.posts.maxHashtags,
           minWords: brand.creative.rulebook.articles.minWords,
+          colors: brandColors(brand),
         }),
       });
       const data = (await res.json()) as {
         ok?: boolean;
         provider?: string;
         packDir?: string;
-        visualFiles?: Array<{ file?: string; relPath?: string; caption?: string; anchorHeading?: string }>;
+        visualFiles?: CliVisualFile[];
         posts?: {
           title?: string;
           format?: SocialFormat;
@@ -2875,7 +2898,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       }
       let artCount = 0;
       if (includeArticle && data.article?.title && data.article?.markdown) {
-        const { markdown: enrichedMarkdown } = await uploadCliVisualFilesToArticleMarkdown(
+        const { markdown: enrichedMarkdown, motionVisuals: autoMotions } = await uploadCliVisualFilesToArticleMarkdown(
           brand,
           data.packDir,
           data.article.markdown,
@@ -2891,6 +2914,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           secondaryKeywords: data.article.secondaryKeywords ?? [],
           researchSources: brand.website ? [{ url: brand.website, quote: `${brand.name} reference` }] : [],
           markdown: enrichedMarkdown,
+          ...(autoMotions.length ? { motionVisuals: autoMotions } : {}),
           status: 'proposed',
           rulebookVersion: brand.creative.rulebook.version,
         });
@@ -2932,6 +2956,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         targetKeyword: input.targetKeyword || input.title,
         minWords: brand.creative.rulebook.articles.minWords,
         maxWords: brand.creative.rulebook.articles.maxWords,
+        colors: brandColors(brand),
       }),
     });
     const data = (await res.json()) as {
@@ -2940,13 +2965,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       packDir?: string;
       markdown?: string;
       secondaryKeywords?: string[];
-      visualFiles?: Array<{ file?: string; relPath?: string; caption?: string; anchorHeading?: string }>;
+      visualFiles?: CliVisualFile[];
+      visualsError?: string;
       error?: string;
     };
     if (!res.ok || !data.ok || !data.markdown) {
       throw new Error(data.error || 'CLI Bridge failed to draft article.');
     }
-    const { markdown, uploadedCount } = await uploadCliVisualFilesToArticleMarkdown(
+    const { markdown, uploadedCount, motionVisuals } = await uploadCliVisualFilesToArticleMarkdown(
       brand,
       data.packDir,
       data.markdown,
@@ -2964,6 +2990,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       markdown,
       secondaryKeywords: data.secondaryKeywords ?? [],
       uploadedGraphsCount: uploadedCount,
+      motionVisuals,
+      ...(data.visualsError ? { visualsError: data.visualsError } : {}),
     };
   }
 
@@ -3010,6 +3038,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     provider: string;
     markdown: string;
     uploadedGraphsCount: number;
+    motionVisuals: ArticleMotionVisual[];
     queuedCanvaCover: boolean;
   }> {
     const brand = brands.find((b) => b.id === brandId);
@@ -3030,27 +3059,31 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         title: input.title,
         targetKeyword: input.targetKeyword || input.title,
         markdown: input.markdown,
+        colors: brandColors(brand),
       }),
     });
     const data = (await res.json()) as {
       ok?: boolean;
       provider?: string;
       packDir?: string;
-      visualFiles?: Array<{ file?: string; relPath?: string; alt?: string; caption?: string; anchor?: string; anchorHeading?: string }>;
+      visualFiles?: CliVisualFile[];
       error?: string;
     };
     if (!res.ok || !data.ok) {
       throw new Error(data.error || 'CLI Bridge failed to illustrate article.');
     }
-    const { markdown, uploadedCount } = await uploadCliVisualFilesToArticleMarkdown(
+    const { markdown, uploadedCount, motionVisuals: newMotions } = await uploadCliVisualFilesToArticleMarkdown(
       brand,
       data.packDir,
       input.markdown,
       data.visualFiles,
       `${input.title} ${input.targetKeyword || ''}`,
     );
+    // Keep the earlier visuals still in the text, then add the new ones.
+    const prevMotions = input.articleId ? articles.find((a) => a.id === input.articleId)?.motionVisuals ?? [] : [];
+    const motionVisuals = [...prevMotions.filter((v) => markdown.includes(v.gif)), ...newMotions];
     if (input.articleId && uploadedCount > 0) {
-      updateArticle(input.articleId, { markdown });
+      updateArticle(input.articleId, { markdown, motionVisuals });
     }
     let queuedCanvaCover = false;
     if (input.queueCanvaCover) {
@@ -3065,6 +3098,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       provider: data.provider || 'plugin',
       markdown,
       uploadedGraphsCount: uploadedCount,
+      motionVisuals,
       queuedCanvaCover,
     };
   }

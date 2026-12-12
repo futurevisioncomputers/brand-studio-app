@@ -841,3 +841,30 @@ describe('article sites per brand (fix 26) and teasers (fix 46)', () => {
     expect(unusedTopicByTitle(['Topic A', 'Topic B'], [{ title: 'Topic A', slug: 'topic-a-20261210' }])).toBe('Topic B');
   });
 });
+
+describe('article pictures (fix 53)', () => {
+  const md = '# T\n\nIntro.\n\n## First\n\nA.\n\n## Second\n\nB.';
+  it('places a visual under its heading, and a story just above the first section', async () => {
+    const { placeArticleVisual } = await import('../src/articlePictures');
+    const a = placeArticleVisual(md, { url: 'https://x/m1.gif', caption: 'Flow.', anchorHeading: '## Second' }, 0);
+    expect(a).toContain('## Second\n\n![Flow.](https://x/m1.gif)\n');
+    const b = placeArticleVisual(md, { url: 'https://x/s.gif', caption: 'Why.', anchorHeading: '## First', position: 'before' }, 0);
+    expect(b.indexOf('![Why.](https://x/s.gif)')).toBeLessThan(b.indexOf('## First'));
+    expect(b.indexOf('![Why.](https://x/s.gif)')).toBeGreaterThan(b.indexOf('Intro.'));
+  });
+
+  it('counts only recorded visuals still in the text, and needs the cover and 2 of them', async () => {
+    const { articleMotionCount, articlePicturesReady, ARTICLE_PICTURES_REFUSAL } = await import('../src/articlePictures');
+    const visuals = [
+      { gif: 'https://x/1.gif', png: 'https://x/1.png', style: 'journey' as const, caption: 'a' },
+      { gif: 'https://x/2.gif', png: 'https://x/2.png', style: 'chart' as const, caption: 'b' },
+    ];
+    const withOne = { markdown: `${md}\n\n![a](https://x/1.gif)`, motionVisuals: visuals, coverImageUrl: 'https://x/c.png' };
+    expect(articleMotionCount(withOne)).toBe(1);
+    expect(articlePicturesReady(withOne)).toBe(false);
+    const withTwo = { ...withOne, markdown: `${withOne.markdown}\n![b](https://x/2.gif)` };
+    expect(articlePicturesReady(withTwo)).toBe(true);
+    expect(articlePicturesReady({ ...withTwo, coverImageUrl: undefined })).toBe(false);
+    expect(ARTICLE_PICTURES_REFUSAL).toBe('Add the cover and at least 2 pictures first');
+  });
+});
