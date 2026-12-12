@@ -93,6 +93,7 @@ import {
   LOCAL_WRITER,
   bridgeTokenMatches,
   buildLocalDailyArticle,
+  dailyArticleCoverRequest,
   checkLocalArticle,
   claimDailyOnce,
   dailyWriterPlan,
@@ -420,24 +421,8 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
           return true;
         });
         if (!created) throw new HttpError(409, `Today's ${brand.name} article is already saved.`);
-        const coverReq: DesignRequest = {
-          id: `dr-artcov-${article.id}`,
-          brandId: brand.id,
-          topic: `16:9 Canva Blog Cover: ${article.title}`,
-          format: 'feed',
-          targetKeyword: article.targetKeyword,
-          captions: {
-            instagramCaption: `${article.title} — ${brand.name}`,
-            facebookText: `${article.title} — ${brand.name}`,
-            linkedinText: `${article.title} — ${brand.name}`,
-          },
-          status: 'waiting_for_pc',
-          ...(article.scheduledPublishAt ? { scheduledAt: article.scheduledPublishAt } : {}),
-          source: 'auto_generate',
-          createdBy: LOCAL_WRITER,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        };
+        // Fix 53: the cover-only Canva job, tied to this article by id (no captions: never a social post).
+        const coverReq = dailyArticleCoverRequest(article, nowIso);
         await db().doc(`designRequests/${coverReq.id}`).set(coverReq);
         res.status(200).json({ ok: true, articleId: article.id, message: `Saved "${article.title}" for approval.` });
         return;

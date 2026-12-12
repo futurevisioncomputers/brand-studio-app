@@ -6,6 +6,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   BRAND_COURSE_CATALOG,
+  articleCoverRequest,
   evaluateBrandArticleFacts,
   injectRelatedCoursesMarkdown,
   istDayAndTime,
@@ -193,6 +194,19 @@ export function dailyWriterPlan(
     });
   }
   return { briefs, noFreshTopic };
+}
+
+/** Fix 53: the cover-only Canva PC job for an article the PC saved: tied by id, so it is made once and lands on that article. */
+export function dailyArticleCoverRequest(
+  article: Pick<BrandArticle, 'id' | 'brandId' | 'title' | 'targetKeyword' | 'scheduledPublishAt'>,
+  nowIso: string,
+): DesignRequest {
+  return articleCoverRequest(
+    article.brandId,
+    { id: article.id, title: article.title, targetKeyword: article.targetKeyword, scheduledAt: article.scheduledPublishAt },
+    LOCAL_WRITER,
+    nowIso,
+  );
 }
 
 /**

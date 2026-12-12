@@ -1,4 +1,4 @@
-import type { BrandProfile, DesignRequest } from '@brand-studio/shared';
+import { articleCoverRequest as sharedArticleCoverRequest, type BrandProfile, type DesignRequest } from '@brand-studio/shared';
 
 /** Fix 40: a Path A Canva job may run this long (the bridge's PATH_A_DEFAULT_TIMEOUT_MS). */
 export const PC_JOB_MAX_WAIT_MS = 45 * 60 * 1000;
@@ -46,18 +46,5 @@ export function articleCoverRequest(
   uid: string,
   nowIso: string,
 ): DesignRequest {
-  return {
-    id: `dr-artcov-${Date.now().toString(36)}`,
-    brandId: brand.id,
-    topic: `16:9 Canva Blog Cover: ${article.title.trim()}`,
-    format: 'feed',
-    targetKeyword: article.targetKeyword || article.title,
-    kind: 'article_cover',
-    ...(article.id ? { articleId: article.id } : {}),
-    status: 'waiting_for_pc',
-    source: 'auto_generate',
-    createdBy: uid,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  };
+  return sharedArticleCoverRequest(brand.id, article, uid, nowIso);
 }

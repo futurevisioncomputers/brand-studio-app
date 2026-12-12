@@ -5,6 +5,7 @@ import {
   bridgeTokenMatches,
   buildLocalDailyArticle,
   checkLocalArticle,
+  dailyArticleCoverRequest,
   claimDailyOnce,
   dailyWriterPlan,
   hashBridgeToken,
@@ -75,6 +76,22 @@ describe('local daily article (fix 53)', () => {
     // 13:00 IST is past the 10:00 slot, so the next day's slot is used.
     const late = buildLocalDailyArticle(brand({ dailyArticleTimeIst: '10:00' }), { title: 'X', markdown: words(900) }, AFTERNOON);
     expect(late.scheduledPublishAt).toBe(new Date('2026-12-13T10:00:00+05:30').toISOString());
+  });
+
+  it("the PC's saved article gets its own cover-only Canva job, tied to it by id", () => {
+    const b = brand({ dailyArticleTimeIst: '18:00' });
+    const art = buildLocalDailyArticle(b, { title: 'Power BI Roadmap', markdown: `# Power BI Roadmap\n\n${words(900)}` }, MORNING);
+    const req = dailyArticleCoverRequest(art, MORNING);
+    expect(req).toMatchObject({
+      id: `dr-artcov-${art.id}`,
+      kind: 'article_cover',
+      articleId: art.id,
+      brandId: 'futurevision',
+      status: 'waiting_for_pc',
+      createdBy: LOCAL_WRITER,
+      scheduledAt: art.scheduledPublishAt,
+    });
+    expect(req.captions).toBeUndefined();
   });
 
   it('plans one brief for each active brand with the daily article on and nothing saved today', () => {

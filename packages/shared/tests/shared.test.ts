@@ -843,6 +843,7 @@ describe('article sites per brand (fix 26) and teasers (fix 46)', () => {
 });
 
 describe('article pictures (fix 53)', () => {
+  const NOW = '2026-12-12T10:00:00.000Z';
   const md = '# T\n\nIntro.\n\n## First\n\nA.\n\n## Second\n\nB.';
   it('places a visual under its heading, and a story just above the first section', async () => {
     const { placeArticleVisual } = await import('../src/articlePictures');
@@ -866,5 +867,45 @@ describe('article pictures (fix 53)', () => {
     expect(articlePicturesReady(withTwo)).toBe(true);
     expect(articlePicturesReady({ ...withTwo, coverImageUrl: undefined })).toBe(false);
     expect(ARTICLE_PICTURES_REFUSAL).toBe('Add the cover and at least 2 pictures first');
+  });
+
+  it('a new article gets one cover-only job tied to it by id, never a second one', async () => {
+    const { articleCoverRequest, coverJobNeeded } = await import('../src/articlePictures');
+    const req = articleCoverRequest('futurevision', { id: 'art-1', title: ' Power BI Roadmap ', targetKeyword: 'power bi' }, 'uid-1', NOW);
+    expect(req).toMatchObject({
+      id: 'dr-artcov-art-1',
+      kind: 'article_cover',
+      articleId: 'art-1',
+      brandId: 'futurevision',
+      topic: '16:9 Canva Blog Cover: Power BI Roadmap',
+      status: 'waiting_for_pc',
+    });
+    expect(req.captions).toBeUndefined();
+    const art = { id: 'art-1', brandId: 'futurevision', title: 'Power BI Roadmap' };
+    expect(coverJobNeeded(art, [])).toBe(true);
+    expect(coverJobNeeded({ ...art, coverImageUrl: 'https://x/c.png' }, [])).toBe(false);
+    expect(coverJobNeeded(art, [req])).toBe(false);
+    // A cover queued while drafting (before the article had an id) counts too.
+    const drafted = { ...articleCoverRequest('futurevision', { title: 'Power BI Roadmap' }, 'uid-1', NOW), id: 'dr-artcov-x' };
+    expect(drafted.articleId).toBeUndefined();
+    expect(coverJobNeeded(art, [drafted])).toBe(false);
+    // A finished or failed job does not block a new one; another brand's job does not count.
+    expect(coverJobNeeded(art, [{ ...req, status: 'failed' }])).toBe(true);
+    expect(coverJobNeeded(art, [{ ...req, brandId: 'nerdit' }])).toBe(true);
+  });
+
+  it('a completed cover job sets coverImageUrl on its article', async () => {
+    const { articleCoverRequest, coverTargetArticleId } = await import('../src/articlePictures');
+    const req = articleCoverRequest('futurevision', { id: 'art-9', title: 'Old title' }, 'uid-1', NOW);
+    // By id, even when the article was renamed or is not in the list the browser has loaded.
+    expect(coverTargetArticleId(req, [{ id: 'art-1', brandId: 'futurevision', title: 'Old title' }])).toBe('art-9');
+    // A request made before the id existed falls back to the title, inside its brand.
+    const legacy = { ...req, articleId: undefined };
+    const list = [
+      { id: 'art-2', brandId: 'nerdit', title: 'Old title' },
+      { id: 'art-3', brandId: 'futurevision', title: 'old title ' },
+    ];
+    expect(coverTargetArticleId(legacy, list)).toBe('art-3');
+    expect(coverTargetArticleId(legacy, [])).toBeUndefined();
   });
 });

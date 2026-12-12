@@ -659,6 +659,20 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getByText(/Unsaved changes: press "Save bio page"/i)).toBeInTheDocument();
   });
 
+  it('a new article without a cover queues its own Canva cover job, once (fix 53)', async () => {
+    render(<App />);
+    const nav = getSidebarNav();
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'futurevision' } });
+    fireEvent.click(within(nav).getByRole('button', { name: /^Articles$/i }));
+    fireEvent.click(screen.getAllByRole('button', { name: /New article/i })[0]);
+    fireEvent.change(screen.getByPlaceholderText(/Write article headline/i), { target: { value: 'Cover Job Test Guide' } });
+    fireEvent.change(screen.getByPlaceholderText(/Write or paste Markdown/i), { target: { value: '# Cover Job Test Guide\n\nBody.' } });
+    fireEvent.click(screen.getByRole('button', { name: /Submit article for approval/i }));
+    expect(await screen.findByText(/Submitted article "Cover Job Test Guide"/i)).toBeInTheDocument();
+    fireEvent.click(within(nav).getByRole('button', { name: /^Calendar/i }));
+    expect(await screen.findAllByText('16:9 Canva Blog Cover: Cover Job Test Guide')).toHaveLength(1);
+  });
+
   it('offers each brand only its article sites: no Telegraph or Medium, developer sites for tech brands only (fix 26)', () => {
     render(<App />);
     const nav = getSidebarNav();

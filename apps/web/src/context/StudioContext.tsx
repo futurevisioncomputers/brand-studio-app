@@ -54,6 +54,8 @@ import {
   type UserProfile,
   type UserRole,
   type WebsiteCmsType,
+  coverJobNeeded,
+  coverTargetArticleId,
 } from '@brand-studio/shared';
 import { readShowHelpIconsPref, writeShowHelpIconsPref } from '../components/ui/InfoTip';
 import { getFirebaseClients, isFirebaseConfigured } from '../firebase';
@@ -1347,6 +1349,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     };
     setArticles((prev) => [article, ...prev]);
     runCloud(() => cloudSaveArticle(article));
+    // Fix 53: every new article without a cover gets one cover-only Canva PC job, never a second one.
+    if (coverJobNeeded(article, designRequests)) {
+      void queueArticleCanvaCover(article.brandId, {
+        title: article.title,
+        targetKeyword: article.targetKeyword,
+        articleId: article.id,
+      }).catch((err) => console.warn('Could not queue the article cover:', err));
+    }
   }
 
   function updateArticle(articleId: string, patch: Partial<BrandArticle>) {
@@ -2738,11 +2748,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }
     if (isArticleCoverReq && packRes.firstMediaUrl) {
       // Fix 42: attach by articleId; the title match is kept only for requests made before the id existed.
-      const targetArt = reqItem.articleId
-        ? articles.find((a) => a.id === reqItem.articleId)
-        : articles.find((a) => a.brandId === reqItem.brandId && a.title.trim().toLowerCase() === articleTitle.toLowerCase());
-      if (targetArt) {
-        updateArticle(targetArt.id, { coverImageUrl: packRes.firstMediaUrl });
+      // Fix 53: by id even when this browser has not loaded the article (the PC's daily article).
+      const targetId = coverTargetArticleId(reqItem, articles);
+      if (targetId) {
+        updateArticle(targetId, { coverImageUrl: packRes.firstMediaUrl });
       }
     }
     const nowIso = new Date().toISOString();
@@ -3006,7 +3015,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       (r) =>
         r.brandId === brand.id &&
         (r.status === 'waiting_for_pc' || r.status === 'in_progress') &&
-        (input.articleId ? r.articleId === input.articleId : r.topic.toLowerCase() === coverTopic.toLowerCase()),
+        // A cover queued while drafting has no id yet: it counts by title, so the article never gets a second cover.
+        (input.articleId && r.articleId ? r.articleId === input.articleId : r.topic.toLowerCase() === coverTopic.toLowerCase()),
     );
     if (existing) {
       return { queued: false, requestId: existing.id };
