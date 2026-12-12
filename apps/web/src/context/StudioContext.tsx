@@ -120,6 +120,7 @@ import {
   subscribeToOwnUserProfile,
   uploadBrandMediaToStorage,
 } from '../services/cloudStore';
+import { articleCoverRequest, waitForPcJob } from '../services/pcJobs';
 
 export type NavTab =
   | 'dashboard'
@@ -487,7 +488,7 @@ interface StudioContextValue {
   }>;
   queueArticleCanvaCover: (
     brandId: string,
-    input: { title: string; targetKeyword?: string },
+    input: { title: string; targetKeyword?: string; articleId?: string },
   ) => Promise<{ queued: boolean; requestId: string }>;
   autoRunLocalPosterOnPublish: boolean;
   setAutoRunLocalPosterOnPublish: (enabled: boolean) => void;
@@ -500,7 +501,11 @@ interface StudioContextValue {
     /** Fix 55: 'auto' starts wait for PC hours (11:00-20:00 IST); a press by hand runs at any time. */
     trigger?: 'auto';
   }) => Promise<{ ok: boolean; message: string }>;
-  processDesignRequestWithPc: (requestId: string, onProgress?: (step: string) => void) => Promise<{ title: string }>;
+  processDesignRequestWithPc: (
+    requestId: string,
+    onProgress?: (step: string) => void,
+    opts?: { resume?: boolean },
+  ) => Promise<{ title: string }>;
   dismissDesignRequest: (requestId: string) => Promise<void>;
   upsertUser: (user: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string }) => Promise<{ passwordSetupLink?: string }>;
   generateMemberInviteLink: (email: string) => Promise<string>;
@@ -2453,12 +2458,26 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     captionsOverride?: DesignRequest['captions'];
     audioCueOverride?: string;
     onProgress?: (step: string) => void;
+    /** Fix 42: one 16:9 1600x900 cover, no social post. */
+    coverOnly?: boolean;
+    articleTitle?: string;
+    /** Fix 40: called with the bridge's job id as soon as the job starts (stored on the design request). */
+    onJobStarted?: (jobId: string) => Promise<void> | void;
+    /** Fix 40: after a page reload, keep waiting for this job instead of starting a second one. */
+    resumeJob?: { jobId: string; startedAt: number };
   }): Promise<{ provider: string; postsCount: number; articlesCount: number; firstTitle?: string; firstMediaUrl?: string }> {
     const { brand } = opts;
     if (!cliBridgeOnline || !cliBridgeUrl) {
       throw new Error('Local CLI Bridge is offline. Start npm run cli-bridge first.');
     }
     const base = cliBridgeUrl.replace(/\/$/, '');
+    let startData: { ok?: boolean; jobId?: string; packDir?: string; provider?: string; error?: string };
+    let jobStartedAt = Date.now();
+    if (opts.resumeJob) {
+      opts.onProgress?.('Waiting for the Canva job already running on the PC…');
+      startData = { ok: true, jobId: opts.resumeJob.jobId };
+      jobStartedAt = opts.resumeJob.startedAt;
+    } else {
     opts.onProgress?.('Starting Brand Studio Plugin + Canva + NERDIT craft job via CLI Bridge…');
     const startRes = await fetch(`${base}/generate-plugin-pack`, {
       method: 'POST',
@@ -2477,38 +2496,29 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         reelAudioMode: brand.creative.rulebook.reels.audioMode,
         bannedPhrases: brand.creative.bannedPhrases,
         maxHashtags: brand.creative.rulebook.posts.maxHashtags,
+        ...(opts.coverOnly ? { coverOnly: true, articleTitle: opts.articleTitle || opts.topicPrompt } : {}),
       }),
     });
-    const startData = (await startRes.json()) as {
-      ok?: boolean;
-      jobId?: string;
-      packDir?: string;
-      provider?: string;
-      error?: string;
-    };
+    startData = (await startRes.json()) as typeof startData;
     if (!startRes.ok || !startData.ok || !startData.jobId) {
       throw new Error(startData.error || 'Failed to launch plugin pack job.');
     }
-
-    let finishedPackDir = startData.packDir || '';
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < 450_000) {
-      await new Promise((r) => setTimeout(r, 1500));
-      const jobRes = await fetch(`${base}/jobs/${encodeURIComponent(startData.jobId)}`);
-      const jobData = (await jobRes.json()) as {
-        ok?: boolean;
-        job?: { status: string; step?: string; packDir?: string; error?: string };
-      };
-      if (!jobData.job) break;
-      if (jobData.job.step) opts.onProgress?.(jobData.job.step);
-      if (jobData.job.status === 'failed') {
-        throw new Error(jobData.job.error || 'Plugin pack generation failed.');
-      }
-      if (jobData.job.status === 'completed') {
-        finishedPackDir = jobData.job.packDir || finishedPackDir;
-        break;
-      }
+    jobStartedAt = Date.now();
+    await opts.onJobStarted?.(startData.jobId);
     }
+
+    // Fix 40: wait until the job completes or fails, up to 45 minutes from its start; never load an unfinished pack.
+    const jobId = startData.jobId as string;
+    const finishedJob = await waitForPcJob({
+      startedAt: jobStartedAt,
+      onStep: (step) => opts.onProgress?.(step),
+      fetchJob: async () => {
+        const jobRes = await fetch(`${base}/jobs/${encodeURIComponent(jobId)}`);
+        const jobData = (await jobRes.json().catch(() => ({}))) as { job?: { status: string; step?: string; packDir?: string; error?: string } };
+        return jobData.job ?? null;
+      },
+    });
+    const finishedPackDir = finishedJob.packDir || startData.packDir || '';
 
     opts.onProgress?.('Loading generated Canva/FFmpeg assets from CLI Bridge…');
     const loadRes = await fetch(`${base}/load-pack`, {
@@ -2539,6 +2549,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const fileObj = new File([blob], filename, { type: fMeta.contentType });
       fileMap.set(fMeta.key, fileObj);
       fileMap.set(filename, fileObj);
+    }
+
+    if (opts.coverOnly) {
+      // Fix 42: a cover-only pack holds one 16:9 cover and no posts.
+      const coverRel = normalizePackMediaPath(String((loadData.pack as { cover?: { file?: string } }).cover?.file || ''));
+      const coverFile = coverRel ? fileMap.get(coverRel) ?? fileMap.get(coverRel.split('/').pop() || '') : undefined;
+      if (!coverFile) throw new Error('The cover job finished without a cover image.');
+      const coverUrl = await uploadMedia(brand.id, coverFile);
+      return { provider: startData.provider || 'local', postsCount: 0, articlesCount: 0, firstTitle: opts.articleTitle, firstMediaUrl: coverUrl };
     }
 
     const brandPosts = posts.filter((p) => p.brandId === brand.id);
@@ -2618,42 +2637,106 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return { provider: startData.provider || 'local', postsCount: importedCount, articlesCount, firstTitle, firstMediaUrl };
   }
 
-  async function processDesignRequestWithPc(requestId: string, onProgress?: (step: string) => void): Promise<{ title: string }> {
+  // Fix 40: Canva PC jobs this page is already waiting for (pressed here, or resumed after a reload).
+  const activeDesignJobsRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!cliBridgeOnline || !cliBridgeUrl) return;
+    for (const dr of designRequests) {
+      if (dr.status !== 'in_progress' || !dr.jobId || activeDesignJobsRef.current.has(dr.id)) continue;
+      void processDesignRequestWithPc(dr.id, undefined, { resume: true })
+        .then((r) => showToast({ message: `Finished "${r.title}" on the PC.` }))
+        .catch((err) => showToast({ message: err instanceof Error ? err.message : 'The Canva PC job failed.' }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [designRequests, cliBridgeOnline, cliBridgeUrl]);
+
+  async function setDesignRequestJob(
+    reqItem: DesignRequest,
+    status: 'waiting_for_pc' | 'in_progress',
+    jobId?: string,
+  ): Promise<void> {
+    const nowIso = new Date().toISOString();
+    setDesignRequests((prev) =>
+      prev.map((d) => {
+        if (d.id !== reqItem.id) return d;
+        const { jobId: _oldJob, jobStartedAt: _oldStart, ...rest } = d;
+        return status === 'in_progress' && jobId
+          ? { ...rest, status, jobId, jobStartedAt: nowIso, updatedAt: nowIso }
+          : { ...rest, status, updatedAt: nowIso };
+      }),
+    );
+    if (isFirebaseConfigured) {
+      await cloudUpdateDesignRequestStatus(reqItem.brandId, reqItem.id, status, jobId);
+    }
+  }
+
+  async function processDesignRequestWithPc(
+    requestId: string,
+    onProgress?: (step: string) => void,
+    runOpts?: { resume?: boolean },
+  ): Promise<{ title: string }> {
     const reqItem = designRequests.find((d) => d.id === requestId);
     if (!reqItem) throw new Error('Design request not found.');
     const brand = brands.find((b) => b.id === reqItem.brandId);
     if (!brand) throw new Error('Brand not found for design request.');
+    // Fix 40: one Canva job per request; a reload resumes the running one instead of starting a second.
+    const resumeJob =
+      runOpts?.resume && reqItem.status === 'in_progress' && reqItem.jobId
+        ? { jobId: reqItem.jobId, startedAt: Date.parse(reqItem.jobStartedAt || '') || Date.now() }
+        : undefined;
+    if ((reqItem.status === 'in_progress' && !resumeJob) || activeDesignJobsRef.current.has(requestId)) {
+      throw new Error('This design is already being made on the PC.');
+    }
+    activeDesignJobsRef.current.add(requestId);
+    try {
 
-    const isArticleCoverReq = /^16:9 Canva Blog Cover:\s*/i.test(reqItem.topic);
+    const isArticleCoverReq = reqItem.kind === 'article_cover' || /^16:9 Canva Blog Cover:\s*/i.test(reqItem.topic);
+    const articleTitle = reqItem.topic.replace(/^16:9 Canva Blog Cover:\s*/i, '').trim();
     const topicHint = reqItem.targetKeyword
       ? `${reqItem.topic} (${reqItem.format}; search keyword: ${reqItem.targetKeyword})`
       : reqItem.topic;
-    const packRes = await runLocalPluginPackJob({
-      brand,
-      topicPrompt: topicHint,
-      postCount: 1,
-      scheduledAtOverride: reqItem.scheduledAt,
-      captionsOverride: reqItem.captions,
-      audioCueOverride: reqItem.audioCue,
-      onProgress,
-    });
+    let packRes: Awaited<ReturnType<typeof runLocalPluginPackJob>>;
+    try {
+      packRes = await runLocalPluginPackJob({
+        brand,
+        topicPrompt: topicHint,
+        postCount: 1,
+        scheduledAtOverride: reqItem.scheduledAt,
+        captionsOverride: reqItem.captions,
+        audioCueOverride: reqItem.audioCue,
+        onProgress,
+        ...(isArticleCoverReq ? { coverOnly: true, articleTitle } : {}),
+        onJobStarted: (jobId) => setDesignRequestJob(reqItem, 'in_progress', jobId),
+        ...(resumeJob ? { resumeJob } : {}),
+      });
+    } catch (err) {
+      await setDesignRequestJob(reqItem, 'waiting_for_pc').catch(() => undefined);
+      throw err;
+    }
     if (isArticleCoverReq && packRes.firstMediaUrl) {
-      const cleanArtTitle = reqItem.topic.replace(/^16:9 Canva Blog Cover:\s*/i, '').trim().toLowerCase();
-      const targetArt = articles.find(
-        (a) => a.brandId === reqItem.brandId && a.title.trim().toLowerCase() === cleanArtTitle,
-      );
+      // Fix 42: attach by articleId; the title match is kept only for requests made before the id existed.
+      const targetArt = reqItem.articleId
+        ? articles.find((a) => a.id === reqItem.articleId)
+        : articles.find((a) => a.brandId === reqItem.brandId && a.title.trim().toLowerCase() === articleTitle.toLowerCase());
       if (targetArt) {
         updateArticle(targetArt.id, { coverImageUrl: packRes.firstMediaUrl });
       }
     }
     const nowIso = new Date().toISOString();
     setDesignRequests((prev) =>
-      prev.map((d) => (d.id === requestId ? { ...d, status: 'completed', updatedAt: nowIso } : d)),
+      prev.map((d) => {
+        if (d.id !== requestId) return d;
+        const { jobId: _j, jobStartedAt: _s, ...rest } = d;
+        return { ...rest, status: 'completed', updatedAt: nowIso };
+      }),
     );
     if (isFirebaseConfigured) {
       await cloudUpdateDesignRequestStatus(reqItem.brandId, reqItem.id, 'completed');
     }
     return { title: packRes.firstTitle || reqItem.topic };
+    } finally {
+      activeDesignJobsRef.current.delete(requestId);
+    }
   }
 
   async function dismissDesignRequest(requestId: string): Promise<void> {
@@ -2885,35 +2968,27 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   async function queueArticleCanvaCover(
     brandId: string,
-    input: { title: string; targetKeyword?: string },
+    input: { title: string; targetKeyword?: string; articleId?: string },
   ): Promise<{ queued: boolean; requestId: string }> {
     const brand = brands.find((b) => b.id === brandId);
     if (!brand) throw new Error('Brand not found.');
     const coverTopic = `16:9 Canva Blog Cover: ${input.title.trim()}`;
     const existing = designRequests.find(
-      (r) => r.brandId === brand.id && r.topic.toLowerCase() === coverTopic.toLowerCase() && r.status === 'waiting_for_pc',
+      (r) =>
+        r.brandId === brand.id &&
+        (r.status === 'waiting_for_pc' || r.status === 'in_progress') &&
+        (input.articleId ? r.articleId === input.articleId : r.topic.toLowerCase() === coverTopic.toLowerCase()),
     );
     if (existing) {
       return { queued: false, requestId: existing.id };
     }
-    const nowIso = new Date().toISOString();
-    const reqItem: DesignRequest = {
-      id: `dr-artcov-${Date.now().toString(36)}`,
-      brandId: brand.id,
-      topic: coverTopic,
-      format: 'feed',
-      targetKeyword: input.targetKeyword || input.title,
-      captions: {
-        instagramCaption: `${input.title} — Read on ${brand.website || 'our blog'}.`,
-        facebookText: `${input.title} — ${brand.name}`,
-        linkedinText: `${input.title} — ${brand.name}`,
-      },
-      status: 'waiting_for_pc',
-      source: 'auto_generate',
-      createdBy: currentUser.uid,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
+    // Fix 42: a cover-only request tied to its article by id (no captions: it never becomes a social post).
+    const reqItem: DesignRequest = articleCoverRequest(
+      brand,
+      { id: input.articleId, title: input.title, targetKeyword: input.targetKeyword },
+      currentUser.uid,
+      new Date().toISOString(),
+    );
     if (isFirebaseConfigured) {
       await cloudCreateDesignRequest(reqItem);
     }
@@ -2981,6 +3056,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const q = await queueArticleCanvaCover(brand.id, {
         title: input.title,
         targetKeyword: input.targetKeyword || input.title,
+        ...(input.articleId ? { articleId: input.articleId } : {}),
       });
       queuedCanvaCover = q.queued;
     }

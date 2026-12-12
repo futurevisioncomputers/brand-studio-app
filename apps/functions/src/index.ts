@@ -3768,7 +3768,8 @@ export const workspaceApi = onRequest(
         const snap = await db().collection('designRequests').where('brandId', '==', brandId).get();
         const designRequests = snap.docs
           .map((d) => ({ ...(d.data() as Record<string, unknown> & { status?: string }), id: d.id }))
-          .filter((r) => String(r.status || '') === 'waiting_for_pc');
+          // Fix 40: running jobs are listed too, so a reload shows them busy and resumes waiting.
+          .filter((r) => ['waiting_for_pc', 'in_progress'].includes(String(r.status || '')));
         res.status(200).json({ ok: true, designRequests });
         return;
       }
@@ -3777,8 +3778,13 @@ export const workspaceApi = onRequest(
         await requireAction(req.headers.authorization, 'propose_draft', brandId);
         const requestId = String(req.body?.requestId || '').trim();
         const status = String(req.body?.status || '').trim();
-        if (!requestId || !['waiting_for_pc', 'completed', 'failed'].includes(status)) {
-          throw new HttpError(400, 'requestId and valid status (waiting_for_pc|completed|failed) are required.');
+        if (!requestId || !['waiting_for_pc', 'in_progress', 'completed', 'failed'].includes(status)) {
+          throw new HttpError(400, 'requestId and valid status (waiting_for_pc|in_progress|completed|failed) are required.');
+        }
+        // Fix 40: a running Canva PC job is stored on the request, so a reload resumes it and it is never started twice.
+        const jobId = String(req.body?.jobId || '').trim();
+        if (status === 'in_progress' && !/^[A-Za-z0-9_-]{4,80}$/.test(jobId)) {
+          throw new HttpError(400, 'in_progress needs the PC jobId.');
         }
         const ref = db().doc(`designRequests/${requestId}`);
         const snap = await ref.get();
@@ -3786,7 +3792,13 @@ export const workspaceApi = onRequest(
           throw new HttpError(404, 'Design request not found for this brand.');
         }
         const nowIso = new Date().toISOString();
-        await ref.update({ status, updatedAt: nowIso });
+        await ref.update({
+          status,
+          updatedAt: nowIso,
+          ...(status === 'in_progress'
+            ? { jobId, jobStartedAt: nowIso }
+            : { jobId: FieldValue.delete(), jobStartedAt: FieldValue.delete() }),
+        });
         res.status(200).json({ ok: true, requestId, status, updatedAt: nowIso });
         return;
       }

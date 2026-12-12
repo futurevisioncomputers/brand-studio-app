@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest';
+import { PC_JOB_MAX_WAIT_MS, articleCoverRequest, waitForPcJob } from '../src/services/pcJobs';
+
+const MIN = 60_000;
+
+function fakeClock(start = 0) {
+  let t = start;
+  return { now: () => t, sleep: async (ms: number) => { t += ms; } };
+}
+
+describe('Canva PC job wait (fix 40)', () => {
+  it('keeps waiting past 7.5 minutes and returns the finished job', async () => {
+    const clock = fakeClock();
+    const out = await waitForPcJob({
+      startedAt: 0,
+      ...clock,
+      intervalMs: MIN,
+      fetchJob: async () => (clock.now() >= 20 * MIN ? { status: 'completed', packDir: 'C:/p' } : { status: 'running', step: 'Design 1 of 1' }),
+    });
+    expect(out).toMatchObject({ status: 'completed', packDir: 'C:/p' });
+  });
+
+  it('stops at 45 minutes without returning an unfinished pack', async () => {
+    const clock = fakeClock();
+    await expect(
+      waitForPcJob({ startedAt: 0, ...clock, intervalMs: MIN, fetchJob: async () => ({ status: 'running' }) }),
+    ).rejects.toThrow(/45 minutes/);
+    expect(clock.now()).toBeGreaterThanOrEqual(PC_JOB_MAX_WAIT_MS);
+    expect(clock.now()).toBeLessThan(PC_JOB_MAX_WAIT_MS + 2 * MIN);
+  });
+
+  it('after a page reload it resumes the same job and counts from when it started', async () => {
+    const clock = fakeClock(44 * MIN);
+    let polls = 0;
+    await expect(
+      waitForPcJob({ startedAt: 0, ...clock, intervalMs: MIN, fetchJob: async () => { polls += 1; return { status: 'running' }; } }),
+    ).rejects.toThrow(/45 minutes/);
+    expect(polls).toBeLessThanOrEqual(2);
+  });
+
+  it('a job the bridge no longer knows says so instead of loading anything', async () => {
+    const clock = fakeClock();
+    await expect(waitForPcJob({ startedAt: 0, ...clock, fetchJob: async () => null })).rejects.toThrow(/no longer knows this job/);
+  });
+});
+
+describe('article cover requests (fix 42)', () => {
+  it('a cover request names its article by id, so a title edit keeps the cover', () => {
+    const req = articleCoverRequest(
+      { id: 'futurevision', name: 'FV', website: 'https://futurevisioncomputers.com' },
+      { id: 'art-1', title: 'Power BI Roadmap', targetKeyword: 'power bi' },
+      'uid-1',
+      '2026-12-12T10:00:00.000Z',
+    );
+    expect(req).toMatchObject({ kind: 'article_cover', articleId: 'art-1', brandId: 'futurevision', status: 'waiting_for_pc' });
+    expect(req.captions).toBeUndefined();
+  });
+});

@@ -279,6 +279,7 @@ export default function ArticlesPage() {
       const res = await queueArticleCanvaCover(brand.id, {
         title: cleanTitle,
         targetKeyword: targetKeyword.trim() || cleanTitle,
+        ...(editingArticleId ? { articleId: editingArticleId } : {}),
       });
       showToast({
         message: res.queued

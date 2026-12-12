@@ -603,3 +603,28 @@ describe('PC hours (fix 55)', () => {
     expect(runLocalPoster).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Path A Canva job prompt (fixes 41, 42)', () => {
+  const base = { brandId: 'futurevision', brandName: 'FV', industry: 'IT', packDir: 'C:/packs/x', topicPrompt: 'Python' };
+
+  it('sends Claude to a fresh gallery template in Chrome, never to the owner\'s own designs (fix 41)', async () => {
+    const { buildPluginPackJobPrompt } = await import('../src/runner.mjs');
+    const prompt = buildPluginPackJobPrompt({ ...base, postCount: 2 });
+    expect(prompt).toContain('canva.com/templates');
+    expect(prompt).toMatch(/Customize this template/);
+    expect(prompt).toMatch(/one fresh gallery template per design/i);
+    expect(prompt).toMatch(/Never `copy-design` one of the owner's own designs/);
+    expect(prompt).not.toMatch(/search-designs` -> `copy-design`/);
+    expect(prompt).not.toMatch(/Do NOT open Chrome/i);
+  });
+
+  it('a cover-only job asks for one 16:9 1600x900 cover and no social posts (fix 42)', async () => {
+    const { buildPluginPackJobPrompt } = await import('../src/runner.mjs');
+    const prompt = buildPluginPackJobPrompt({ ...base, coverOnly: true, postCount: 1, articleTitle: 'Power BI Roadmap' });
+    expect(prompt).toMatch(/ONE 16:9 blog cover/);
+    expect(prompt).toMatch(/1600x900/);
+    expect(prompt).toMatch(/No social posts/);
+    expect(prompt).toContain('"cover":{"file":"./media/article-cover.png"');
+    expect(prompt).not.toMatch(/Requested Count: \d+ posts/);
+  });
+});

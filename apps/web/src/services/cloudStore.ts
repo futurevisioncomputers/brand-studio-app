@@ -1098,12 +1098,14 @@ export async function cloudCreateDesignRequest(reqItem: DesignRequest): Promise<
 export async function cloudUpdateDesignRequestStatus(
   brandId: string,
   requestId: string,
-  status: 'waiting_for_pc' | 'completed' | 'failed',
+  status: 'waiting_for_pc' | 'in_progress' | 'completed' | 'failed',
+  jobId?: string,
 ): Promise<void> {
   await callCloudFunction('workspaceApi', {
     action: 'update-design-request',
     brandId,
     requestId,
     status,
+    ...(jobId ? { jobId } : {}),
   });
 }
