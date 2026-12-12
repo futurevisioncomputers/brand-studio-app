@@ -101,6 +101,8 @@ export interface SyndicationTargetSummary {
   accountLabel?: string;
   lastFour?: string;
   detailLabel?: string;
+  /** Fix 52: the shared account for this site, or this brand's own. */
+  account?: 'shared' | 'own';
   updatedAt?: string;
 }
 

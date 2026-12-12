@@ -133,6 +133,17 @@ import {
   type ReportEmailSecret,
 } from './insights';
 import { livePublishAdapter } from './livePublisher';
+import {
+  SHARED_ARTICLE_ACCOUNTS_DOC,
+  accountFieldsFromBody,
+  accountSourceFor,
+  effectiveSecretsMap,
+  pickAccountFields,
+  rowSummary,
+  sharedAccountPatch,
+  type AccountSource,
+} from './articleAccounts';
+import { checkWebsiteOwner, websiteTargetDocId, websiteTargetKey, type WebsiteTargetStore } from './websiteTargets';
 import { processInstagramCommentAutomationsForBrand, testInstagramCommentPermissions } from './commentAutomation';
 import {
   dailyClickDocId,
@@ -448,8 +459,12 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
 
       const now = new Date().toISOString();
+      const cmsSecretRef = db().doc(`brands/${brandId}/integrationSecrets/websiteCms`);
+      const prevCmsSnap = await cmsSecretRef.get();
+      const prevTargetKey = prevCmsSnap.exists ? websiteTargetKey(prevCmsSnap.data() as WebsiteCmsSecret) : '';
       if (type === 'none') {
-        await db().doc(`brands/${brandId}/integrationSecrets/websiteCms`).delete().catch(() => {});
+        await cmsSecretRef.delete().catch(() => {});
+        await releaseWebsiteTarget(prevTargetKey, brandId);
         await brandSnap.ref.set(
           { websiteCms: { type: 'none', autoCanonical: false, configured: false }, updatedAt: now },
           { merge: true },
@@ -482,6 +497,17 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       if (type === 'custom_webhook' && !endpointUrl.startsWith('https://')) {
         throw new HttpError(400, 'Custom CMS webhook URL must start with https://');
       }
+
+      // Fix 52: one website, one brand. Another brand's website target is refused here and again at publish.
+      const targetKey = websiteTargetKey({ type: type as WebsiteCmsSecret['type'], endpointUrl, repo, postsDir, shopDomain, blogId });
+      const ownerCheck = await checkWebsiteOwner(websiteTargetStore, brandId, targetKey);
+      if (!ownerCheck.ok) {
+        throw new HttpError(
+          409,
+          `This website is already connected to ${ownerCheck.ownerBrandIds.join(', ')}. Each brand publishes only to its own website: disconnect it there first.`,
+        );
+      }
+      if (prevTargetKey && prevTargetKey !== targetKey) await releaseWebsiteTarget(prevTargetKey, brandId);
 
       const secretDoc: WebsiteCmsSecret = {
         type: type as WebsiteCmsSecret['type'],
@@ -542,25 +568,35 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
         }
         const prev = existingMap[target];
         const enabled = req.body?.enabled !== false;
-        const nextSecret: SyndicationTargetSecret = {
+        // Fix 52: "Shared account" (default) or "This brand's own account". Keys typed on a shared row go to the
+        // shared account (admins only); the brand's own keys stay saved, unused, until the row is switched back.
+        const accountChoice = req.body?.account === 'own' ? true : req.body?.account === 'shared' ? false : prev?.useOwnAccount;
+        const typed = accountFieldsFromBody(req.body);
+        const source: AccountSource =
+          accountChoice === true
+            ? 'own'
+            : accountChoice === false
+              ? 'shared'
+              : accountSourceFor({ ...(prev ?? { target, enabled, updatedAt: now }), ...typed });
+        const switches = {
           target,
           enabled,
           autoPostOnPublish: req.body?.autoPostOnPublish !== undefined ? Boolean(req.body.autoPostOnPublish) : Boolean(prev?.autoPostOnPublish ?? enabled),
-          ...((req.body?.apiKey ? { apiKey: String(req.body.apiKey).trim() } : prev?.apiKey ? { apiKey: prev.apiKey } : {})),
-          ...((req.body?.accessToken ? { accessToken: String(req.body.accessToken).trim() } : prev?.accessToken ? { accessToken: prev.accessToken } : {})),
-          ...((req.body?.publicationId !== undefined ? { publicationId: String(req.body.publicationId).trim() } : prev?.publicationId ? { publicationId: prev.publicationId } : {})),
-          ...((req.body?.siteUrl !== undefined ? { siteUrl: String(req.body.siteUrl).trim() } : prev?.siteUrl ? { siteUrl: prev.siteUrl } : {})),
-          ...((req.body?.blogId !== undefined ? { blogId: String(req.body.blogId).trim() } : prev?.blogId ? { blogId: prev.blogId } : {})),
-          ...((req.body?.username !== undefined ? { username: String(req.body.username).trim() } : prev?.username ? { username: prev.username } : {})),
-          ...((req.body?.appPassword ? { appPassword: String(req.body.appPassword).trim() } : prev?.appPassword ? { appPassword: prev.appPassword } : {})),
-          ...((req.body?.clientId ? { clientId: String(req.body.clientId).trim() } : prev?.clientId ? { clientId: prev.clientId } : {})),
-          ...((req.body?.clientSecret ? { clientSecret: String(req.body.clientSecret).trim() } : prev?.clientSecret ? { clientSecret: prev.clientSecret } : {})),
-          ...((req.body?.refreshToken ? { refreshToken: String(req.body.refreshToken).trim() } : prev?.refreshToken ? { refreshToken: prev.refreshToken } : {})),
-          ...((req.body?.accountLabel !== undefined ? { accountLabel: String(req.body.accountLabel).trim() } : prev?.accountLabel ? { accountLabel: prev.accountLabel } : {})),
+          ...(accountChoice !== undefined ? { useOwnAccount: accountChoice } : {}),
           updatedAt: now,
         };
+        const nextSecret: SyndicationTargetSecret =
+          source === 'own'
+            ? { ...pickAccountFields(prev), ...typed, ...switches }
+            : { ...pickAccountFields(prev), ...switches, useOwnAccount: false };
+        const sharedTyped = source === 'shared' && Object.keys(typed).length > 0;
+        if (sharedTyped) {
+          await requireAction(req.headers.authorization, 'manage_users');
+          await db().doc(SHARED_ARTICLE_ACCOUNTS_DOC).set({ [target]: { ...typed, target, enabled: true, updatedAt: now } }, { merge: true });
+        }
         await secretRef.set({ [target]: nextSecret }, { merge: true });
-        nextSummaries[target] = maskSyndicationSummary(target, nextSecret);
+        nextSummaries[target] = rowSummary(target, nextSecret, await readSharedArticleAccounts());
+        if (sharedTyped) await refreshSharedRowSummaries(target, brandId);
       }
 
       const brandPatch: Record<string, unknown> = {
@@ -613,13 +649,19 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       const existingSnap = await secretRef.get();
       const existingMap = (existingSnap.exists ? existingSnap.data() : {}) as BrandSyndicationSecretsMap;
       const prev = existingMap[target];
-      const clientId = String(req.body?.clientId || prev?.clientId || '').trim();
-      const clientSecret = String(req.body?.clientSecret || prev?.clientSecret || '').trim();
+      // Fix 52: a shared row connects the shared account (admins only); an own row connects this brand's account.
+      const useShared = req.body?.account === 'shared' || (req.body?.account !== 'own' && accountSourceFor(prev) === 'shared');
+      const appPrev = useShared ? (await readSharedArticleAccounts())[target] : prev;
+      const clientId = String(req.body?.clientId || appPrev?.clientId || '').trim();
+      const clientSecret = String(req.body?.clientSecret || appPrev?.clientSecret || '').trim();
       if (!clientId || !clientSecret) {
         throw new HttpError(400, `Save ${target} OAuth Client ID and Client Secret first.`);
       }
 
-      await secretRef.set(
+      if (useShared) {
+        await requireAction(req.headers.authorization, 'manage_users');
+        await db().doc(SHARED_ARTICLE_ACCOUNTS_DOC).set({ [target]: { target, enabled: true, clientId, clientSecret, updatedAt: now } }, { merge: true });
+      } else await secretRef.set(
         {
           [target]: {
             ...(prev ?? { target, enabled: true, autoPostOnPublish: true }),
@@ -637,6 +679,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       await db().doc(`oauthStates/${state}`).set({
         brandId,
         target,
+        shared: useShared,
         redirectUri: callbackUrl,
         uid: user.uid,
         createdAt: now,
@@ -2239,7 +2282,13 @@ async function mergeSyndicationTargetSecret(
   brandId: string,
   target: ArticleSyndicationTarget,
   patch: Partial<SyndicationTargetSecret>,
+  source: AccountSource = 'own',
 ) {
+  if (source === 'shared') {
+    // Fix 52: a refreshed token of the shared account goes back to the shared account, never into a brand's row.
+    await db().doc(SHARED_ARTICLE_ACCOUNTS_DOC).set({ [target]: { ...sharedAccountPatch(patch), target } }, { merge: true });
+    return;
+  }
   const secretRef = db().doc(`brands/${brandId}/integrationSecrets/syndicationTargets`);
   const snap = await secretRef.get();
   const existingMap = (snap.exists ? snap.data() : {}) as BrandSyndicationSecretsMap;
@@ -2258,7 +2307,7 @@ async function mergeSyndicationTargetSecret(
   await secretRef.set({ [target]: merged }, { merge: true });
   await db().doc(`brands/${brandId}`).set(
     {
-      syndicationTargets: { [target]: maskSyndicationSummary(target, merged) },
+      syndicationTargets: { [target]: rowSummary(target, merged, await readSharedArticleAccounts()) },
       updatedAt: merged.updatedAt,
     },
     { merge: true },
@@ -2274,6 +2323,7 @@ async function syndicateOneTargetWithSocialFallback(
   secretsMap: BrandSyndicationSecretsMap,
   googleSecret: GoogleWorkspaceSecret | null,
   githubToken?: string,
+  accountSource: AccountSource = 'own',
 ): Promise<SyndicationExecutionResult> {
   if ((t === 'linkedin' || t === 'pinterest') && !secretsMap[t]?.apiKey && !secretsMap[t]?.accessToken) {
     const socialSnap = await db().doc(`brands/${brand.id}/socialSecrets/${t}`).get();
@@ -2319,13 +2369,15 @@ async function syndicateOneTargetWithSocialFallback(
     googleWorkspaceSecret: googleSecret,
     githubToken,
     onGoogleRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(brand.id, patch),
-    onTargetRefresh: (patch) => mergeSyndicationTargetSecret(brand.id, t, patch),
+    onTargetRefresh: (patch) => mergeSyndicationTargetSecret(brand.id, t, patch, accountSource),
   });
 }
 
 /** How copies of this brand's articles are posted, claimed and recorded (fixes 44, 47). */
 interface CrossPostDeps {
+  /** Fix 52: per site, the brand's own account or the shared one (see `effectiveSecretsMap`). */
   secretsMap: BrandSyndicationSecretsMap;
+  accountSources: Partial<Record<ArticleSyndicationTarget, AccountSource>>;
   googleSecret: GoogleWorkspaceSecret | null;
   ghToken: string;
   /** NERDIT's copy list, for NerdIT articles; null where the article's own `syndicationMeta` is the only list. */
@@ -2333,11 +2385,13 @@ interface CrossPostDeps {
 }
 
 async function loadCrossPostDeps(brand: BrandProfile): Promise<CrossPostDeps> {
-  const [synSecretSnap, ghSecretSnap, cmsSnap] = await Promise.all([
+  const [synSecretSnap, ghSecretSnap, cmsSnap, sharedMap] = await Promise.all([
     db().doc(`brands/${brand.id}/integrationSecrets/syndicationTargets`).get(),
     db().doc(`brands/${brand.id}/integrationSecrets/githubActions`).get(),
     db().doc(`brands/${brand.id}/integrationSecrets/websiteCms`).get(),
+    readSharedArticleAccounts(),
   ]);
+  const effective = effectiveSecretsMap((synSecretSnap.exists ? synSecretSnap.data() : {}) as BrandSyndicationSecretsMap, sharedMap);
   let nerdit: CrossPostDeps['nerdit'] = null;
   if (brand.websiteCms.type === 'nerdit_firestore') {
     const cms = cmsSnap.exists ? (cmsSnap.data() as WebsiteCmsSecret) : null;
@@ -2349,7 +2403,8 @@ async function loadCrossPostDeps(brand: BrandProfile): Promise<CrossPostDeps> {
     nerdit = nerditCopyClient(endpoint, key);
   }
   return {
-    secretsMap: (synSecretSnap.exists ? synSecretSnap.data() : {}) as BrandSyndicationSecretsMap,
+    secretsMap: effective.map,
+    accountSources: effective.sources,
     googleSecret: await loadGoogleWorkspaceSecret(brand.id),
     ghToken: String((ghSecretSnap.data() as { ghToken?: string } | undefined)?.ghToken || process.env.CROSSPOST_GH_TOKEN || '').trim(),
     nerdit,
@@ -2389,7 +2444,8 @@ async function crossPostArticleTargets(
       ...(prev?.url ? { prevUrl: prev.url } : {}),
       ...(article.syndicationLinks?.[t] ? { legacyUrl: article.syndicationLinks[t] } : {}),
       nerdit: deps.nerdit,
-      post: () => syndicateOneTargetWithSocialFallback(brand, article, t, deps.secretsMap, deps.googleSecret, deps.ghToken),
+      post: () =>
+        syndicateOneTargetWithSocialFallback(brand, article, t, deps.secretsMap, deps.googleSecret, deps.ghToken, deps.accountSources[t]),
       local: {
         claim: (asEdit) => {
           const nowIso = new Date().toISOString();
@@ -2440,7 +2496,7 @@ async function crossPostArticleTargets(
       },
     });
     const outcome: SyndicationExecutionResult = { ...r, message: r.message ?? '' };
-    if (outcome.secretPatch) await mergeSyndicationTargetSecret(brand.id, t, outcome.secretPatch);
+    if (outcome.secretPatch) await mergeSyndicationTargetSecret(brand.id, t, outcome.secretPatch, deps.accountSources[t]);
     results.push(outcome);
   }
 
@@ -2579,6 +2635,63 @@ async function checkAndCompleteArticleLive(brand: BrandProfile, articleRef: Fire
   return { live: true, status: after.status, reason: check.reason, ...done };
 }
 
+/** Fix 52: the shared article-site accounts (Admin SDK only; the rules deny every browser). */
+async function readSharedArticleAccounts(): Promise<BrandSyndicationSecretsMap> {
+  const snap = await db().doc(SHARED_ARTICLE_ACCOUNTS_DOC).get();
+  return (snap.exists ? snap.data() : {}) as BrandSyndicationSecretsMap;
+}
+
+/** After the shared account of a site changes, every brand row that uses it shows the new state. */
+async function refreshSharedRowSummaries(target: ArticleSyndicationTarget, skipBrandId = '') {
+  const [sharedMap, brandsSnap] = await Promise.all([readSharedArticleAccounts(), db().collection('brands').select().get()]);
+  for (const b of brandsSnap.docs) {
+    if (b.id === skipBrandId) continue;
+    const rowSnap = await db().doc(`brands/${b.id}/integrationSecrets/syndicationTargets`).get();
+    const row = ((rowSnap.exists ? rowSnap.data() : {}) as BrandSyndicationSecretsMap)[target];
+    if (!row || accountSourceFor(row) !== 'shared') continue;
+    await b.ref.set({ syndicationTargets: { [target]: rowSummary(target, row, sharedMap) } }, { merge: true });
+  }
+}
+
+/** Fix 52: who owns each website target, in `websiteTargets/{sha256(key)}` (Admin SDK only). */
+const websiteTargetStore: WebsiteTargetStore = {
+  owner: async (key) => {
+    const snap = await db().doc(`websiteTargets/${websiteTargetDocId(key)}`).get();
+    return snap.exists ? String((snap.data() as { brandId?: string }).brandId || '') || null : null;
+  },
+  othersUsing: async (key, brandId) => {
+    const brandsSnap = await db().collection('brands').select('websiteCms').get();
+    const out: string[] = [];
+    for (const b of brandsSnap.docs) {
+      const type = (b.data() as Partial<BrandProfile>).websiteCms?.type;
+      if (b.id === brandId || !type || type === 'none') continue;
+      const cms = await db().doc(`brands/${b.id}/integrationSecrets/websiteCms`).get();
+      if (cms.exists && websiteTargetKey(cms.data() as WebsiteCmsSecret) === key) out.push(b.id);
+    }
+    return out;
+  },
+  claim: async (key, brandId) => {
+    const ref = db().doc(`websiteTargets/${websiteTargetDocId(key)}`);
+    return db().runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const owner = snap.exists ? String((snap.data() as { brandId?: string }).brandId || '') : '';
+      if (owner && owner !== brandId) return false;
+      if (!owner) tx.set(ref, { brandId, key, claimedAt: new Date().toISOString() });
+      return true;
+    });
+  },
+};
+
+/** Frees a website target this brand owned (disconnect, or a change to another website). */
+async function releaseWebsiteTarget(key: string, brandId: string) {
+  if (!key) return;
+  const ref = db().doc(`websiteTargets/${websiteTargetDocId(key)}`);
+  await db().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (snap.exists && (snap.data() as { brandId?: string }).brandId === brandId) tx.delete(ref);
+  });
+}
+
 async function executePublishArticle(
   brand: BrandProfile,
   articleSnap: FirebaseFirestore.DocumentSnapshot,
@@ -2592,6 +2705,16 @@ async function executePublishArticle(
 
   const secretSnap = await db().doc(`brands/${brand.id}/integrationSecrets/websiteCms`).get();
   const secret = secretSnap.exists ? (secretSnap.data() as WebsiteCmsSecret) : null;
+  if (secret) {
+    // Fix 52: a brand's articles go only to that brand's own website.
+    const ownerCheck = await checkWebsiteOwner(websiteTargetStore, brand.id, websiteTargetKey(secret));
+    if (!ownerCheck.ok) {
+      throw new HttpError(
+        409,
+        `This website connection belongs to ${ownerCheck.ownerBrandIds.join(', ')}. ${brand.name} articles publish only to ${brand.name}'s own website: fix it in Settings, Website.`,
+      );
+    }
+  }
   const result = await publishArticleViaConnector(brand, article, secret);
 
   // Fix 43: nothing uses the URL until the page is live, so publishing ends in waiting_live.
@@ -3635,7 +3758,7 @@ export const articleOAuth = onRequest(
     try {
       const stateSnap = await stateRef.get();
       const entry = stateSnap.exists
-        ? (stateSnap.data() as { brandId?: string; target?: SyndicationOAuthTarget; redirectUri?: string; createdAt?: string })
+        ? (stateSnap.data() as { brandId?: string; target?: SyndicationOAuthTarget; shared?: boolean; redirectUri?: string; createdAt?: string })
         : undefined;
       await stateRef.delete().catch(() => {});
 
@@ -3653,7 +3776,7 @@ export const articleOAuth = onRequest(
       }
 
       const secretSnap = await db().doc(`brands/${brandId}/integrationSecrets/syndicationTargets`).get();
-      const secretsMap = (secretSnap.exists ? secretSnap.data() : {}) as BrandSyndicationSecretsMap;
+      const secretsMap = (entry.shared ? await readSharedArticleAccounts() : secretSnap.exists ? secretSnap.data() : {}) as BrandSyndicationSecretsMap;
       const appCfg = secretsMap[target];
       if (!appCfg?.clientId || !appCfg?.clientSecret) {
         htmlErr('OAuth Client ID and Client Secret were not saved on this target.', brandId);
@@ -3666,12 +3789,20 @@ export const articleOAuth = onRequest(
         String(req.query.code || ''),
         entry.redirectUri || SYNDICATION_OAUTH_REDIRECT,
       );
-      await mergeSyndicationTargetSecret(brandId, target, {
-        ...tokenPatch,
-        enabled: true,
-        autoPostOnPublish: true,
-        updatedAt: new Date().toISOString(),
-      });
+      const connectedAt = new Date().toISOString();
+      if (entry.shared) {
+        // Fix 52: the token belongs to the shared account; this brand's row is turned on and uses it.
+        await mergeSyndicationTargetSecret(brandId, target, { ...tokenPatch, updatedAt: connectedAt }, 'shared');
+        await mergeSyndicationTargetSecret(brandId, target, { enabled: true, autoPostOnPublish: true, useOwnAccount: false, updatedAt: connectedAt });
+        await refreshSharedRowSummaries(target);
+      } else {
+        await mergeSyndicationTargetSecret(brandId, target, {
+          ...tokenPatch,
+          enabled: true,
+          autoPostOnPublish: true,
+          updatedAt: connectedAt,
+        });
+      }
       res.redirect(
         302,
         `https://fv-brand-studio.web.app/?settings=website&brandId=${encodeURIComponent(brandId)}&connected=${encodeURIComponent(target)}`,

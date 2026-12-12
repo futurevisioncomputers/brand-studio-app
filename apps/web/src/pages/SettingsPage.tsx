@@ -92,6 +92,8 @@ export default function SettingsPage() {
 
   // Article cross-posting / syndication state
   const [synTarget, setSynTarget] = useState<ArticleSyndicationTarget>('hashnode');
+  // Fix 52: which account this brand's row uses; follows the saved choice when the site changes.
+  const [synAccount, setSynAccount] = useState<'shared' | 'own'>('shared');
   const [synAutoBrand, setSynAutoBrand] = useState(false);
   const [synAutoTarget, setSynAutoTarget] = useState(true);
   const [synApiKey, setSynApiKey] = useState('');
@@ -298,6 +300,7 @@ export default function SettingsPage() {
       await saveSyndicationConfig(brand.id, {
         target: synTarget,
         enabled: true,
+        account: synAccount,
         autoPostOnPublish: synAutoTarget,
         autoCrossPostOnPublish: synAutoBrand,
         ...(synApiKey.trim() ? { apiKey: synApiKey.trim() } : {}),
@@ -640,6 +643,7 @@ export default function SettingsPage() {
                     >
                       {ARTICLE_SYNDICATION_META[key]?.label || key}:{' '}
                       {cfg?.configured ? `Connected${cfg.lastFour ? ` (••••${cfg.lastFour})` : ''}` : 'Not connected'}
+                      {cfg ? ` · ${cfg.account === 'own' ? 'own account' : 'shared account'}` : ''}
                     </span>
                   );
                 })}
@@ -660,7 +664,11 @@ export default function SettingsPage() {
               <select
                 aria-label="Cross-post target platform"
                 value={synTarget}
-                onChange={(e) => setSynTarget(e.target.value as ArticleSyndicationTarget)}
+                onChange={(e) => {
+                  const next = e.target.value as ArticleSyndicationTarget;
+                  setSynTarget(next);
+                  setSynAccount(brand.syndicationTargets?.[next]?.account ?? 'shared');
+                }}
                 className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
               >
                 <option value="hashnode">Hashnode (GraphQL API — Canonical URL &amp; Update)</option>
@@ -673,6 +681,25 @@ export default function SettingsPage() {
                 <option value="medium">Medium (Legacy Token optional; uses Importer / CLI Bridge)</option>
               </select>
             </Field>
+
+            <Field label="Which account posts" helpId="settings.syndicationAccount" showHelpIcons={showHelpIcons}>
+              <select
+                aria-label="Account for this site"
+                value={synAccount}
+                onChange={(e) => setSynAccount(e.target.value === 'own' ? 'own' : 'shared')}
+                className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
+              >
+                <option value="shared">Shared account (all brands)</option>
+                <option value="own">This brand's own account</option>
+              </select>
+            </Field>
+            <p className="rounded-xl bg-stone-50 px-3.5 py-2 text-xs font-medium text-slate-700">
+              {synAccount === 'own'
+                ? "Posts use this brand's own account: the keys below are saved for this brand only."
+                : canManageUsers
+                  ? 'Posts use the shared account: the keys below are saved once for every brand.'
+                  : 'Posts use the shared account. Only an admin can change its keys.'}
+            </p>
 
             <p className="rounded-xl bg-sky-50 px-3.5 py-2 text-xs font-medium text-sky-900">
               {ARTICLE_SYNDICATION_META[synTarget].modeNote}
@@ -782,6 +809,7 @@ export default function SettingsPage() {
                       setSettingsErr('');
                       try {
                         const url = await startSyndicationOAuth(brand.id, synTarget, {
+                          account: synAccount,
                           ...(synClientId.trim() ? { clientId: synClientId.trim() } : {}),
                           ...(synClientSecret.trim() ? { clientSecret: synClientSecret.trim() } : {}),
                         });

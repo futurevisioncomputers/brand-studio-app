@@ -796,3 +796,24 @@ describe('Phase 2 ROI & Growth Engine Helpers', () => {
     expect(htmlWithCodeAndLink).toContain('<strong><a href="https://nerdit.in/course/flask-123/preview"');
   });
 });
+
+describe('fix 52: each brand links only its own courses', () => {
+  const md = '# Python for data jobs\n\nLearn Python, data analytics and AI tools step by step for your first job.';
+  const linksOf = (out: string) => [...out.matchAll(/\]\((https?:\/\/[^)]+)\)/g)].map((m) => new URL(m[1]).host);
+
+  it('a Future Vision article links only futurevisioncomputers.com courses', () => {
+    const hosts = linksOf(injectRelatedCoursesMarkdown(md, 'futurevision', 'Python data analytics'));
+    expect(hosts.length).toBeGreaterThan(0);
+    expect(new Set(hosts)).toEqual(new Set(['futurevisioncomputers.com']));
+  });
+
+  it('a NerdIT article links only nerdit.in courses', () => {
+    const hosts = linksOf(injectRelatedCoursesMarkdown(md, 'nerdit', 'Python data analytics'));
+    expect(hosts.length).toBeGreaterThan(0);
+    expect(new Set(hosts)).toEqual(new Set(['nerdit.in']));
+  });
+
+  it('a brand with no course list gets no course block (never another brand\'s courses)', () => {
+    expect(injectRelatedCoursesMarkdown(md, 'akruti-sarees', 'Python data analytics')).toBe(md);
+  });
+});

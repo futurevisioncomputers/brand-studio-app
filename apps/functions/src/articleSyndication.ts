@@ -16,6 +16,8 @@ export interface SyndicationTargetSecret {
   target: ArticleSyndicationTarget;
   enabled: boolean;
   autoPostOnPublish?: boolean;
+  /** Fix 52: true = this brand's own account; false = the shared account; unset = own if it has keys (saved before 52). */
+  useOwnAccount?: boolean;
   apiKey?: string;
   accessToken?: string;
   refreshToken?: string;

@@ -649,10 +649,16 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Website for articles/i }));
 
     fireEvent.change(screen.getByLabelText(/Cross-post target platform/i), { target: { value: 'hashnode' } });
+    // Fix 52: each site row uses the shared account unless the brand connects its own.
+    const accountSelect = screen.getByLabelText(/Account for this site/i) as HTMLSelectElement;
+    expect(accountSelect.value).toBe('shared');
+    expect(screen.getByText(/Posts use the shared account/i)).toBeInTheDocument();
+    fireEvent.change(accountSelect, { target: { value: 'own' } });
+    expect(screen.getByText(/Posts use this brand's own account/i)).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText(/64f1c/i), { target: { value: 'pub-nerdit-1' } });
     fireEvent.change(screen.getByPlaceholderText(/Hashnode Personal Access Token/i), { target: { value: 'hn_tok_1234' } });
     fireEvent.click(screen.getByRole('button', { name: /Save Hashnode cross-post settings/i }));
-    expect(await screen.findByText(/Hashnode:\s*Connected/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Hashnode:\s*Connected.*own account/i)).toBeInTheDocument();
 
     // Open Articles: no copies before the article is live (fix 44); publishing (live at once in the local demo)
     // posts the Hashnode copy, then the social teaser can be made.
