@@ -833,7 +833,7 @@ export async function markBriefRowsGenerated(
   }
 }
 
-function nextScheduleSlots(brand: BrandProfile, count: number, nowIso: string): string[] {
+export function nextScheduleSlots(brand: BrandProfile, count: number, nowIso: string): string[] {
   const times = brand.creative.rulebook.schedule.exactTimes.length
     ? brand.creative.rulebook.schedule.exactTimes
     : ['11:30', '19:00'];
@@ -1166,12 +1166,9 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
 }
 
 /** Picks the next un-used topic from `brand.dailyArticleTopics` (falling back safely by industry). */
-export function pickNextDailyArticleTopic(
-  brand: BrandProfile,
-  existingArticles: readonly Pick<BrandArticle, 'title' | 'slug' | 'targetKeyword' | 'createdAt'>[],
-): string {
-  const pool =
-    Array.isArray(brand.dailyArticleTopics) && brand.dailyArticleTopics.length > 0
+/** The brand's content plan for daily articles (Settings topics), or simple defaults from its own profile. */
+export function dailyArticleTopicPool(brand: BrandProfile): string[] {
+  return Array.isArray(brand.dailyArticleTopics) && brand.dailyArticleTopics.length > 0
       ? brand.dailyArticleTopics.map((t) => String(t || '').trim()).filter(Boolean)
       : [
           `${brand.industryLabel} Practical Guide for Beginners`,
@@ -1180,7 +1177,13 @@ export function pickNextDailyArticleTopic(
           `Common Mistakes in ${brand.industryLabel} and How to Avoid Them`,
           `${brand.industryLabel} Roadmap & Career Skills Guide`,
         ];
+}
 
+export function pickNextDailyArticleTopic(
+  brand: BrandProfile,
+  existingArticles: readonly Pick<BrandArticle, 'title' | 'slug' | 'targetKeyword' | 'createdAt'>[],
+): string {
+  const pool = dailyArticleTopicPool(brand);
   const usedSlugs = new Set(
     existingArticles.flatMap((a) => [toSlug(a.title), toSlug(a.slug), toSlug(a.targetKeyword)]).filter(Boolean),
   );

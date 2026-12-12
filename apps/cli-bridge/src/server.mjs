@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { WRITER_TOKEN_PATH } from './nightly-articles.mjs';
+import { PC_HOURS_NOTE, insidePcHours, nextPcWindowStart } from './pcHours.mjs';
 import {
   APP_ROOT,
   CANVA_CATALOG_PATH,
@@ -134,6 +135,8 @@ export function createCliBridgeServer(deps = {}) {
   const usedTemplatesPath = deps.usedTemplatesPath ?? CANVA_USED_TEMPLATES_PATH;
   // Fix 53: where the PC daily writer's token is kept (git-ignored), handed over by the app's Settings.
   const writerTokenPath = deps.writerTokenPath ?? WRITER_TOKEN_PATH;
+  // Fix 55: the clock for PC hours (tests set it).
+  const now = typeof deps.now === 'function' ? deps.now : () => new Date();
   const checkCanvaPack =
     deps.validateCanvaPackManifest ??
     ((pack, currentDir = '') =>
@@ -601,6 +604,16 @@ export function createCliBridgeServer(deps = {}) {
         // Fix 47: the Local Poster is NERDIT's article poster. It posts NerdIT articles only, so other brands are refused.
         if (String(body.websiteCmsType || '').trim() !== 'nerdit_firestore') {
           sendJson(res, 409, { ok: false, error: 'The Local Poster posts NerdIT articles only (website type NERDIT).' });
+          return;
+        }
+        // Fix 55: an automatic start outside PC hours stays queued; the poster's own 11:00 run posts pending articles.
+        if (String(body.trigger || '') === 'auto' && !insidePcHours(now())) {
+          sendJson(res, 409, {
+            ok: false,
+            queued: true,
+            startsAt: nextPcWindowStart(now()).toISOString(),
+            error: `${PC_HOURS_NOTE}: the Local Poster's 11:00 IST run posts it.`,
+          });
           return;
         }
         const posterScript = resolve(

@@ -495,6 +495,8 @@ interface StudioContextValue {
     canonicalUrl?: string;
     brandId?: string;
     brandName?: string;
+    /** Fix 55: 'auto' starts wait for PC hours (11:00-20:00 IST); a press by hand runs at any time. */
+    trigger?: 'auto';
   }) => Promise<{ ok: boolean; message: string }>;
   processDesignRequestWithPc: (requestId: string, onProgress?: (step: string) => void) => Promise<{ title: string }>;
   dismissDesignRequest: (requestId: string) => Promise<void>;
@@ -761,6 +763,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     canonicalUrl?: string;
     brandId?: string;
     brandName?: string;
+    trigger?: 'auto';
   }): Promise<{ ok: boolean; message: string }> {
     if (!cliBridgeOnline || !cliBridgeUrl) {
       throw new Error('Local CLI Bridge is offline. Start npm run cli-bridge on your PC first.');
@@ -776,6 +779,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         ...(input?.canonicalUrl ? { canonicalUrl: input.canonicalUrl } : {}),
         ...(input?.brandId ? { brandId: input.brandId } : {}),
         ...(input?.brandName ? { brandName: input.brandName } : {}),
+        ...(input?.trigger ? { trigger: input.trigger } : {}),
         // The bridge refuses brands whose website is not NERDIT (fix 47).
         websiteCmsType: brands.find((b) => b.id === input?.brandId)?.websiteCms.type ?? '',
       }),
@@ -817,12 +821,16 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         canonicalUrl: art.canonicalUrl,
         brandId: art.brandId,
         brandName: b?.name,
+        trigger: 'auto',
       })
         .then(() => {
           showToast({ message: `Auto-started Local Poster for newly published "${art.title}".` });
         })
-        .catch(() => {
+        .catch((err) => {
           // Non-fatal: manual "Run Local Poster" button remains available.
+          if (err instanceof Error && /PC hours/.test(err.message)) {
+            showToast({ message: `"${art.title}" waits for the Local Poster's 11:00 IST run (PC hours).` });
+          }
         });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -263,6 +263,8 @@ export interface BrandProfile {
   bridgeOfflineMailSentAt?: string;
   /** IST date of the last "someone tried to write while the CLI Bridge was offline" mail (fix 53). */
   bridgeOfflineAlertSentAt?: string;
+  /** Fix 53: what the PC daily writer reported today (IST day key), counted in the 13:00 IST offline mail. */
+  dailyWriterFailure?: { day: string; count: number; error: string };
   /** Rotating topic queue used by the daily auto-article generator (never repeats recent topics). */
   dailyArticleTopics?: string[];
   /** When true, the daily scheduler also prepares 1 daily social post queued as `pending` for Manager approval. */

@@ -18,6 +18,9 @@ import {
 } from '../src/runner.mjs';
 import { createCliBridgeServer, isAllowedBridgeOrigin, resolveSafePackPath } from '../src/server.mjs';
 import { runAllEnabledBrands } from '../src/nightly-articles.mjs';
+import { insidePcHours, nextPcWindowStart } from '../src/pcHours.mjs';
+
+const IST = (hhmm: string, day = '2026-12-12') => new Date(`${day}T${hhmm}:00+05:30`);
 
 describe('Local CLI Bridge', () => {
   const servers: ReturnType<typeof createCliBridgeServer>[] = [];
@@ -531,8 +534,11 @@ describe('PC daily writer (fix 53)', () => {
       fetch: f as never,
       writeArticle: async (brief: { title: string }) => ({ markdown: `# ${brief.title}\n\nbody`, secondaryKeywords: ['a'], provider: 'claude' }),
       saveFiles: () => undefined,
+      now: IST('11:05'),
     });
-    expect(calls.map((c) => c.action)).toEqual(['bridge-daily-plan', 'bridge-save-article', 'bridge-save-article']);
+    // Fix 53: a brand that fails is reported, so the 13:00 offline mail can count it.
+    expect(calls.map((c) => c.action)).toEqual(['bridge-daily-plan', 'bridge-save-article', 'bridge-save-article', 'bridge-writer-failed']);
+    expect(calls[3].body).toMatchObject({ brandId: 'nerdit', error: 'Too short' });
     expect(calls.every((c) => c.token === 'bsw_x')).toBe(true);
     expect(calls[1].body).toMatchObject({ brandId: 'futurevision', title: 'Power BI Roadmap', markdown: '# Power BI Roadmap\n\nbody' });
     expect(out.saved).toEqual(['futurevision']);
@@ -543,5 +549,57 @@ describe('PC daily writer (fix 53)', () => {
     await expect(
       runAllEnabledBrands({ apiUrl: 'https://example.test/brandApi', token: '', fetch: vi.fn() as never, writeArticle: vi.fn(), saveFiles: vi.fn() }),
     ).rejects.toThrow(/Connect PC daily writer/);
+  });
+});
+
+describe('PC hours (fix 55)', () => {
+  const servers: ReturnType<typeof createCliBridgeServer>[] = [];
+  afterEach(async () => {
+    for (const s of servers) await new Promise<void>((resolve) => s.close(() => resolve()));
+    servers.length = 0;
+  });
+
+  it('insidePcHours is false at 10:59 and 20:00, true at 11:00 and 19:59 IST', () => {
+    expect(insidePcHours(IST('10:59'))).toBe(false);
+    expect(insidePcHours(IST('11:00'))).toBe(true);
+    expect(insidePcHours(IST('19:59'))).toBe(true);
+    expect(insidePcHours(IST('20:00'))).toBe(false);
+  });
+
+  it('the article prompt names only the brand\'s own courses from the brief (fix 53)', async () => {
+    const { buildArticleDraftPrompt } = await import('../src/runner.mjs');
+    expect(buildArticleDraftPrompt({ brandName: 'FV', courses: ['Python Pro', 'Power BI'] })).toMatch(/Courses to link[^\n]*Python Pro, Power BI/);
+  });
+
+  it('a job queued at 22:00 IST starts at 11:00 IST the next morning', () => {
+    expect(nextPcWindowStart(IST('22:00')).toISOString()).toBe(IST('11:00', '2026-12-13').toISOString());
+    expect(nextPcWindowStart(IST('09:30')).toISOString()).toBe(IST('11:00').toISOString());
+    expect(nextPcWindowStart(IST('12:00')).toISOString()).toBe(IST('12:00').toISOString());
+  });
+
+  it('the daily writer skips itself outside PC hours unless started by hand', async () => {
+    const f = vi.fn(async () => new Response(JSON.stringify({ ok: true, istDate: '2026-12-12', briefs: [] }), { status: 200 }));
+    const base = { apiUrl: 'https://example.test/brandApi', token: 'bsw_x', fetch: f as never, writeArticle: vi.fn(), saveFiles: vi.fn() };
+    await expect(runAllEnabledBrands({ ...base, now: IST('21:00') })).resolves.toMatchObject({ skipped: expect.stringMatching(/Outside PC hours/) });
+    expect(f).not.toHaveBeenCalled();
+    await expect(runAllEnabledBrands({ ...base, now: IST('21:00'), manual: true })).resolves.toMatchObject({ saved: [], failed: [] });
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it('an automatic Local Poster start outside PC hours stays queued; started by hand at 21:00 it runs', async () => {
+    const runLocalPoster = vi.fn();
+    const server = createCliBridgeServer({ runLocalPoster, now: () => IST('21:00') });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const post = (body: Record<string, unknown>) =>
+      fetch(`${base}/crosspost-article`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const auto = await post({ mode: 'local_poster', websiteCmsType: 'nerdit_firestore', slug: 'a', trigger: 'auto' });
+    expect(auto.status).toBe(409);
+    expect(await auto.json()).toMatchObject({ queued: true, error: expect.stringMatching(/11:00/) });
+    expect(runLocalPoster).not.toHaveBeenCalled();
+    const byHand = await post({ mode: 'local_poster', websiteCmsType: 'nerdit_firestore', slug: 'a' });
+    expect(byHand.status).toBe(200);
+    expect(runLocalPoster).toHaveBeenCalledTimes(1);
   });
 });

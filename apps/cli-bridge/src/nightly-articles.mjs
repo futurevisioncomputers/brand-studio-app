@@ -12,6 +12,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PC_HOURS_NOTE, insidePcHours } from './pcHours.mjs';
 import {
   buildArticleDraftPrompt,
   detectAvailableProviders,
@@ -54,7 +55,11 @@ export function readWriterToken() {
  * The daily run for every brand with the daily article on (fix 53): plan, write, keep a local copy, save to Brand
  * Studio. A brand that fails (short text, already saved) is reported and the others go on.
  */
-export async function runAllEnabledBrands({ apiUrl, token, fetch: f = fetch, writeArticle, saveFiles }) {
+export async function runAllEnabledBrands({ apiUrl, token, fetch: f = fetch, writeArticle, saveFiles, now = new Date(), manual = false }) {
+  // Fix 55: the automatic run works only inside PC hours; a run started by hand (--manual) works at any time.
+  if (!manual && !insidePcHours(now)) {
+    return { skipped: `${PC_HOURS_NOTE}: the daily writer runs from 11:00 IST.`, saved: [], failed: [] };
+  }
   if (!token) {
     throw new Error('No PC writer token. In Brand Studio open Settings → Local LLM CLI Bridge → "Connect PC daily writer".');
   }
@@ -91,6 +96,10 @@ export async function runAllEnabledBrands({ apiUrl, token, fetch: f = fetch, wri
     } catch (err) {
       failed.push({ brandId: brief.brandId, error: err instanceof Error ? err.message : String(err) });
     }
+  }
+  // Fix 53: each failure is reported, so the owner's 13:00 IST mail counts it.
+  for (const item of failed) {
+    await call({ action: 'bridge-writer-failed', brandId: item.brandId, error: item.error.slice(0, 200) }).catch(() => undefined);
   }
   return { istDate: plan.json.istDate, saved, failed };
 }
@@ -186,6 +195,7 @@ async function runAllEnabledFromCli(args) {
   return runAllEnabledBrands({
     apiUrl: String(args['api-url'] || process.env.BRAND_STUDIO_API_URL || DEFAULT_BRAND_API),
     token: readWriterToken(),
+    manual: Boolean(args.manual),
     writeArticle: async (brief) => {
       const raw = await executeLocalCliPrompt(provider, buildArticleDraftPrompt(brief), 180_000);
       const parsed = parseCliJsonResponse(raw);

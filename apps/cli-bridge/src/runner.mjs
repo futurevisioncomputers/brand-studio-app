@@ -256,6 +256,9 @@ export function buildArticleDraftPrompt(input) {
     `Article Type: ${input.kind || 'buying guide'}`,
     `Target SEO Keyword: ${input.targetKeyword || input.title || 'guide'}`,
     `Target Word Count: ${minWords} to ${maxWords} words`,
+    ...(Array.isArray(input.courses) && input.courses.length > 0
+      ? [`Courses to link (this brand's own; never name another brand's): ${input.courses.join(', ')}`]
+      : []),
     '',
     'Editorial & NERDIT Article Illustrator Rules:',
     '- Open with a clear 2-sentence Key Takeaway / Short Answer paragraph (zero hype or generic AI filler).',
