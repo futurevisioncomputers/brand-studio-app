@@ -2025,6 +2025,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           weeklyReportEnabled: input.weeklyReportEnabled,
           dailyDigestEnabled: input.dailyDigestEnabled,
           monthlyReportEnabled: input.monthlyReportEnabled,
+          ...(input.dailyCap ? { dailyCap: input.dailyCap } : {}),
           configured: true,
         }
       : undefined;

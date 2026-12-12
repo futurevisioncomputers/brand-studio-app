@@ -153,6 +153,8 @@ export default function SettingsPage() {
   const [weeklyDigestOn, setWeeklyDigestOn] = useState(true);
   const [dailyDigestOn, setDailyDigestOn] = useState(false);
   const [monthlyReportOn, setMonthlyReportOn] = useState(true);
+  // Fix 31: one daily total across reports, alerts and newsletters (the mailbox blocks above its limit).
+  const [dailyMailCap, setDailyMailCap] = useState('200');
   const [emailSaving, setEmailSaving] = useState(false);
   const [emailTesting, setEmailTesting] = useState(false);
 
@@ -244,6 +246,7 @@ export default function SettingsPage() {
     setWeeklyDigestOn(brand.mailConfig?.weeklyReportEnabled ?? true);
     setDailyDigestOn(brand.mailConfig?.dailyDigestEnabled ?? false);
     setMonthlyReportOn(brand.mailConfig?.monthlyReportEnabled ?? true);
+    setDailyMailCap(String(brand.mailConfig?.dailyCap ?? 200));
     setPaMetaActId(brand.paidAnalytics?.metaAdAccountId ?? '');
     setPaMetaTok('');
     setPaGa4Id(brand.paidAnalytics?.ga4PropertyId ?? '');
@@ -404,6 +407,7 @@ export default function SettingsPage() {
               weeklyReportEnabled: weeklyDigestOn,
               dailyDigestEnabled: dailyDigestOn,
               monthlyReportEnabled: monthlyReportOn,
+              ...(Number(dailyMailCap) >= 1 ? { dailyCap: Math.min(5000, Math.floor(Number(dailyMailCap))) } : {}),
             }
           : { signatureHtml: signatureHtml.trim() }),
       });
@@ -1610,6 +1614,20 @@ export default function SettingsPage() {
                 className="h-4 w-4 accent-teal-700"
               />
               <span>Send 1st-of-month Full Client ROI Snapshot Report</span>
+            </label>
+            <label className="flex flex-wrap items-center gap-2 pt-1 border-t border-stone-200">
+              <span>Most mails a day</span>
+              <input
+                type="number"
+                min={1}
+                max={5000}
+                value={dailyMailCap}
+                onChange={(e) => setDailyMailCap(e.target.value)}
+                className="w-24 rounded-lg border border-stone-300 bg-white px-2 py-1"
+              />
+              <span className="font-normal text-slate-600">
+                All mail from this brand counts: reports, alerts, tests and newsletters. Newsletters past the limit send the next day.
+              </span>
             </label>
             {emailMode !== 'none' && (
               <label className="flex items-center gap-2 pt-1 border-t border-stone-200">

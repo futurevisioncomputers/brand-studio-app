@@ -883,6 +883,8 @@ export interface ReportEmailInput {
   weeklyReportEnabled?: boolean;
   dailyDigestEnabled?: boolean;
   monthlyReportEnabled?: boolean;
+  /** Fix 31: most mails this brand sends a day across all its mail. */
+  dailyCap?: number;
 }
 
 export async function cloudSaveReportEmailConfig(

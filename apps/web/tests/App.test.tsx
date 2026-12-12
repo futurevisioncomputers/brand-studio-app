@@ -826,6 +826,8 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
     fireEvent.click(screen.getByRole('tab', { name: /Report emails/i }));
     expect(screen.getAllByText(/GoDaddy Domain SMTP/i).length).toBeGreaterThan(0);
+    // Fix 31: one daily total across all of this brand's mail (default 200).
+    expect(screen.getByLabelText(/Most mails a day/i)).toHaveValue(200);
     fireEvent.click(screen.getByRole('tab', { name: /^System$/i }));
     expect(screen.getByText(/NVIDIA NIM Free Key Active/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: /Ads & Tracking/i }));

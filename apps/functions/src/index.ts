@@ -123,14 +123,18 @@ import {
   deliverApprovalReminderEmail,
   deliverArticleCrossPostReportEmail,
   deliverOwnerAlertEmail,
+  dailyMailCapFor,
   deliverReportEmail,
+  parseDailyMailCap,
   dispatchNewsletterToSubscribers,
   subscriberConsentFields,
   evaluatePeriodicSchedulerTasks,
   renderWeeklyDigestEmailHtml,
   runIsolatedMonthlyReports,
   sanitizeEmailSignatureHtml,
+  mailUsageStep,
   sendConfiguredEmail,
+  type MailQuota,
   syncInsightsForPosts,
   type ArticleCrossPostSiteRow,
   type PeriodicSchedulerState,
@@ -920,7 +924,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       const emailCfg = emailSecretSnap.exists ? (emailSecretSnap.data() as ReportEmailSecret) : null;
       const recipients = resolveBrandEmailRecipients(brand, emailCfg);
       const rows = buildArticleCrossPostSiteRows(brand, article);
-      const delivery = await deliverArticleCrossPostReportEmail(brand, article, rows, recipients, emailCfg);
+      const delivery = await deliverArticleCrossPostReportEmail(brand, article, rows, recipients, emailCfg, brandMailQuota(brand));
       if (delivery.status === 'sent') {
         await articleSnap.ref.update({ crossPostReportSentAt: new Date().toISOString() });
       }
@@ -1422,7 +1426,7 @@ export const runScheduledSocialPosts = onSchedule(
               const p = d.data() as SocialPost;
               return { title: p.title, format: p.format, scheduledAt: p.scheduledAt };
             }),
-          });
+          }, brandMailQuota(b));
           if (delivery.status === 'sent') {
             const batch = db().batch();
             for (const d of dueArts) batch.update(d.ref, { approvalReminderSentAt: nowIso });
@@ -1726,6 +1730,8 @@ export const runScheduledSocialPosts = onSchedule(
                 }),
               },
               emailCfg,
+              fetch,
+              { quota: brandMailQuota(b) },
             );
           } catch (err) {
             console.warn(`Weekly digest failed for ${b.id}:`, err instanceof Error ? err.message : err);
@@ -2230,6 +2236,7 @@ async function generateAndPersistMonthlyReport(
       snapshot,
       brand.reportRecipients ?? [],
       emailConfig,
+      brandMailQuota(brand),
     );
     snapshot.emailStatus = delivery.status;
     if (delivery.sentTo.length > 0) snapshot.emailedTo = delivery.sentTo;
@@ -2576,7 +2583,7 @@ async function completeArticleGoLive(
     const recipients = resolveBrandEmailRecipients(brand, emailCfg);
     if (emailCfg && recipients.length > 0) {
       const rows = buildArticleCrossPostSiteRows(brand, article);
-      const delivery = await deliverArticleCrossPostReportEmail(brand, article, rows, recipients, emailCfg);
+      const delivery = await deliverArticleCrossPostReportEmail(brand, article, rows, recipients, emailCfg, brandMailQuota(brand));
       if (delivery.status === 'sent') {
         await articleRef.update({ crossPostReportSentAt: new Date().toISOString() });
       }
@@ -2679,6 +2686,7 @@ async function continueNewsletterCampaigns(deadlineMs: number) {
         {
           alreadySent: new Set(sentSnap.docs.map((d) => d.id)),
           recordSent: (subId, status) => campDoc.ref.collection('sent').doc(subId).set({ status, at: new Date().toISOString() }).then(() => undefined),
+          quota: brandMailQuota(brand),
         },
       );
       const next = { sentCount: camp.sentCount + outcome.sentCount, failedCount: camp.failedCount + outcome.failedCount };
@@ -2687,6 +2695,25 @@ async function continueNewsletterCampaigns(deadlineMs: number) {
       console.warn(`Newsletter chunk failed for ${camp.id}:`, err instanceof Error ? err.message : err);
     }
   }
+}
+
+/**
+ * Fix 31: the brand's daily mail count across reports, alerts, tests and newsletters, kept in `mailUsage/{brandId}`
+ * (Admin SDK only; a new IST day starts at 0). One transaction per message or newsletter chunk.
+ */
+function brandMailQuota(brand: Pick<BrandProfile, 'id' | 'mailConfig'>): MailQuota {
+  const cap = dailyMailCapFor(brand);
+  return async (n, allOrNothing) => {
+    const nowIso = new Date().toISOString();
+    const day = istDayAndTime(nowIso)?.dateKey || nowIso.slice(0, 10);
+    const ref = db().doc(`mailUsage/${brand.id}`);
+    return db().runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const step = mailUsageStep(snap.exists ? (snap.data() as { day: string; count: number }) : undefined, day, n, cap, allOrNothing);
+      if (step.granted > 0) tx.set(ref, { ...step.next, cap, updatedAt: nowIso });
+      return step.granted;
+    });
+  };
 }
 
 /** Fix 53: counts today's PC writer failures on the brand, for the 13:00 IST offline mail. */
@@ -2830,7 +2857,7 @@ async function mailOwnerAlert(brand: BrandProfile, alert: { subject: string; lin
   const emailCfg = emailSnap.exists ? (emailSnap.data() as ReportEmailSecret) : null;
   const recipients = resolveBrandEmailRecipients(brand, emailCfg);
   if (!emailCfg || recipients.length === 0) return false;
-  const delivery = await deliverOwnerAlertEmail(brand, recipients, emailCfg, alert);
+  const delivery = await deliverOwnerAlertEmail(brand, recipients, emailCfg, alert, brandMailQuota(brand));
   if (delivery.status !== 'sent') console.warn(`Owner alert mail for ${brand.id}: ${delivery.status} ${delivery.error || ''}`);
   return delivery.status === 'sent';
 }
@@ -3105,6 +3132,8 @@ export const insightsApi = onRequest(
             ? Boolean(req.body.monthlyReportEnabled)
             : (prevSecret?.monthlyReportEnabled ?? true);
 
+        // Fix 31: the brand's daily total across all its mail ("Most mails a day").
+        const dailyCap = parseDailyMailCap(req.body?.dailyCap, existingBrand.mailConfig?.dailyCap);
         const fromEmailInput = String(req.body?.fromEmail || '').trim();
         const fromNameInput = String(req.body?.fromName || '').trim();
         const replyToInput = String(req.body?.replyTo || '').trim();
@@ -3164,6 +3193,7 @@ export const insightsApi = onRequest(
             weeklyReportEnabled,
             dailyDigestEnabled,
             monthlyReportEnabled,
+            ...(dailyCap ? { dailyCap } : {}),
             configured: true,
           };
         } else if (signatureInput !== undefined) {
@@ -3248,6 +3278,8 @@ export const insightsApi = onRequest(
             }${testSig ? `<div style="margin-top:16px;padding-top:12px;border-top:1px solid #e2e8f0;">${testSig}</div>` : ''}`,
           },
           cfg,
+          fetch,
+          { quota: brandMailQuota(brand) },
         );
         if (delivery.status !== 'sent') {
           throw new HttpError(400, delivery.error || 'Mail delivery failed or channel is not configured yet.');
@@ -3396,6 +3428,7 @@ export const insightsApi = onRequest(
         await campRef.set(campaign);
         const outcome = await dispatchNewsletterToSubscribers(brand, campaign, targetSubs, cfg, NEWSLETTER_UNSUB_URL, fetch, {
           recordSent: (subId, status) => campRef.collection('sent').doc(subId).set({ status, at: new Date().toISOString() }).then(() => undefined),
+          quota: brandMailQuota(brand),
         });
         campaign.sentCount = outcome.sentCount;
         campaign.failedCount = outcome.failedCount;
@@ -3405,9 +3438,11 @@ export const insightsApi = onRequest(
         await brandSnap.ref.set({ mailConfig: { ...(brand.mailConfig ?? {}), lastSentAt: campaign.sentAt } }, { merge: true });
 
         res.status(200).json({
-          ok: outcome.sentCount > 0,
+          ok: outcome.sentCount > 0 || outcome.capped,
           campaign,
-          errors: outcome.errors,
+          errors: outcome.capped
+            ? [...outcome.errors, `Daily mail limit (${dailyMailCapFor(brand)} a day) reached: the rest send automatically tomorrow.`]
+            : outcome.errors,
         });
         return;
       }

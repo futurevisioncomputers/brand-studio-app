@@ -309,6 +309,8 @@ export interface BrandProfile {
     weeklyReportEnabled?: boolean;
     dailyDigestEnabled?: boolean;
     monthlyReportEnabled?: boolean;
+    /** Fix 31: most mails this brand sends a day across reports, alerts and newsletters (default 200). */
+    dailyCap?: number;
     configured?: boolean;
     lastSentAt?: string;
   };
@@ -748,7 +750,7 @@ export interface ReportSnapshot {
   bestTimeSlot: string | null;
   recommendationNote: string;
   topPosts: ReportTopPost[];
-  emailStatus?: 'not_configured' | 'sent' | 'failed';
+  emailStatus?: 'not_configured' | 'sent' | 'failed' | 'capped';
   emailedTo?: string[];
 }
 

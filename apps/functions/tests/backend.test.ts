@@ -885,6 +885,7 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
         endpointUrl: 'https://hooks.brandstudio.test/monthly-report',
         updatedAt: '2026-12-09T11:00:00Z',
       },
+      null,
       mockFetch,
     );
     expect(delivery.status).toBe('sent');
@@ -2088,6 +2089,7 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
         sentPayloads.push(JSON.parse(String(init?.body || '{}')));
         return new Response(JSON.stringify({ id: 'em-1' }), { status: 200 });
       }) as typeof fetch,
+      { quota: null },
     );
     expect(nlOut.sentCount).toBe(1);
     expect(sentPayloads[0].to).toEqual(['a@example.com']);
@@ -2101,6 +2103,7 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
       { to: ['owner@futurevisioncomputers.com'], subject: 'Test', html: '<p>OK</p>' },
       { mode: 'webhook', endpointUrl: 'https://hook.test/mail', updatedAt: '2026-12-11T00:00:00Z' },
       (async () => new Response('ok', { status: 200 })) as typeof fetch,
+      { quota: null },
     );
     expect(webhookRes.status).toBe('sent');
   });
