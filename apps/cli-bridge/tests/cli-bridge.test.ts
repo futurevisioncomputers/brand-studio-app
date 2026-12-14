@@ -689,7 +689,7 @@ describe('PC daily writer (fix 53)', () => {
 
   it('--all-enabled without a token says how to connect, and writes nothing', async () => {
     await expect(
-      runAllEnabledBrands({ apiUrl: 'https://example.test/brandApi', token: '', fetch: vi.fn() as never, writeArticle: vi.fn(), saveFiles: vi.fn() }),
+      runAllEnabledBrands({ apiUrl: 'https://example.test/brandApi', token: '', fetch: vi.fn() as never, writeArticle: vi.fn(), saveFiles: vi.fn(), now: IST('12:00') }),
     ).rejects.toThrow(/Connect PC daily writer/);
   });
 });
