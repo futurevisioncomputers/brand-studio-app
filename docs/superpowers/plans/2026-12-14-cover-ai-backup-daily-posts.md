@@ -47,6 +47,7 @@
 - **Clothing brands (Akruti, Shaurya) never get a news topic.** Education news is at most 1 day in 7.
 - **Ideas, not copies:** never another account's words, pictures, music or name. A 6-word shared run fails the check. LinkedIn is never fetched; it is the owner's paste only.
 - **Comment DMs reuse `commentAutomation.ts`** (already live; Instagram only). Auto keyword rules are off by default (`autoKeywordRules`); a manual rule always wins. Fixed text, no AI.
+- **Brand playbooks:** every pack job reads `brand-studio-plugin/brands/<brandId>/playbook.md` and `skills/brand-playbook/platforms.md` first, and runs the trend check (Task 10b). Research: `skills/brand-research`.
 - **Never deploy, push or publish without the owner's OK.**
 
 ## Review Focus
@@ -443,6 +444,33 @@ Expected: FAIL.
 - [ ] **Step 5: Commit** with `feat: queue Canva pictures for the 7 old posts`. **Run `--apply` only after the deploy, with the owner's OK.**
 
 ## Part E: Post craft (spec E1–E3)
+
+### Task 10b: Every pack job reads the brand playbook first
+
+**Files:**
+- Modify: `apps/cli-bridge/src/runner.mjs`:
+  - `buildPluginPackJobPrompt` (the post branch, and the cover branch) gets a first step:
+    `0. Use the brand-playbook skill: read brand-studio-plugin/skills/brand-playbook/SKILL.md, brand-studio-plugin/brands/<brandId>/playbook.md and skills/brand-playbook/platforms.md; run its trend check (Reels always).`
+  - The post branch's manifest line asks for `"playbook"`, `"trendUsed"`, `"angle"`, `"hook"` and `"commentKeyword"` on each post.
+- Modify: `apps/cli-bridge/src/runner.mjs` (`validateCanvaPackManifest`): it returns `warnings: string[]`. A post with no `playbook` or no `hook` gives a warning, never a rejection; the design is never re-made.
+- Modify: `apps/cli-bridge/src/pcLink.mjs` (`makeDesignRoutine`, Task 7): it passes those warnings as `craftIssues` (Task 14).
+- Test: `apps/cli-bridge/tests/cli-bridge.test.ts`
+
+**Interfaces:**
+- Produces: `validateCanvaPackManifest(...)` → `{ ok, error?, warnings: string[] }`. Existing callers ignore `warnings`.
+
+- [ ] **Step 1: Write the failing tests**
+  - The prompt for `brandId: 'akruti-sarees'` contains `brands/akruti-sarees/playbook.md` and `platforms.md`.
+  - The cover prompt contains the playbook line too.
+  - A manifest post with no `playbook` → `ok: true` and the warning `Post 1: brand playbook not recorded`.
+- [ ] **Step 2: Run them and see them fail**
+
+Run: `npm test -w apps/cli-bridge`
+Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and see them pass.** Same command. Expected: PASS.
+- [ ] **Step 5: Commit** with `feat(cli-bridge): pack jobs read the brand playbook and trend check first`.
+
 
 ### Task 11: Brand type, angles, comment keyword and craft brief (shared, pure)
 
