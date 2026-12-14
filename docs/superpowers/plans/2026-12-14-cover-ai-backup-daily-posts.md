@@ -48,6 +48,7 @@
 - **Ideas, not copies:** never another account's words, pictures, music or name. A 6-word shared run fails the check. LinkedIn is never fetched; it is the owner's paste only.
 - **Comment DMs reuse `commentAutomation.ts`** (already live; Instagram only). Auto keyword rules are off by default (`autoKeywordRules`); a manual rule always wins. Fixed text, no AI.
 - **Brand playbooks:** every pack job reads `brand-studio-plugin/brands/<brandId>/playbook.md` and `skills/brand-playbook/platforms.md` first, and runs the trend check (Task 10b). Research: `skills/brand-research`.
+- **Post history and comments (Part G):** read-only from the platforms; comment text without names or ids, kept 180 days; backfill in chunks inside the one scheduler job; no picture files stored.
 - **Never deploy, push or publish without the owner's OK.**
 
 ## Review Focus
@@ -753,10 +754,131 @@ Run: `npm run build -w packages/shared && npm test --workspaces && npx tsc --noE
 Expected: PASS, and exit 0.
 - [ ] **Step 5: Commit** with `feat: each daily post's comment keyword gets a DM rule (reuses comment automation)`.
 
+## Part G: Learn from every past post (spec G)
+
+### Task 17: Post history import (backfill in chunks plus a daily refresh)
+
+**Files:**
+- Create: `apps/functions/src/postHistory.ts`
+- Modify: `apps/functions/src/index.ts` (the scheduler: after the insights step, while budget remains, `runPostHistoryStep(brand)` for each brand; the cursor is in `brands/{id}/meta/historyCursor`)
+- Modify: `packages/shared/src/types.ts` (`HistoryPost = { id; brandId; platform; mediaId; type: 'reel'|'carousel'|'image'|'video'|'text'|'pin'; postedAt; captionHead: string; permalink; likes; comments; shares?; saves?; reach?; views?; avgWatchSec?; syncedAt }`)
+- Test: `apps/functions/tests/postHistory.test.ts`
+
+**Interfaces:**
+- Produces:
+  - `fetchIgHistoryPage(secret, after?, deps): Promise<{ items: HistoryPost[]; next?: string }>`:
+    - `/{accountId}/media?fields=id,caption,media_type,media_product_type,timestamp,like_count,comments_count,permalink&limit=50`;
+    - then `/{id}/insights?metric=reach,saved,shares,views,total_interactions` (Reels add `ig_reels_avg_watch_time`);
+    - an insights error keeps the item without those fields.
+  - `fetchFbHistoryPage(secret, after?, deps)`: `/{pageId}/posts?fields=id,message,created_time,permalink_url,shares,reactions.summary(true).limit(0),comments.summary(true).limit(0),attachments{media_type}&limit=50`.
+  - `fetchYtHistoryPage(secret, pageToken?, deps)`: the uploads playlist, then `videos?part=statistics,snippet,contentDetails`.
+  - `fetchPinHistoryPage(secret, bookmark?, deps)`: `/v5/pins` plus `/v5/pins/{id}/analytics` (`IMPRESSION`, `SAVE`, `PIN_CLICK`).
+  - `runPostHistoryStep(brand, deps): Promise<{ written: number; done: boolean }>`:
+    - backfill: one page per connected platform per run, the cursor saved after each page;
+    - once the backfill is done, refresh only posts from the last 60 days, once per IST day;
+    - LinkedIn returns `{ skipped: 'no stats API for personal posts' }`.
+
+- [ ] **Step 1: Write the failing tests** (fake fetch with real-shaped Graph replies)
+  - An IG page of 2 items plus `paging.cursors.after` → 2 `HistoryPost`; the `next` cursor is returned.
+  - An insights error on one item → the item is saved without `reach`.
+  - `captionHead` is cut to 500 characters.
+  - FB reactions and comments come from the `summary.total_count` fields.
+  - **The cursor survives a run that ends early on budget; the next run starts from it and writes no duplicate** (doc id is stable).
+  - After the backfill, only posts from the last 60 days are refreshed.
+  - A brand with no secrets → `{ written: 0, done: true }`, with no calls.
+- [ ] **Step 2: Run them and see them fail**
+
+Run: `npm test -w apps/functions -- tests/postHistory.test.ts`
+Expected: FAIL.
+- [ ] **Step 3: Implement.**
+  - 4 s timeout per call.
+  - Mask tokens in errors.
+  - Stop when 20 s remain in the scheduler budget.
+- [ ] **Step 4: Run the gate**
+
+Run: `npm run build -w packages/shared && npm test --workspaces`
+Expected: PASS.
+- [ ] **Step 5: Commit** with `feat(functions): import every past post and its stats per brand`.
+
+### Task 18: What people ask (comment questions) and who follows us
+
+**Files:**
+- Create: `packages/shared/src/commentSignals.ts`: pure finder
+- Create: `apps/functions/src/audienceData.ts`
+- Modify: `apps/functions/src/index.ts`:
+  - comments for each brand's top 50 history posts, weekly;
+  - audience data monthly;
+  - both inside the scheduler budget.
+- Test: `packages/shared/tests/commentSignals.test.ts`, `apps/functions/tests/audienceData.test.ts`
+
+**Interfaces:**
+- Produces:
+  - `findAskSignals(texts: string[]): { kind: 'price'|'fees'|'size'|'availability'|'batch'|'location'|'catalogue'|'how'|'other_question'; count: number; examples: string[] }[]`:
+    - rules: `?`, `price|rate|kitna|kitne`, `fees|fee`, `size|xl|xxl`, `available|stock`, `batch|timing|kab`, `address|location|kaha`, `catalog|catalogue`, `how|kaise`;
+    - at most 3 examples each, cut to 80 characters;
+    - phone numbers and @handles are removed from the examples.
+  - `fetchCommentTexts(post, secret, deps): Promise<{ text: string; at: string }[]>` (IG `/comments?fields=text,timestamp`, FB `/comments?fields=message,created_time`, YouTube `commentThreads`). **It never stores names, ids or usernames.**
+  - `fetchAudience(brandSecrets, deps): Promise<{ ageGender?; cities?; onlineHours?: number[]; fetchedAt }>`:
+    - IG `/{id}/insights?metric=follower_demographics&period=lifetime&metric_type=total_value&breakdown=age|gender|city`;
+    - IG `online_followers`;
+    - FB `page_fans_city` where allowed.
+  - Saved in `brands/{id}/meta/askSignals` (with comment text older than 180 days dropped) and `brands/{id}/meta/audience`.
+
+- [ ] **Step 1: Write the failing tests**
+  - "Price kitna hai?" → `price`; "fees for python?" → `fees`; "XL available?" → `size` and `availability`.
+  - An example with `+91 98…` or `@name` → those parts removed.
+  - A comment-fetch reply's `from`/`username` fields → not present in the stored rows.
+  - An audience error for a small account (Meta needs 100 or more followers) → `{ fetchedAt }` only, no throw.
+- [ ] **Step 2: Run them and see them fail**
+
+Run: `npm test -w packages/shared && npm test -w apps/functions -- tests/audienceData.test.ts`
+Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run the gate**
+
+Run: `npm run build -w packages/shared && npm test --workspaces`
+Expected: PASS.
+- [ ] **Step 5: Commit** with `feat: what people ask in comments, and who follows us`.
+
+### Task 19: "What our audience likes": the learning report, used everywhere
+
+**Files:**
+- Create: `packages/shared/src/learnFromHistory.ts`
+- Modify: `packages/shared/src/engagement.ts` (`angleStats` also takes history posts, mapped to angle by `hookPatternOf` and type)
+- Modify: `apps/web/src/pages/ReportsPage.tsx` ("What our audience likes", "What people ask", "Best hours")
+- Modify: `apps/functions/scripts/brand-research-data.cjs` (adds `learn` from `postHistory`, plus `askSignals` and `audience`)
+- Modify: `brand-studio-plugin/skills/brand-research/SKILL.md` step 1 (read `learn`, `askSignals` and `audience`; "What people ask" becomes post and article topics)
+- Test: `packages/shared/tests/learnFromHistory.test.ts`
+
+**Interfaces:**
+- Produces: `learnFromHistory(posts: HistoryPost[], opts: { minPosts: 10 }): { enough: boolean; top: HistoryPost[]; bottom: HistoryPost[]; byType; byPattern; byWeekday; byHour; byCaptionLength: {short<120, medium, long>400}; questionLift: number; ctaLift: number; topWords: string[] }`:
+  - the score is Task 12's `engagementScore`, applied to history (reach falls back to views, then to likes + comments when reach is missing, and is flagged);
+  - each group needs 3 or more posts, otherwise it is left out;
+  - `topWords` are words that appear in 3 or more top-20 posts and in no bottom-20 post (stopwords and brand names removed);
+  - `questionLift` is the average score of posts whose caption asks a question ÷ the score of those that don't.
+
+- [ ] **Step 1: Write the failing tests** (a fixture of 30 history posts)
+  - Reels score twice carousels → `byType` is ordered `reel` first.
+  - Fewer than 10 posts → `enough: false`.
+  - A group of 2 posts is left out.
+  - `topWords` excludes "future" and "vision" (the brand name).
+  - Missing reach → the fallback is used and the post is flagged.
+- [ ] **Step 2: Run them and see them fail**
+
+Run: `npm test -w packages/shared`
+Expected: FAIL.
+- [ ] **Step 3: Implement.** Then the Reports page sections (read-only; a "Not enough posts yet" state when `enough` is false).
+- [ ] **Step 4: Run the full gate**
+
+Run: `npm run build -w packages/shared && npm test --workspaces && npx tsc --noEmit -p apps/web`
+Expected: PASS, and exit 0.
+- [ ] **Step 5: Commit** with `feat: learn what our audience likes from every past post`.
+
 ## Finish
 
 - [ ] Full gate: `npm run build -w packages/shared && npm test --workspaces && npx tsc --noEmit -p apps/web`, then `npm run build -w apps/web`.
 - [ ] Restart the "BrandStudio CLI Bridge" task, so the PC loads Tasks 3, 4 and 7.
 - [ ] Owner lists the idea sources per brand (Instagram handles, blog feeds, YouTube channels) in Brand settings. Report the Task 16 permission check result.
+- [ ] Owner connects Akruti's Instagram and Facebook in Brand Settings (nothing is connected).
 - [ ] Ask the owner before push, deploy (`npx firebase deploy --only hosting,functions --project fv-brand-studio`) and `--apply` of Task 10.
 - [ ] First live run is a pilot: one daily post per brand plus one forced AI cover on a test article. Show the owner before letting it run unattended. Turn on comment DMs per brand only with the owner's OK, after the permissions are granted.

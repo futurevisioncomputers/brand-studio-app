@@ -269,3 +269,54 @@ The owner picks idea sources per brand: top institutes, creators, influencers, b
 - **Use:** the craft brief adds the top 3 unused cards: "Use the idea (format, hook pattern, angle). Never their words, pictures, music or name." The PC writer makes a **new** hook in the same pattern for our course or product. Each card is used once.
 - **Copy check:** a caption that shares 6 or more words in a row with a card fails the craft check (E2).
 - **Where the owner sees it:** Brand settings gets "Idea sources" and hashtags. The Reports page gets an "Ideas" list and the LinkedIn paste box.
+
+### G. Learn from every past post (owner, 2026-12-14)
+
+**Why:** the owner wants to learn what the audience needs from what we already posted. Brand Studio holds only 10 posts, and stats for 6 of them (Instagram, Facebook, YouTube only; the last 30 days only). The accounts hold the real history (read-only count, 2026-12-14):
+
+| Brand | Instagram | Facebook | Connected |
+|---|---|---|---|
+| Future Vision | 2,039 posts, 2,840 followers | 500+ posts, 932 followers | FB, IG, LinkedIn, Pinterest, YouTube, Google Business |
+| NerdIT | 154 posts, 6 followers | 133 posts, 6 followers | FB, IG, LinkedIn, Pinterest, YouTube |
+| Shaurya | 160 posts, 209 followers | 132 posts, 41 followers | FB, IG |
+| Akruti | none | none | **nothing connected** (**OWNER**) |
+
+**G1. Post history.** Import every past post per brand into `postHistory/{brandId}_{platform}_{mediaId}`, read-only from the platforms:
+- **Instagram:** `/{ig-id}/media`, with caption, type, product type, time, likes, comments, link. Plus `/insights` per media: reach, saved, shares, views, total interactions, and Reels average watch time.
+- **Facebook:** `/{page}/posts`, with message, time, reactions, comments and shares summary, link. Plus post insights where allowed.
+- **YouTube:** the channel's uploads, with video statistics.
+- **Pinterest:** pins with pin analytics.
+- **LinkedIn:** personal-post stats are not open to our token. Skipped, and marked as such.
+
+How it runs:
+- A one-time backfill runs in chunks inside the one scheduler job: 50 items per run, with a saved cursor, within `SCHEDULER_BUDGET_MS`.
+- After that, a daily refresh covers posts from the last 60 days.
+- Docs are small: no picture files, only the link and the caption's first 500 characters.
+
+**G2. What people say.** Store the comment text from each brand's top 50 posts (IG, FB, YouTube):
+- **Text and time only:** no names, user ids or profile links. It is kept 180 days.
+- A fixed rule finder marks **questions and buying words**: `?`, price, fees, kitna, kab, size, available, batch, catalogue, address and similar. It groups them into "What people ask".
+
+**G3. Who follows us.** Monthly:
+- Instagram `follower_demographics`: age, gender, city.
+- `online_followers`: the hours followers are online.
+- Facebook Page follower insights where allowed.
+
+Stored in `brands/{id}/meta/audience`.
+
+**G4. What our audience likes.** A pure `learnFromHistory` over post history gives, per brand:
+- the top and bottom 20 posts by engagement score;
+- the score by format, hook pattern, weekday and hour, and caption length;
+- whether the post asked a question or had a call to action;
+- the words that show up in top posts but not in bottom ones.
+
+Where it is used:
+- the Reports page ("What our audience likes" and "What people ask");
+- the angle picker (E3: history counts as scored posts);
+- the `brand-research` step 1;
+- the posting time, taken from the best hours.
+
+**Anti-goals:**
+- No personal data of commenters or followers beyond Meta's aggregate numbers.
+- No writes to the platforms.
+- No extra scheduler job.
