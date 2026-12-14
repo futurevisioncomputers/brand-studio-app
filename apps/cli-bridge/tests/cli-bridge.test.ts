@@ -126,6 +126,29 @@ describe('Local CLI Bridge', () => {
     expect(runMock).toHaveBeenCalledTimes(1);
   });
 
+  it('accepts a cover-only pack that names its Canva template in cover.templateId', () => {
+    const tmpMeta = mkdtempSync(join(tmpdir(), 'bs-cover-meta-'));
+    const catalogPath = join(tmpMeta, 'canva-template-catalog.md');
+    const usedPath = join(tmpMeta, 'used-canva-templates.json');
+    try {
+      writeFileSync(
+        catalogPath,
+        [
+          '6. **`DAHdCOVER01`** (16:9 Cover, opened 2026-12-14). **USED** for the FV Blog Cover (job fv-job-1, retired).',
+          '| 2026-12-10 | DAHdOLD0001 | RETIRED template |',
+        ].join('\n'),
+      );
+      const cover = { posts: [], cover: { file: './media/article-cover.png', templateId: 'DAHdCOVER01' } };
+      const ok = validateCanvaPackManifest(cover, catalogPath, usedPath);
+      expect(ok).toMatchObject({ ok: true, templateId: 'DAHdCOVER01' });
+      const old = { posts: [], cover: { file: './media/article-cover.png', templateId: 'DAHdOLD0001' } };
+      expect(validateCanvaPackManifest(old, catalogPath, usedPath).ok).toBe(false);
+      expect(validateCanvaPackManifest({ posts: [], cover: { file: './media/a.png' } }, catalogPath, usedPath).ok).toBe(false);
+    } finally {
+      rmSync(tmpMeta, { recursive: true, force: true });
+    }
+  });
+
   it('loads local Studio plugin pack folders safely while blocking path traversal and old/reused Canva templates', async () => {
     const tmpPack = mkdtempSync(join(tmpdir(), 'bs-pack-'));
     const tmpMeta = mkdtempSync(join(tmpdir(), 'bs-meta-'));
@@ -744,6 +767,7 @@ describe('Path A Canva job prompt (fixes 41, 42)', () => {
     expect(prompt).toMatch(/1600x900/);
     expect(prompt).toMatch(/No social posts/);
     expect(prompt).toContain('"cover":{"file":"./media/article-cover.png"');
+    expect(prompt).toContain('"templateSource":"canva:DA..."');
     expect(prompt).not.toMatch(/Requested Count: \d+ posts/);
   });
 });

@@ -114,7 +114,9 @@ export function validateCanvaPackManifest(
   usedPath = CANVA_USED_TEMPLATES_PATH,
   currentPackDir = '',
 ) {
-  const source = String(pack?.templateSource || '').trim();
+  // A cover-only pack names its template in cover.templateId (fix 42 prompt shape).
+  const coverTid = String(pack?.cover?.templateId || '').trim();
+  const source = String(pack?.templateSource || '').trim() || (coverTid ? `canva:${coverTid.replace(/^canva:/, '')}` : '');
   if (!source || source.toLowerCase().startsWith('local:')) {
     return {
       ok: false,
@@ -138,7 +140,8 @@ export function validateCanvaPackManifest(
     if (matchingLines.length === 0) {
       return `Pack rejected: ${label} Canva template "${tid}" is not logged in canva-template-catalog.md.`;
     }
-    const datedFresh = matchingLines.find((l) => /\b202\d-\d{2}-\d{2}\b/.test(l) && !/\b(RETIRED|OLD)\b/i.test(l));
+    // Only the uppercase RETIRED/OLD markers count: a lowercase "retired" note on a USED row is not one.
+    const datedFresh = matchingLines.find((l) => /\b202\d-\d{2}-\d{2}\b/.test(l) && !/\b(RETIRED|OLD)\b/.test(l));
     if (!datedFresh) {
       return `Pack rejected: ${label} Canva template "${tid}" is an old/undated catalog entry — pick a fresh gallery template and log today's date.`;
     }
@@ -512,7 +515,7 @@ export function buildPluginPackJobPrompt(input) {
       templateRule,
       '3. If the Canva connector or Chrome is unavailable, FAIL with a clear error.',
       '4. Log the Canva template ID (`DA...`) in `canva-template-catalog.md`.',
-      '5. Write `social-pack.json` in Target Output Directory as {"posts":[],"cover":{"file":"./media/article-cover.png","width":1600,"height":900,"templateId":"DA..."}}.',
+      '5. Write `social-pack.json` in Target Output Directory as {"templateSource":"canva:DA...","posts":[],"cover":{"file":"./media/article-cover.png","width":1600,"height":900,"templateId":"DA..."}}.',
       'Return JSON summary: {"ok":true,"packDir":"' + String(input.packDir || '').replace(/\\/g, '\\\\') + '","postsCount":0}',
     ].join('\n');
   }
