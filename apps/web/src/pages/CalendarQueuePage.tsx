@@ -46,6 +46,7 @@ import { InfoTip } from '../components/ui/InfoTip';
 import { ConfirmDialog, EmptyStateCard, SlideOverDrawer } from '../components/ui/StudioControls';
 import { StatusChip, formatHumanSchedule } from '../components/ui/StudioStatus';
 import { useStudio } from '../context/StudioContext';
+import { approveLabel, approvedToast, scheduleLine } from '../utils/postActions';
 import { HELP_TEXT } from '../help/helpText';
 
 type CalendarViewMode = 'list' | 'week' | 'month';
@@ -196,7 +197,7 @@ export default function CalendarQueuePage() {
       showToast({
         message: forceManual
           ? `Approved "${post.title}" for Post by hand.`
-          : `Approved "${post.title}". Scheduled for ${formatHumanSchedule(post.scheduledAt)}.`,
+          : approvedToast(post),
       });
       setSelectedPostId(null);
     } catch (err) {
@@ -683,7 +684,7 @@ export default function CalendarQueuePage() {
                       </h2>
 
                       <p className="text-xs font-semibold text-slate-500">
-                        {formatHumanSchedule(post.scheduledAt)}
+                        {scheduleLine(post)}
                       </p>
                       <p className="text-xs text-slate-500">{`Made ${madeOnLabel(post.createdAt)} · ${madeByLabel(post)}`}</p>
 
@@ -709,9 +710,7 @@ export default function CalendarQueuePage() {
                           <Check className="h-4 w-4" />
                           {approvingId === post.id
                             ? 'Approving…'
-                            : autoManual
-                              ? 'Approve, post by hand'
-                              : 'Approve'}
+                            : approveLabel(post, { manual: Boolean(autoManual), long: false })}
                         </button>
                         <InfoTip
                           helpId={autoManual ? 'calendar.approveManual' : 'calendar.approveAuto'}
@@ -914,7 +913,7 @@ export default function CalendarQueuePage() {
       <SlideOverDrawer
         open={Boolean(selectedPost)}
         title={selectedPost?.title ?? 'Post details'}
-        subtitle={selectedPost ? formatHumanSchedule(selectedPost.scheduledAt) : undefined}
+        subtitle={selectedPost ? scheduleLine(selectedPost) : undefined}
         onClose={() => {
           setSelectedPostId(null);
           setDrawerRescheduleAt('');
@@ -1002,7 +1001,7 @@ export default function CalendarQueuePage() {
                         className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-teal-800"
                       >
                         <Check className="h-4 w-4" />
-                        {autoManual ? 'Approve, post by hand' : 'Approve, posts automatically'}
+                        {approveLabel(selectedPost, { manual: Boolean(autoManual), long: true })}
                       </button>
                       <InfoTip
                         helpId={autoManual ? 'calendar.approveManual' : 'calendar.approveAuto'}
@@ -1039,7 +1038,7 @@ export default function CalendarQueuePage() {
                     </button>
 
                     {moreMenuOpen && (
-                      <div className="studio-animate-in absolute right-0 bottom-full z-20 mb-2 w-64 rounded-2xl border border-stone-200 bg-white p-2 shadow-xl space-y-1 text-sm">
+                      <div className="studio-animate-in absolute left-0 bottom-full z-20 mb-2 w-64 rounded-2xl border border-stone-200 bg-white p-2 shadow-xl space-y-1 text-sm">
                         {canApprove && selectedPost.status === 'pending' && (
                           <button
                             type="button"
