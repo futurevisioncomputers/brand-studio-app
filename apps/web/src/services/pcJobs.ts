@@ -66,3 +66,13 @@ export function pluginPackStartError(
   if (httpStatus >= 400 || !data.ok || !data.jobId) return new Error(data.error || 'Failed to launch plugin pack job.');
   return null;
 }
+
+/**
+ * Fix 53 part 6: how a "make it on the PC" button works here. In a browser on the PC: call the bridge directly.
+ * Elsewhere, with the PC's own signal fresh: queue a job for it (no offline mail). Only a stale signal is "offline".
+ */
+export function pcRoute(localBridgeReachable: boolean, pcSignalFresh: boolean): { route: 'local' | 'queue' | 'offline'; mailOwner: boolean } {
+  if (localBridgeReachable) return { route: 'local', mailOwner: false };
+  if (pcSignalFresh) return { route: 'queue', mailOwner: false };
+  return { route: 'offline', mailOwner: true };
+}

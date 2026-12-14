@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { toIstIsoString } from '@brand-studio/shared';
 import { Layers, RefreshCw, Sparkles, Terminal, X } from 'lucide-react';
 import { useStudio } from '../context/StudioContext';
+import { pcRoute } from '../services/pcJobs';
 import { ScheduleDateTimePicker, istDateKeyOffset } from './ui/DateTimeControls';
 
 export default function AutoGenerateModal({
@@ -15,6 +16,8 @@ export default function AutoGenerateModal({
     visibleBrands,
     activeBrand,
     cliBridgeOnline,
+    pcOnline,
+    queuePcJob,
     checkCliBridge,
     reportBridgeOffline,
     autoGenerateCampaign,
@@ -37,19 +40,36 @@ export default function AutoGenerateModal({
   const [checking, setChecking] = useState(false);
   const [errMsg, setErrMsg] = useState('');
   const alertedRef = useRef(false);
+  // Fix 53 part 6: offline only when the PC's own signal is stale; a phone with the PC on queues a job instead.
+  const route = pcRoute(cliBridgeOnline, pcOnline);
 
   // Someone tried to write while the bridge is offline: the owner gets one mail per brand per day.
   useEffect(() => {
-    if (cliBridgeOnline || !targetBrand || alertedRef.current) return;
+    if (!route.mailOwner || !targetBrand || alertedRef.current) return;
     alertedRef.current = true;
     void reportBridgeOffline(targetBrand.id, 'auto-generate posts and an article').catch(() => undefined);
-  }, [cliBridgeOnline, targetBrand, reportBridgeOffline]);
+  }, [route.mailOwner, targetBrand, reportBridgeOffline]);
 
   if (!targetBrand) return null;
 
   async function handleRun(e: React.FormEvent) {
     e.preventDefault();
-    if (!cliBridgeOnline) return;
+    if (route.route === 'offline') return;
+    if (route.route === 'queue') {
+      // Away from the PC: the PC writes today's article from the queue. Posts are made from Brand Studio on the PC.
+      setBusy(true);
+      setErrMsg('');
+      try {
+        const res = await queuePcJob(targetBrand.id, 'write_article', { title: topicPrompt.trim() });
+        showToast({ message: `${res.message} (today's article; posts are made from Brand Studio on the PC).` });
+        onClose();
+      } catch (err) {
+        setErrMsg(err instanceof Error ? err.message : 'Could not queue the job.');
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     setBusy(true);
     setErrMsg('');
     setStepMsg('');
@@ -186,7 +206,12 @@ export default function AutoGenerateModal({
                 <span>Plugin pack (Canva + Reels)</span>
               </button>
             </div>
-            {!cliBridgeOnline && (
+            {route.route === 'queue' && (
+              <div className="rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs font-semibold text-sky-900">
+                Your PC is on. Run queues today's article for it: it starts within a minute.
+              </div>
+            )}
+            {route.route === 'offline' && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900">
                 <span>
                   The CLI Bridge is offline. It starts by itself when the owner's PC is logged in; ask the owner to turn the PC on.
@@ -245,7 +270,7 @@ export default function AutoGenerateModal({
             </button>
             <button
               type="submit"
-              disabled={busy || !cliBridgeOnline}
+              disabled={busy || route.route === 'offline'}
               className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-5 py-2.5 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-50"
             >
               <Sparkles className="h-4 w-4" />

@@ -1,4 +1,5 @@
 import { useState, type ChangeEvent } from 'react';
+import { pcRoute } from '../services/pcJobs';
 import {
   ARTICLE_SYNDICATION_META,
   MIN_ARTICLE_VISUALS,
@@ -88,6 +89,8 @@ export default function ArticlesPage() {
     uploadMedia,
     addSyndicationLink,
     designRequests,
+    pcOnline,
+    queuePcJob,
   } = useStudio();
   const brand = activeBrand ?? visibleBrands[0];
   const scoped = activeBrand ? articles.filter((a) => a.brandId === activeBrand.id) : articles;
@@ -436,6 +439,10 @@ export default function ArticlesPage() {
         targetKeyword: art.targetKeyword || art.title,
         articleId: art.id,
       });
+      // Fix 53 part 6: away from the PC, with the PC on, the PC claims the cover itself from the queue.
+      if (pcRoute(cliBridgeOnline, pcOnline).route === 'queue') {
+        await queuePcJob(art.brandId, 'cover', { articleId: art.id, title: art.title });
+      }
       showToast({
         message: res.queued
           ? `Queued the Canva cover for "${art.title}".`

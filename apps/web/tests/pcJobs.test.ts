@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CanvaWaitError, PC_JOB_MAX_WAIT_MS, articleCoverRequest, pluginPackStartError, waitForPcJob } from '../src/services/pcJobs';
+import { CanvaWaitError, PC_JOB_MAX_WAIT_MS, pcRoute, articleCoverRequest, pluginPackStartError, waitForPcJob } from '../src/services/pcJobs';
 
 const MIN = 60_000;
 
@@ -66,5 +66,13 @@ describe('wait for Canva (fix 53 part 5)', () => {
     expect(other).not.toBeInstanceOf(CanvaWaitError);
     expect(other?.message).toBe('No Claude CLI');
     expect(pluginPackStartError(202, { ok: true, jobId: 'job-1' })).toBeNull();
+  });
+});
+
+describe('PC-on signal in the app (fix 53 part 6)', () => {
+  it('on the PC: direct; a phone with a fresh PC signal: queue, no offline mail; stale signal: offline + one mail', () => {
+    expect(pcRoute(true, false)).toEqual({ route: 'local', mailOwner: false });
+    expect(pcRoute(false, true)).toEqual({ route: 'queue', mailOwner: false });
+    expect(pcRoute(false, false)).toEqual({ route: 'offline', mailOwner: true });
   });
 });

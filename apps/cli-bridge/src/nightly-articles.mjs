@@ -222,7 +222,7 @@ export async function runNightlyArticlesJob(options = {}) {
   return { provider, outDir, writtenFiles };
 }
 
-async function runAllEnabledFromCli(args) {
+export async function runAllEnabledFromCli(args) {
   const available = detectAvailableProviders();
   const provider = resolveProvider(args.provider || process.env.CLI_PROVIDER, available);
   if (!provider) throw new Error('No local AI CLI found on PATH (install/sign in to codex, claude, or gemini).');

@@ -67,6 +67,8 @@ import {
   cloudApprovePost,
   cloudBridgeOfflineAlert,
   cloudCanvaWaitingAlert,
+  cloudPcBridgeStatus,
+  cloudQueuePcJob,
   cloudCreateBridgeToken,
   cloudBackupMediaToDrive,
   cloudBootstrapFirstAdmin,
@@ -279,6 +281,9 @@ interface StudioContextValue {
   toast: ToastMessage | null;
   editingPostId: string | null;
   cliBridgeOnline: boolean;
+  /** Fix 53 part 6: the PC's own signal is fresh (seen in the last 10 minutes), even if this browser cannot reach it. */
+  pcOnline: boolean;
+  queuePcJob: (brandId: string, type: 'write_article' | 'cover', input: Record<string, string>) => Promise<{ message: string }>;
   cliBridgeUrl: string;
   cliBridgeProvider: string | null;
   cliBridgeAvailableProviders: string[];
@@ -1590,6 +1595,36 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return res.url;
   }
 
+  // Fix 53 part 6: the PC's own on-signal, read through brandApi every 2 minutes.
+  const [pcOnline, setPcOnline] = useState(false);
+  const signalBrandId = activeBrand?.id ?? brands[0]?.id;
+  useEffect(() => {
+    if (!isFirebaseConfigured || !signalBrandId) return;
+    let stopped = false;
+    const read = () =>
+      cloudPcBridgeStatus(signalBrandId)
+        .then((s) => {
+          if (!stopped) setPcOnline(Boolean(s.online));
+        })
+        .catch(() => undefined);
+    void read();
+    const t = window.setInterval(() => void read(), 2 * 60 * 1000);
+    return () => {
+      stopped = true;
+      window.clearInterval(t);
+    };
+  }, [signalBrandId]);
+
+  async function queuePcJob(
+    brandId: string,
+    type: 'write_article' | 'cover',
+    input: Record<string, string>,
+  ): Promise<{ message: string }> {
+    if (!isFirebaseConfigured) return { message: 'Local demo: there is no PC queue.' };
+    const res = await cloudQueuePcJob(brandId, type, input);
+    return { message: res.message || 'Queued: your PC will do this.' };
+  }
+
   async function reportBridgeOffline(brandId: string, what: string): Promise<void> {
     if (!isFirebaseConfigured) return;
     await cloudBridgeOfflineAlert(brandId, what);
@@ -2725,6 +2760,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     if (!cliBridgeOnline || !cliBridgeUrl) return;
     for (const dr of designRequests) {
       if (dr.status !== 'in_progress' || !dr.jobId || activeDesignJobsRef.current.has(dr.id)) continue;
+      // Fix 53 part 6: a queued PC job (pcj-…) is run and finished by the PC itself, not followed from here.
+      if (dr.jobId.startsWith('pcj-')) continue;
       void processDesignRequestWithPc(dr.id, undefined, { resume: true })
         .then((r) => showToast({ message: `Finished "${r.title}" on the PC.` }))
         .catch((err) => showToast({ message: err instanceof Error ? err.message : 'The Canva PC job failed.' }));
@@ -3247,6 +3284,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         showHelpIcons,
         toast,
         cliBridgeOnline,
+        pcOnline,
+        queuePcJob,
         cliBridgeUrl,
         cliBridgeProvider,
         cliBridgeAvailableProviders,

@@ -3,7 +3,8 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { WRITER_TOKEN_PATH } from './nightly-articles.mjs';
+import { DEFAULT_BRAND_API, WRITER_TOKEN_PATH, readWriterToken, runAllEnabledFromCli } from './nightly-articles.mjs';
+import { makeCoverRoutine, makePcCall, startPcLink } from './pcLink.mjs';
 import { PC_HOURS_NOTE, insidePcHours, nextPcWindowStart } from './pcHours.mjs';
 import { createCanvaChecker, runCanvaMcpCheck } from './canvaCheck.mjs';
 import {
@@ -31,6 +32,13 @@ import {
 } from './runner.mjs';
 
 const DEFAULT_PORT = Number(process.env.PORT || 4319);
+const BRIDGE_VERSION = (() => {
+  try {
+    return String(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version || '0.0.0');
+  } catch {
+    return '0.0.0';
+  }
+})();
 const DEFAULT_HOST = process.env.HOST || '127.0.0.1';
 
 const DEFAULT_ALLOWED_ORIGINS = [
@@ -737,5 +745,26 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       `Brand Studio Local CLI Bridge listening on http://${DEFAULT_HOST}:${DEFAULT_PORT} ` +
         `(provider: ${provider ?? 'NONE'}, available: [${available.join(', ')}], zero API keys)`,
     );
+    // Fix 53 part 6: with the PC key saved, the PC reports it is on (every 5 min) and runs queued jobs (every minute).
+    const token = readWriterToken();
+    if (!token) {
+      console.log('No PC key yet: the PC-on signal and the job queue start after "Connect PC daily writer" in Settings.');
+      return;
+    }
+    const call = makePcCall({ apiUrl: String(process.env.BRAND_STUDIO_API_URL || DEFAULT_BRAND_API), token });
+    const localBase = `http://127.0.0.1:${DEFAULT_PORT}`;
+    startPcLink({
+      call,
+      version: BRIDGE_VERSION,
+      providers: () => detectAvailableProviders(),
+      canvaConnected: createCanvaChecker(),
+      routines: {
+        write_article: async () => {
+          const r = await runAllEnabledFromCli({ manual: true });
+          return { saved: (r.saved ?? []).join(',') || 'none', failed: (r.failed ?? []).length, note: r.skipped || '' };
+        },
+        cover: makeCoverRoutine({ call, localBase }),
+      },
+    });
   });
 }

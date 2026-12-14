@@ -92,6 +92,15 @@ import {
 } from './articleLive';
 import { HttpError, requireAction, verifyBearerToken } from './auth';
 import {
+  claimPcJob,
+  cleanHeartbeat,
+  cleanPcJobRequest,
+  pcKeyAllowed,
+  pcSignalFresh,
+  type PcBridgeSignal,
+  type PcJob,
+} from './pcQueue';
+import {
   LOCAL_WRITER,
   bridgeTokenMatches,
   buildLocalDailyArticle,
@@ -343,8 +352,101 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       const secretSnap = await db().doc('systemSecrets/cliBridge').get();
       const tokenHash = String((secretSnap.data() as { tokenHash?: string } | undefined)?.tokenHash || '');
       if (!bridgeTokenMatches(bridgeToken, tokenHash)) throw new HttpError(401, 'PC writer token is not valid.');
+      // Fix 53 part 6: the PC key may call only the PC actions; everything else is refused for it.
+      const pcAction = String(req.body?.action || '');
+      if (!pcKeyAllowed(pcAction)) throw new HttpError(403, 'The PC key may not do this.');
       const nowIso = new Date().toISOString();
       const today = istDayAndTime(nowIso)?.dateKey || nowIso.slice(0, 10);
+
+      if (pcAction === 'bridge-heartbeat') {
+        // Fix 53 part 6: the PC-on signal, every 5 minutes. Online = seenAt under 10 minutes old.
+        await db().doc('system/pcBridge').set(cleanHeartbeat(req.body ?? {}, nowIso));
+        res.status(200).json({ ok: true, seenAt: nowIso });
+        return;
+      }
+
+      if (pcAction === 'pc-jobs-next') {
+        // Fix 53 part 6: claim one job in a transaction, so two bridges asking at once never get the same job.
+        const q = db().collection('pcJobs').where('status', 'in', ['queued', 'running']).orderBy('createdAt').limit(25);
+        const claimed = await db().runTransaction(async (tx) => {
+          const snap = await tx.get(q);
+          const jobs = snap.docs.map((d) => ({ ...(d.data() as Omit<PcJob, 'id'>), id: d.id }));
+          const pick = claimPcJob(jobs, Date.parse(nowIso));
+          if (!pick) return null;
+          if (pick.type === 'cover') {
+            // Never twice: a cover already on the article, or already being made by the app, ends this job unrun.
+            const artSnap = await tx.get(db().doc(`articles/${pick.input.articleId}`));
+            const drRef = db().doc(`designRequests/dr-artcov-${pick.input.articleId}`);
+            const drSnap = await tx.get(drRef);
+            const drStatus = String(drSnap.data()?.status || '');
+            if (!artSnap.exists || artSnap.data()?.coverImageUrl || drStatus === 'in_progress' || drStatus === 'completed') {
+              tx.update(db().doc(`pcJobs/${pick.id}`), { status: 'done', result: { note: 'cover already made or being made' }, finishedAt: nowIso });
+              return null;
+            }
+            if (drSnap.exists) tx.update(drRef, { status: 'in_progress', jobId: pick.id, jobStartedAt: nowIso, updatedAt: nowIso });
+          }
+          tx.update(db().doc(`pcJobs/${pick.id}`), { status: 'running', claimedAt: nowIso });
+          return { ...pick, status: 'running' as const, claimedAt: nowIso };
+        });
+        res.status(200).json({ ok: true, job: claimed });
+        return;
+      }
+
+      if (pcAction === 'pc-job-done') {
+        const jobId = String(req.body?.jobId || '').trim();
+        if (!/^[A-Za-z0-9_-]{4,120}$/.test(jobId)) throw new HttpError(400, 'jobId is required.');
+        const ref = db().doc(`pcJobs/${jobId}`);
+        const error = req.body?.error ? String(req.body.error).replace(/[\r\n<>]+/g, ' ').trim().slice(0, 300) : '';
+        const rawResult = req.body?.result && typeof req.body.result === 'object' ? (req.body.result as Record<string, unknown>) : {};
+        const result: Record<string, string> = {};
+        for (const [k, v] of Object.entries(rawResult).slice(0, 10)) {
+          if (/^[A-Za-z]{1,40}$/.test(k) && (typeof v === 'string' || typeof v === 'number')) result[k] = String(v).slice(0, 500);
+        }
+        const updated = await db().runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists || snap.data()?.status !== 'running') return false;
+          const job = snap.data() as PcJob;
+          // A failed queued cover hands its design request back: to Canva-wait when Canva was the reason.
+          const drRef = job.type === 'cover' && error ? db().doc(`designRequests/dr-artcov-${job.input.articleId}`) : null;
+          const drSnap = drRef ? await tx.get(drRef) : null;
+          tx.update(ref, error ? { status: 'failed', error, finishedAt: nowIso } : { status: 'done', result, finishedAt: nowIso });
+          if (drRef && drSnap?.exists && drSnap.data()?.jobId === jobId) {
+            tx.update(drRef, {
+              status: /canva is not connected/i.test(error) ? 'waiting_for_canva' : 'waiting_for_pc',
+              jobId: FieldValue.delete(),
+              jobStartedAt: FieldValue.delete(),
+              updatedAt: nowIso,
+            });
+          }
+          return true;
+        });
+        if (!updated) throw new HttpError(409, 'That job is not running.');
+        res.status(200).json({ ok: true });
+        return;
+      }
+
+      if (pcAction === 'bridge-attach-cover') {
+        // Fix 53 part 6: a cover made by a queued job, uploaded with bridge-upload-visual, goes on its article.
+        const articleId = String(req.body?.articleId || '').trim();
+        const url = String(req.body?.url || '').trim();
+        if (!/^[A-Za-z0-9_-]{2,120}$/.test(articleId)) throw new HttpError(400, 'articleId is required.');
+        const artRef = db().doc(`articles/${articleId}`);
+        const artSnap = await artRef.get();
+        if (!artSnap.exists) throw new HttpError(404, 'Article not found.');
+        const art = artSnap.data() as BrandArticle;
+        if (!url.startsWith(visualUrlPrefix(getStorage().bucket().name, art.brandId))) {
+          throw new HttpError(400, "The cover must be one of this brand's uploaded visuals.");
+        }
+        if (art.coverImageUrl) {
+          res.status(200).json({ ok: true, attached: false, message: 'The article already has a cover.' });
+          return;
+        }
+        await artRef.update({ coverImageUrl: url, updatedAt: nowIso });
+        const coverReqRef = db().doc(`designRequests/dr-artcov-${articleId}`);
+        if ((await coverReqRef.get()).exists) await coverReqRef.update({ status: 'completed', updatedAt: nowIso });
+        res.status(200).json({ ok: true, attached: true });
+        return;
+      }
 
       if (req.body?.action === 'bridge-daily-plan') {
         const brandsSnap = await db().collection('brands').where('autoGenerateDailyArticle', '==', true).get();
@@ -736,8 +838,73 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       throw new HttpError(410, 'Cloud writing was removed: use the CLI Bridge.');
     }
 
+    if (req.body?.action === 'pc-bridge-status') {
+      // Fix 53 part 6: the app reads the PC's own signal, not whether this browser can reach 127.0.0.1.
+      await requireAction(req.headers.authorization, 'view_reports', brandId);
+      const sig = (await db().doc('system/pcBridge').get()).data() as PcBridgeSignal | undefined;
+      res.status(200).json({
+        ok: true,
+        online: pcSignalFresh(sig?.seenAt),
+        seenAt: sig?.seenAt ?? null,
+        canvaConnected: sig?.canvaConnected === true,
+        providers: sig?.providers ?? [],
+      });
+      return;
+    }
+
+    if (req.body?.action === 'pc-job-create') {
+      // Fix 53 part 6: from a phone or another PC, a button queues a job; the PC claims it with pc-jobs-next.
+      const { user } = await requireAction(req.headers.authorization, 'propose_draft', brandId);
+      let cleaned: ReturnType<typeof cleanPcJobRequest>;
+      try {
+        cleaned = cleanPcJobRequest(String(req.body?.type || ''), req.body?.input);
+      } catch (err) {
+        throw new HttpError(400, err instanceof Error ? err.message : 'Bad PC job.');
+      }
+      // One job per article or design request: the same press twice never makes it twice.
+      const key = cleaned.input.articleId || cleaned.input.requestId;
+      const jobId = key
+        ? `pcj-${cleaned.type}-${key}`.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 120)
+        : `pcj-${cleaned.type}-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
+      const ref = db().doc(`pcJobs/${jobId}`);
+      const nowIso = new Date().toISOString();
+      const job = await db().runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        const prev = snap.data() as PcJob | undefined;
+        if (prev && (prev.status === 'queued' || prev.status === 'running')) return { ...prev, id: jobId };
+        const fresh: Omit<PcJob, 'id'> = {
+          type: cleaned.type,
+          brandId,
+          input: cleaned.input,
+          requestedBy: user.uid,
+          createdAt: nowIso,
+          status: 'queued',
+        };
+        tx.set(ref, fresh);
+        return { ...fresh, id: jobId };
+      });
+      res.status(200).json({ ok: true, job, message: 'Queued: your PC will do this.' });
+      return;
+    }
+
+    if (req.body?.action === 'pc-job-get') {
+      await requireAction(req.headers.authorization, 'view_reports', brandId);
+      const jobId = String(req.body?.jobId || '').trim();
+      if (!/^[A-Za-z0-9_-]{4,120}$/.test(jobId)) throw new HttpError(400, 'jobId is required.');
+      const snap = await db().doc(`pcJobs/${jobId}`).get();
+      if (!snap.exists || snap.data()?.brandId !== brandId) throw new HttpError(404, 'Job not found.');
+      res.status(200).json({ ok: true, job: { ...(snap.data() as Omit<PcJob, 'id'>), id: snap.id } });
+      return;
+    }
+
     if (req.body?.action === 'bridge-offline-alert') {
       const { user } = await requireAction(req.headers.authorization, 'propose_draft', brandId);
+      // Fix 53 part 6: only when the PC's own signal is stale. A phone that cannot reach 127.0.0.1 is not "offline".
+      const pcSig = (await db().doc('system/pcBridge').get()).data() as PcBridgeSignal | undefined;
+      if (pcSignalFresh(pcSig?.seenAt)) {
+        res.status(200).json({ ok: true, sent: false, message: 'The PC is online: the job can be queued.' });
+        return;
+      }
       const what = String(req.body?.what || 'write content').replace(/[\r\n<>]+/g, ' ').trim().slice(0, 80);
       const brandRef = db().doc(`brands/${brandId}`);
       const nowIso = new Date().toISOString();

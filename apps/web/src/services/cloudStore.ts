@@ -1081,6 +1081,22 @@ export async function cloudBackupMediaToDrive(brandId: string): Promise<{
   });
 }
 
+/** Fix 53 part 6: the PC's own on-signal (fresh = seen in the last 10 minutes). */
+export async function cloudPcBridgeStatus(
+  brandId: string,
+): Promise<{ online: boolean; seenAt: string | null; canvaConnected: boolean; providers: string[] }> {
+  return callCloudFunction('brandApi', { action: 'pc-bridge-status', brandId });
+}
+
+/** Fix 53 part 6: queues a job for the PC (it claims it within a minute while on). */
+export async function cloudQueuePcJob(
+  brandId: string,
+  type: 'write_article' | 'write_post' | 'article_visuals' | 'cover' | 'design_request',
+  input: Record<string, string>,
+): Promise<{ job: { id: string; status: string }; message: string }> {
+  return callCloudFunction('brandApi', { action: 'pc-job-create', brandId, type, input });
+}
+
 /** Fix 53 part 5: a design found Canva not connected; the owner gets ONE mail per IST day with the waiting count. */
 export async function cloudCanvaWaitingAlert(brandId: string): Promise<{ sent: boolean; waiting?: number }> {
   return callCloudFunction('brandApi', { action: 'canva-waiting-alert', brandId });

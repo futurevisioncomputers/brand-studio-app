@@ -17,6 +17,7 @@ import {
 } from '../src/runner.mjs';
 import { createCliBridgeServer, isAllowedBridgeOrigin, resolveSafePackPath } from '../src/server.mjs';
 import { parseCanvaMcpStatus } from '../src/canvaCheck.mjs';
+import { runPcJobOnce, sendHeartbeat } from '../src/pcLink.mjs';
 import { runAllEnabledBrands } from '../src/nightly-articles.mjs';
 import { insidePcHours, nextPcWindowStart } from '../src/pcHours.mjs';
 
@@ -785,5 +786,46 @@ describe('wait for Canva (fix 53 part 5)', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       rmSync(tmpPacksRoot, { recursive: true, force: true });
     }
+  });
+});
+
+describe('PC-on signal and job queue (fix 53 part 6)', () => {
+  const fakeCall = (answers: Record<string, unknown>) => {
+    const calls: Record<string, unknown>[] = [];
+    const call = async (body: Record<string, unknown>) => {
+      calls.push(body);
+      return { res: { ok: true, status: 200 }, json: answers[String(body.action)] ?? { ok: true } };
+    };
+    return { call, calls };
+  };
+
+  it('the heartbeat sends the version, the providers and the Canva state, and nothing else', async () => {
+    const { call, calls } = fakeCall({});
+    await sendHeartbeat({ call, providers: () => ['claude', 'codex'], canvaConnected: async () => true, version: '0.1.0' });
+    expect(calls).toEqual([{ action: 'bridge-heartbeat', bridgeVersion: '0.1.0', providers: ['claude', 'codex'], canvaConnected: true }]);
+  });
+
+  it('a claimed job runs its own routine once and is reported done with its result', async () => {
+    const { call, calls } = fakeCall({ 'pc-jobs-next': { ok: true, job: { id: 'pcj-cover-art-1', type: 'cover', brandId: 'futurevision', input: { articleId: 'art-1' } } } });
+    const cover = vi.fn(async () => ({ coverUrl: 'https://x/c.png' }));
+    const ran = await runPcJobOnce({ call, routines: { cover } });
+    expect(ran).toBe('pcj-cover-art-1');
+    expect(cover).toHaveBeenCalledTimes(1);
+    expect(cover.mock.calls[0][0]).toMatchObject({ brandId: 'futurevision', input: { articleId: 'art-1' } });
+    expect(calls.at(-1)).toEqual({ action: 'pc-job-done', jobId: 'pcj-cover-art-1', result: { coverUrl: 'https://x/c.png' } });
+  });
+
+  it('a type with no routine, or a failing routine, is reported as failed; no job means no call', async () => {
+    const unknown = fakeCall({ 'pc-jobs-next': { ok: true, job: { id: 'pcj-x', type: 'write_post', brandId: 'b', input: {} } } });
+    await runPcJobOnce({ call: unknown.call, routines: {} });
+    expect(unknown.calls.at(-1)).toMatchObject({ action: 'pc-job-done', jobId: 'pcj-x', error: expect.stringMatching(/write_post/) });
+
+    const failing = fakeCall({ 'pc-jobs-next': { ok: true, job: { id: 'pcj-y', type: 'cover', brandId: 'b', input: {} } } });
+    await runPcJobOnce({ call: failing.call, routines: { cover: async () => { throw new Error('Canva is not connected'); } } });
+    expect(failing.calls.at(-1)).toMatchObject({ action: 'pc-job-done', jobId: 'pcj-y', error: 'Canva is not connected' });
+
+    const empty = fakeCall({ 'pc-jobs-next': { ok: true, job: null } });
+    expect(await runPcJobOnce({ call: empty.call, routines: {} })).toBeNull();
+    expect(empty.calls).toHaveLength(1);
   });
 });
