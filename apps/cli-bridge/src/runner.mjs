@@ -114,6 +114,17 @@ export function validateCanvaPackManifest(
   usedPath = CANVA_USED_TEMPLATES_PATH,
   currentPackDir = '',
 ) {
+  // Owner 2026-12-14: an AI-made article cover (after 2 Canva fails) is a cover-only pack with no template.
+  // It never carries posts: posts stay Canva-only.
+  if (pack?.maker === 'ai') {
+    const posts = Array.isArray(pack.posts) ? pack.posts : [];
+    if (posts.length > 0) return { ok: false, error: 'Pack rejected: an AI-made pack may hold the article cover only; posts are Canva-only.' };
+    const file = String(pack?.cover?.file || '').trim();
+    if (!file || !existsSync(resolve(currentPackDir || '.', file))) {
+      return { ok: false, error: `Pack rejected: the AI cover file "${file || '(missing)'}" does not exist.` };
+    }
+    return { ok: true, maker: 'ai' };
+  }
   // A cover-only pack names its template in cover.templateId (fix 42 prompt shape).
   const coverTid = String(pack?.cover?.templateId || '').trim();
   const source = String(pack?.templateSource || '').trim() || (coverTid ? `canva:${coverTid.replace(/^canva:/, '')}` : '');
