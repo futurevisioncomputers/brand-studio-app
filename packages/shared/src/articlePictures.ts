@@ -101,7 +101,7 @@ export function coverJobNeeded(
   return !requests.some(
     (r) =>
       r.brandId === article.brandId &&
-      (r.status === 'waiting_for_pc' || r.status === 'in_progress') &&
+      (r.status === 'waiting_for_pc' || r.status === 'waiting_for_canva' || r.status === 'in_progress') &&
       isCoverRequest(r) &&
       (r.articleId ? r.articleId === article.id : coverTitle(r) === title),
   );

@@ -23,6 +23,7 @@ import {
   detectReferrerChannel,
   filterSupportedArticleTargets,
   istDayAndTime,
+  canvaWaitingMail,
   projectPublicBioData,
   toSlug,
   validateArticleAgainstRulebook,
@@ -97,6 +98,7 @@ import {
   dailyArticleCoverRequest,
   checkLocalArticle,
   claimDailyOnce,
+  canvaWaitingMailDue,
   dailyWriterPlan,
   hashBridgeToken,
   localDailyArticleId,
@@ -761,6 +763,32 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       });
       if (!sent) await brandRef.update({ bridgeOfflineAlertSentAt: claim.brand.bridgeOfflineAlertSentAt ?? FieldValue.delete() });
       res.status(200).json({ ok: true, sent, message: sent ? 'The owner was told by mail.' : 'The mail could not be sent.' });
+      return;
+    }
+
+    if (req.body?.action === 'canva-waiting-alert') {
+      // Fix 53 part 5: a Canva job found Canva not connected. ONE mail per IST day, counting every waiting design.
+      await requireAction(req.headers.authorization, 'propose_draft', brandId);
+      const brandSnap = await db().doc(`brands/${brandId}`).get();
+      if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+      const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+      const waitingSnap = await db().collection('designRequests').where('status', '==', 'waiting_for_canva').select().get();
+      const markRef = db().doc('system/canvaWaiting');
+      const nowIso = new Date().toISOString();
+      const due = await db().runTransaction(async (tx) => {
+        const mark = await tx.get(markRef);
+        const prev = mark.exists ? (mark.data()?.mailSentDay as string | undefined) : undefined;
+        const d = canvaWaitingMailDue(prev, waitingSnap.size, nowIso);
+        if (d.send) tx.set(markRef, { mailSentDay: d.dayKey, waitingCount: waitingSnap.size, updatedAt: nowIso }, { merge: true });
+        return { ...d, prev };
+      });
+      if (!due.send) {
+        res.status(200).json({ ok: true, sent: false, waiting: waitingSnap.size, message: 'The owner was already told today.' });
+        return;
+      }
+      const sent = await mailOwnerAlert(brand, canvaWaitingMail(waitingSnap.size));
+      if (!sent) await markRef.set({ mailSentDay: due.prev ?? FieldValue.delete() }, { merge: true });
+      res.status(200).json({ ok: true, sent, waiting: waitingSnap.size });
       return;
     }
 
@@ -3841,8 +3869,8 @@ export const workspaceApi = onRequest(
         await requireAction(req.headers.authorization, 'propose_draft', brandId);
         const requestId = String(req.body?.requestId || '').trim();
         const status = String(req.body?.status || '').trim();
-        if (!requestId || !['waiting_for_pc', 'in_progress', 'completed', 'failed'].includes(status)) {
-          throw new HttpError(400, 'requestId and valid status (waiting_for_pc|in_progress|completed|failed) are required.');
+        if (!requestId || !['waiting_for_pc', 'waiting_for_canva', 'in_progress', 'completed', 'failed'].includes(status)) {
+          throw new HttpError(400, 'requestId and valid status (waiting_for_pc|waiting_for_canva|in_progress|completed|failed) are required.');
         }
         // Fix 40: a running Canva PC job is stored on the request, so a reload resumes it and it is never started twice.
         const jobId = String(req.body?.jobId || '').trim();

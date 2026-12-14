@@ -5,6 +5,7 @@ import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { WRITER_TOKEN_PATH } from './nightly-articles.mjs';
 import { PC_HOURS_NOTE, insidePcHours, nextPcWindowStart } from './pcHours.mjs';
+import { createCanvaChecker, runCanvaMcpCheck } from './canvaCheck.mjs';
 import {
   APP_ROOT,
   CANVA_CATALOG_PATH,
@@ -132,6 +133,8 @@ export function createCliBridgeServer(deps = {}) {
   const runWorkspaceJob = deps.executeWorkspaceCliJob ?? executeWorkspaceCliJob;
   const auditCraft = deps.runNerditCraftAudit ?? runNerditCraftAudit;
   const renderMotions = deps.renderArticleMotions ?? renderArticleMotions;
+  // Fix 53 part 5: a Canva design job runs only when the Canva connector is signed in.
+  const canvaConnected = createCanvaChecker(deps.checkCanvaConnected ?? runCanvaMcpCheck);
 
   /** Fix 53: the article's animated visuals, with one retry (runner.mjs makeArticleVisuals). */
   function makeVisuals(provider, body, markdown, motions, packDir) {
@@ -200,6 +203,12 @@ export function createCliBridgeServer(deps = {}) {
       }
       writeFileSync(writerTokenPath, `${token}\n`, 'utf8');
       sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/canva-status') {
+      // Fix 53 part 5: the app asks this while designs wait for Canva (answer kept for 4 minutes).
+      sendJson(res, 200, { ok: true, canvaConnected: await canvaConnected() });
       return;
     }
 
@@ -420,6 +429,16 @@ export function createCliBridgeServer(deps = {}) {
           sendJson(res, 503, {
             ok: false,
             error: 'Path A Canva jobs require Claude CLI (`claude`) with Canva + Chrome connectors.',
+          });
+          return;
+        }
+        // Fix 53 part 5: check Canva first (fresh, no cache). Not connected: no job, no folder, no work; the
+        // design waits for Canva. It never falls back to another maker and does not use fix 40's 45 minutes.
+        if (!(await canvaConnected({ force: true }))) {
+          sendJson(res, 409, {
+            ok: false,
+            waitingForCanva: true,
+            error: 'Canva is not connected on the PC. The design waits and is made once Canva is signed in.',
           });
           return;
         }

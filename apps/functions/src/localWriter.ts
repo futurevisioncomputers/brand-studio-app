@@ -265,3 +265,13 @@ export function claimDailyOnce(lastDayKey: string | undefined, nowIso: string): 
   const dayKey = istKey(nowIso);
   return { claim: lastDayKey !== dayKey, dayKey };
 }
+
+/** Fix 53 part 5: the owner gets ONE mail per IST day while designs wait for Canva, and none when nothing waits. */
+export function canvaWaitingMailDue(
+  lastDayKey: string | undefined,
+  waitingCount: number,
+  nowIso: string,
+): { send: boolean; dayKey: string } {
+  const c = claimDailyOnce(lastDayKey, nowIso);
+  return { send: waitingCount > 0 && c.claim, dayKey: c.dayKey };
+}

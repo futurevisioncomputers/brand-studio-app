@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +16,7 @@ import {
   validateCanvaPackManifest,
 } from '../src/runner.mjs';
 import { createCliBridgeServer, isAllowedBridgeOrigin, resolveSafePackPath } from '../src/server.mjs';
+import { parseCanvaMcpStatus } from '../src/canvaCheck.mjs';
 import { runAllEnabledBrands } from '../src/nightly-articles.mjs';
 import { insidePcHours, nextPcWindowStart } from '../src/pcHours.mjs';
 
@@ -267,6 +268,7 @@ describe('Local CLI Bridge', () => {
         detectAvailableProviders: () => ['claude'],
         resolveProvider: () => 'claude',
         resolvePathAProvider: () => 'claude',
+        checkCanvaConnected: async () => true,
         packsRoot: tmpPacksRoot,
         jobsDir,
         canvaCatalogPath: catalogPath,
@@ -737,5 +739,51 @@ describe('Path A Canva job prompt (fixes 41, 42)', () => {
     expect(prompt).toMatch(/No social posts/);
     expect(prompt).toContain('"cover":{"file":"./media/article-cover.png"');
     expect(prompt).not.toMatch(/Requested Count: \d+ posts/);
+  });
+});
+
+describe('wait for Canva (fix 53 part 5)', () => {
+  it('reads the Canva connector state from `claude mcp list`', () => {
+    const ok = 'claude.ai Canva: https://mcp.canva.com/mcp - \u2714 Connected\nplugin:canva:canva: https://mcp.canva.com/mcp (HTTP) - ! Needs authentication';
+    expect(parseCanvaMcpStatus(ok)).toBe(true);
+    expect(parseCanvaMcpStatus('claude.ai Canva: https://mcp.canva.com/mcp - ! Needs authentication')).toBe(false);
+    expect(parseCanvaMcpStatus('claude.ai Gmail: https://x - \u2714 Connected')).toBe(false);
+    expect(parseCanvaMcpStatus('')).toBe(false);
+  });
+
+  it('a Canva job with Canva not connected stops before any work and answers waitingForCanva', async () => {
+    const tmpPacksRoot = mkdtempSync(join(tmpdir(), 'bs-canva-wait-'));
+    const runJob = vi.fn(async () => '{"ok":true}');
+    const server = createCliBridgeServer({
+      detectAvailableProviders: () => ['claude'],
+      resolveProvider: () => 'claude',
+      resolvePathAProvider: () => 'claude',
+      checkCanvaConnected: async () => false,
+      packsRoot: tmpPacksRoot,
+      jobsDir: join(tmpPacksRoot, '.jobs'),
+      executeWorkspaceCliJob: runJob,
+    });
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const res = await fetch(`${base}/generate-plugin-pack`, {
+        method: 'POST',
+        headers: { Origin: 'https://fv-brand-studio.web.app', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brandId: 'futurevision', topicPrompt: 'Cover', postCount: 1, coverOnly: true }),
+      });
+      const data = (await res.json()) as { ok: boolean; waitingForCanva?: boolean; error?: string };
+      expect(res.status).toBe(409);
+      expect(data.ok).toBe(false);
+      expect(data.waitingForCanva).toBe(true);
+      expect(data.error).toMatch(/Canva is not connected on the PC/);
+      expect(runJob).not.toHaveBeenCalled();
+      expect(readdirSync(tmpPacksRoot).filter((f) => f !== '.jobs')).toEqual([]);
+
+      const st = await fetch(`${base}/canva-status`, { headers: { Origin: 'https://fv-brand-studio.web.app' } });
+      expect(await st.json()).toMatchObject({ ok: true, canvaConnected: false });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(tmpPacksRoot, { recursive: true, force: true });
+    }
   });
 });

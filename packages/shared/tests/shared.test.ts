@@ -48,6 +48,10 @@ import {
   toSlug,
   validateArticleAgainstRulebook,
   validateSocialPost,
+  canvaWaitingMail,
+  coverJobNeeded,
+  nextCanvaWaitingJob,
+  type DesignRequest,
   type UserProfile,
 } from '../src/index';
 
@@ -907,5 +911,46 @@ describe('article pictures (fix 53)', () => {
     ];
     expect(coverTargetArticleId(legacy, list)).toBe('art-3');
     expect(coverTargetArticleId(legacy, [])).toBeUndefined();
+  });
+});
+
+describe('wait for Canva (fix 53 part 5)', () => {
+  const req = (id: string, status: DesignRequest['status'], createdAt: string, extra: Partial<DesignRequest> = {}): DesignRequest => ({
+    id,
+    brandId: 'futurevision',
+    topic: `Topic ${id}`,
+    format: 'feed',
+    status,
+    source: 'auto_generate',
+    createdBy: 'test',
+    createdAt,
+    updatedAt: createdAt,
+    ...extra,
+  }) as DesignRequest;
+  const istAt = (hhmm: string) => new Date(`2026-12-14T${hhmm}:00+05:30`);
+
+  it('the oldest waiting design runs first, one at a time, only inside PC hours', () => {
+    const list = [
+      req('b', 'waiting_for_canva', '2026-12-13T10:00:00Z'),
+      req('a', 'waiting_for_canva', '2026-12-12T10:00:00Z'),
+      req('c', 'waiting_for_pc', '2026-12-11T10:00:00Z'),
+    ];
+    expect(nextCanvaWaitingJob(list, istAt('12:00'))?.id).toBe('a');
+    expect(nextCanvaWaitingJob(list, istAt('10:30'))).toBeNull();
+    expect(nextCanvaWaitingJob(list, istAt('20:00'))).toBeNull();
+    // never a second job while one already runs on the PC
+    expect(nextCanvaWaitingJob([...list, req('d', 'in_progress', '2026-12-14T05:00:00Z', { jobId: 'job-1' })], istAt('12:00'))).toBeNull();
+    expect(nextCanvaWaitingJob([req('x', 'completed', '2026-12-10T10:00:00Z')], istAt('12:00'))).toBeNull();
+  });
+
+  it('a cover waiting for Canva counts as queued: no second cover job', () => {
+    const waiting = req('dr-artcov-art-1', 'waiting_for_canva', '2026-12-13T10:00:00Z', { kind: 'article_cover', articleId: 'art-1' });
+    expect(coverJobNeeded({ id: 'art-1', brandId: 'futurevision', title: 'T' }, [waiting])).toBe(false);
+  });
+
+  it('the owner mail names how many designs wait', () => {
+    const mail = canvaWaitingMail(3);
+    expect(mail.lines.join(' ')).toContain('Canva is not connected on the PC. 3 designs are waiting. Sign in to Canva and they will be made.');
+    expect(canvaWaitingMail(1).lines.join(' ')).toContain('1 design is waiting.');
   });
 });

@@ -7,6 +7,7 @@ import {
   checkLocalArticle,
   dailyArticleCoverRequest,
   claimDailyOnce,
+  canvaWaitingMailDue,
   dailyWriterPlan,
   hashBridgeToken,
   isTemplateArticleBody,
@@ -231,5 +232,20 @@ describe('daily writer topics, sheet briefs and failure counts (fix 53)', () => 
     expect(text).toMatch(/the PC or the CLI Bridge was offline/);
     expect(text).toMatch(/tried 2 times.*Too short/);
     expect(offlineMailLines(brand(), { day: '2026-12-11', count: 1, error: 'yesterday' }, AFTERNOON).join('\n')).not.toMatch(/yesterday/);
+  });
+});
+
+describe('wait for Canva mail (fix 53 part 5)', () => {
+  it('one mail per IST day while designs wait, none the second time, none when nothing waits', () => {
+    const first = canvaWaitingMailDue(undefined, 2, AFTERNOON);
+    expect(first).toEqual({ send: true, dayKey: '2026-12-12' });
+    expect(canvaWaitingMailDue(first.dayKey, 3, AFTERNOON).send).toBe(false);
+    expect(canvaWaitingMailDue(first.dayKey, 3, '2026-12-13T06:00:00.000Z').send).toBe(true);
+    expect(canvaWaitingMailDue(undefined, 0, AFTERNOON).send).toBe(false);
+  });
+
+  it('update-design-request accepts waiting_for_canva', async () => {
+    const src = (await import('node:fs')).readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+    expect(src).toMatch(/\['waiting_for_pc', 'waiting_for_canva', 'in_progress', 'completed', 'failed'\]/);
   });
 });

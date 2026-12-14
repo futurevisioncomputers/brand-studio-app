@@ -48,3 +48,21 @@ export function articleCoverRequest(
 ): DesignRequest {
   return sharedArticleCoverRequest(brand.id, article, uid, nowIso);
 }
+
+/** Fix 53 part 5: Canva was not connected on the PC; the design waits (`waiting_for_canva`) and nothing was made. */
+export class CanvaWaitError extends Error {
+  constructor(message = 'Canva is not connected on the PC. The design waits and is made once Canva is signed in.') {
+    super(message);
+    this.name = 'CanvaWaitError';
+  }
+}
+
+/** The error for a /generate-plugin-pack start answer, or null when the job started. */
+export function pluginPackStartError(
+  httpStatus: number,
+  data: { ok?: boolean; jobId?: string; error?: string; waitingForCanva?: boolean },
+): Error | null {
+  if (data.waitingForCanva) return new CanvaWaitError(data.error || undefined);
+  if (httpStatus >= 400 || !data.ok || !data.jobId) return new Error(data.error || 'Failed to launch plugin pack job.');
+  return null;
+}

@@ -799,8 +799,9 @@ export interface DesignRequest {
     facebookText: string;
     linkedinText: string;
   };
-  /** in_progress (fix 40): a Canva PC job runs for it now (jobId), so it cannot be started twice. */
-  status: 'waiting_for_pc' | 'in_progress' | 'completed' | 'failed';
+  /** in_progress (fix 40): a Canva PC job runs for it now (jobId), so it cannot be started twice.
+   * waiting_for_canva (fix 53): Canva was not connected on the PC; no work was done; it runs once when Canva connects. */
+  status: 'waiting_for_pc' | 'waiting_for_canva' | 'in_progress' | 'completed' | 'failed';
   jobId?: string;
   jobStartedAt?: string;
   /** Fix 42: an article cover is a cover-only job (one 16:9 1600x900 export, no post), attached by articleId. */

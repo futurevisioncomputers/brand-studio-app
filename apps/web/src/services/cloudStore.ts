@@ -1081,6 +1081,11 @@ export async function cloudBackupMediaToDrive(brandId: string): Promise<{
   });
 }
 
+/** Fix 53 part 5: a design found Canva not connected; the owner gets ONE mail per IST day with the waiting count. */
+export async function cloudCanvaWaitingAlert(brandId: string): Promise<{ sent: boolean; waiting?: number }> {
+  return callCloudFunction('brandApi', { action: 'canva-waiting-alert', brandId });
+}
+
 /** Fix 53: tells the owner (one mail per brand per IST day) that someone tried to write while the bridge was offline. */
 export async function cloudBridgeOfflineAlert(brandId: string, what: string): Promise<{ sent: boolean; message: string }> {
   return callCloudFunction('brandApi', { action: 'bridge-offline-alert', brandId, what });
@@ -1100,7 +1105,7 @@ export async function cloudCreateDesignRequest(reqItem: DesignRequest): Promise<
 export async function cloudUpdateDesignRequestStatus(
   brandId: string,
   requestId: string,
-  status: 'waiting_for_pc' | 'in_progress' | 'completed' | 'failed',
+  status: 'waiting_for_pc' | 'waiting_for_canva' | 'in_progress' | 'completed' | 'failed',
   jobId?: string,
 ): Promise<void> {
   await callCloudFunction('workspaceApi', {

@@ -783,6 +783,12 @@ export default function ArticlesPage() {
           // Fix 53: cover + at least 2 animated pictures before approve/publish.
           const picturesReady = articlePicturesReady(art);
           const motionCount = articleMotionCount(art);
+          // Fix 53 part 5: its cover job found Canva not connected; it is made once Canva is signed in.
+          const coverWaitingForCanva =
+            !art.coverImageUrl &&
+            designRequests.some(
+              (r) => r.status === 'waiting_for_canva' && r.kind === 'article_cover' && r.articleId === art.id,
+            );
           const editableCopies = Object.entries(art.syndicationMeta ?? {}).filter(
             ([t, e]) => e?.status === 'posted' && Boolean(e.externalId) && UPDATABLE_TARGETS.includes(t as ArticleSyndicationTarget),
           ).length;
@@ -824,6 +830,11 @@ export default function ArticlesPage() {
                       {!picturesReady && !isLive && art.status !== 'waiting_live' && (
                         <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
                           Waiting for pictures
+                        </span>
+                      )}
+                      {coverWaitingForCanva && (
+                        <span className="rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-bold text-violet-900">
+                          Waiting for Canva
                         </span>
                       )}
                       {art.needsWriting && (

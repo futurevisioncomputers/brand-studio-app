@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PC_JOB_MAX_WAIT_MS, articleCoverRequest, waitForPcJob } from '../src/services/pcJobs';
+import { CanvaWaitError, PC_JOB_MAX_WAIT_MS, articleCoverRequest, pluginPackStartError, waitForPcJob } from '../src/services/pcJobs';
 
 const MIN = 60_000;
 
@@ -54,5 +54,17 @@ describe('article cover requests (fix 42)', () => {
     );
     expect(req).toMatchObject({ kind: 'article_cover', articleId: 'art-1', brandId: 'futurevision', status: 'waiting_for_pc' });
     expect(req.captions).toBeUndefined();
+  });
+});
+
+describe('wait for Canva (fix 53 part 5)', () => {
+  it('a 409 waitingForCanva start becomes a CanvaWaitError; other failures stay plain errors', () => {
+    const wait = pluginPackStartError(409, { ok: false, waitingForCanva: true, error: 'Canva is not connected on the PC.' });
+    expect(wait).toBeInstanceOf(CanvaWaitError);
+    expect(wait?.message).toMatch(/Canva is not connected/);
+    const other = pluginPackStartError(503, { ok: false, error: 'No Claude CLI' });
+    expect(other).not.toBeInstanceOf(CanvaWaitError);
+    expect(other?.message).toBe('No Claude CLI');
+    expect(pluginPackStartError(202, { ok: true, jobId: 'job-1' })).toBeNull();
   });
 });

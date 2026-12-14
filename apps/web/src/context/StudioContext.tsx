@@ -56,6 +56,7 @@ import {
   type WebsiteCmsType,
   coverJobNeeded,
   coverTargetArticleId,
+  nextCanvaWaitingJob,
   articlePicturesReady,
   ARTICLE_PICTURES_REFUSAL,
 } from '@brand-studio/shared';
@@ -65,6 +66,7 @@ import {
   cloudAddFestival,
   cloudApprovePost,
   cloudBridgeOfflineAlert,
+  cloudCanvaWaitingAlert,
   cloudCreateBridgeToken,
   cloudBackupMediaToDrive,
   cloudBootstrapFirstAdmin,
@@ -126,7 +128,7 @@ import {
   subscribeToOwnUserProfile,
   uploadBrandMediaToStorage,
 } from '../services/cloudStore';
-import { articleCoverRequest, waitForPcJob } from '../services/pcJobs';
+import { CanvaWaitError, articleCoverRequest, pluginPackStartError, waitForPcJob } from '../services/pcJobs';
 
 export type NavTab =
   | 'dashboard'
@@ -2542,12 +2544,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         ...(opts.coverOnly ? { coverOnly: true, articleTitle: opts.articleTitle || opts.topicPrompt } : {}),
       }),
     });
-    startData = (await startRes.json()) as typeof startData;
-    if (!startRes.ok || !startData.ok || !startData.jobId) {
-      throw new Error(startData.error || 'Failed to launch plugin pack job.');
-    }
+    startData = (await startRes.json().catch(() => ({}))) as typeof startData;
+    // Fix 53 part 5: Canva not connected on the PC = CanvaWaitError; the design waits, nothing else makes it.
+    const startErr = pluginPackStartError(startRes.status, startData);
+    if (startErr) throw startErr;
     jobStartedAt = Date.now();
-    await opts.onJobStarted?.(startData.jobId);
+    await opts.onJobStarted?.(startData.jobId as string);
     }
 
     // Fix 40: wait until the job completes or fails, up to 45 minutes from its start; never load an unfinished pack.
@@ -2683,6 +2685,42 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   // Fix 40: Canva PC jobs this page is already waiting for (pressed here, or resumed after a reload).
   const activeDesignJobsRef = useRef(new Set<string>());
+
+  // Fix 53 part 5: while designs wait for Canva, ask the PC every 5 minutes whether Canva is signed in.
+  // When it is, the oldest waiting design runs (inside PC hours, one at a time); the rest follow as each finishes.
+  const [canvaConnected, setCanvaConnected] = useState<boolean | null>(null);
+  const hasCanvaWaiting = designRequests.some((d) => d.status === 'waiting_for_canva');
+  useEffect(() => {
+    if (!cliBridgeOnline || !cliBridgeUrl || !hasCanvaWaiting) return;
+    const base = cliBridgeUrl.replace(/\/$/, '');
+    let stopped = false;
+    const ask = async () => {
+      try {
+        const r = await fetch(`${base}/canva-status`);
+        const d = (await r.json().catch(() => ({}))) as { canvaConnected?: boolean };
+        if (!stopped) setCanvaConnected(Boolean(d.canvaConnected));
+      } catch {
+        // the bridge is unreachable: keep waiting
+      }
+    };
+    void ask();
+    const t = window.setInterval(() => void ask(), 5 * 60 * 1000);
+    return () => {
+      stopped = true;
+      window.clearInterval(t);
+    };
+  }, [cliBridgeOnline, cliBridgeUrl, hasCanvaWaiting]);
+  useEffect(() => {
+    if (!canvaConnected || !cliBridgeOnline || !cliBridgeUrl || activeDesignJobsRef.current.size > 0) return;
+    const next = nextCanvaWaitingJob(designRequests);
+    if (!next) return;
+    void processDesignRequestWithPc(next.id)
+      .then((r) => showToast({ message: `Canva is connected: made "${r.title}".` }))
+      .catch((err) => {
+        if (!(err instanceof CanvaWaitError)) showToast({ message: err instanceof Error ? err.message : 'The Canva PC job failed.' });
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canvaConnected, designRequests, cliBridgeOnline, cliBridgeUrl]);
   useEffect(() => {
     if (!cliBridgeOnline || !cliBridgeUrl) return;
     for (const dr of designRequests) {
@@ -2696,7 +2734,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   async function setDesignRequestJob(
     reqItem: DesignRequest,
-    status: 'waiting_for_pc' | 'in_progress',
+    status: 'waiting_for_pc' | 'waiting_for_canva' | 'in_progress',
     jobId?: string,
   ): Promise<void> {
     const nowIso = new Date().toISOString();
@@ -2754,7 +2792,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         ...(resumeJob ? { resumeJob } : {}),
       });
     } catch (err) {
-      await setDesignRequestJob(reqItem, 'waiting_for_pc').catch(() => undefined);
+      if (err instanceof CanvaWaitError) {
+        // Fix 53 part 5: no work was done. The design waits for Canva and runs once when Canva connects.
+        setCanvaConnected(false);
+        await setDesignRequestJob(reqItem, 'waiting_for_canva').catch(() => undefined);
+        if (isFirebaseConfigured) void cloudCanvaWaitingAlert(reqItem.brandId).catch(() => undefined);
+      } else {
+        await setDesignRequestJob(reqItem, 'waiting_for_pc').catch(() => undefined);
+      }
       throw err;
     }
     if (isArticleCoverReq && packRes.firstMediaUrl) {
