@@ -28,6 +28,7 @@ import {
   shopifyProductToDraft,
   shouldRouteToManualQueue,
   missingMediaError,
+  coverJobsForDeletedArticle,
   toIstIsoString,
   toSlug,
   type ArticleSyndicationTarget,
@@ -81,6 +82,7 @@ import {
   cloudCreateEnquiry,
   cloudCreatePost,
   cloudDeleteArticle,
+  cloudDeleteDesignRequest,
   cloudDeletePost,
   cloudEmailArticleReport,
   cloudCreateTrackedLink,
@@ -1390,8 +1392,16 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
 
   function deleteArticle(articleId: string) {
+    const victim = articles.find((a) => a.id === articleId);
+    // Owner 2026-12-14: its open cover jobs go with it, so none is left waiting for the PC.
+    const coverJobs = victim ? coverJobsForDeletedArticle(victim, designRequests) : [];
+    const coverIds = new Set(coverJobs.map((r) => r.id));
     setArticles((prev) => prev.filter((a) => a.id !== articleId));
-    runCloud(() => cloudDeleteArticle(articleId));
+    if (coverIds.size) setDesignRequests((prev) => prev.filter((d) => !coverIds.has(d.id)));
+    runCloud(async () => {
+      await cloudDeleteArticle(articleId);
+      for (const id of coverIds) await cloudDeleteDesignRequest(id);
+    });
   }
 
   async function syncArticleStats(brandId: string, articleId?: string): Promise<{ updatedArticles: number }> {

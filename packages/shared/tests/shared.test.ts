@@ -918,6 +918,24 @@ describe('article pictures (fix 53)', () => {
     expect(existingCoverRequest({ id: '', brandId: 'futurevision', title: 'power bi roadmap' }, [req])?.id).toBe('dr-artcov-art-1');
   });
 
+  it('deleting an article finds its open cover jobs to delete with it (owner 2026-12-14)', async () => {
+    const { articleCoverRequest, coverJobsForDeletedArticle } = await import('../src/articlePictures');
+    const req = { ...articleCoverRequest('nerdit', { id: 'art-1', title: 'Agentic AI' }, 'uid-1', NOW), status: 'waiting_for_pc' as const };
+    // an old job saved without articleId: matched by its dr-artcov-<articleId> id
+    const old = { ...req, id: 'dr-artcov-art-1', articleId: undefined };
+    const other = { ...req, id: 'dr-artcov-art-2', articleId: 'art-2' };
+    const running = { ...req, id: 'dr-artcov-art-1b', status: 'in_progress' as const };
+    const done = { ...req, id: 'dr-artcov-art-1c', status: 'completed' as const };
+    const ids = coverJobsForDeletedArticle({ id: 'art-1', brandId: 'nerdit' }, [req, old, other, running, done]).map((r) => r.id);
+    expect(ids).toContain(req.id);
+    expect(ids).toContain('dr-artcov-art-1');
+    expect(ids).not.toContain('dr-artcov-art-2');
+    // a job the PC is running now is left alone (the PC skips it: its article is gone); finished ones too
+    expect(ids).not.toContain('dr-artcov-art-1b');
+    expect(ids).not.toContain('dr-artcov-art-1c');
+    expect(coverJobsForDeletedArticle({ id: 'art-1', brandId: 'futurevision' }, [req])).toEqual([]);
+  });
+
   it('a completed cover job sets coverImageUrl on its article', async () => {
     const { articleCoverRequest, coverTargetArticleId } = await import('../src/articlePictures');
     const req = articleCoverRequest('futurevision', { id: 'art-9', title: 'Old title' }, 'uid-1', NOW);

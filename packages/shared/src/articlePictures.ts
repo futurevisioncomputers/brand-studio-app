@@ -106,6 +106,25 @@ export function existingCoverRequest(
   );
 }
 
+/**
+ * Owner 2026-12-14: the open cover jobs (waiting for the PC or for Canva) of an article being deleted, so they go with
+ * it. Matched by articleId, or by the `dr-artcov-<articleId>` id for jobs saved without one. A job the PC is running
+ * is left alone: the PC skips a cover whose article is gone.
+ */
+export function coverJobsForDeletedArticle(
+  article: { id: string; brandId: string },
+  requests: readonly DesignRequest[],
+): DesignRequest[] {
+  if (!article.id) return [];
+  return requests.filter(
+    (r) =>
+      r.brandId === article.brandId &&
+      (r.status === 'waiting_for_pc' || r.status === 'waiting_for_canva') &&
+      isCoverRequest(r) &&
+      (r.articleId === article.id || r.id === `dr-artcov-${article.id}`),
+  );
+}
+
 /** Fix 53: a new article needs a cover job unless it has a cover or one is already waiting (by id, or by title for one queued while drafting). */
 export function coverJobNeeded(
   article: { id: string; brandId: string; title: string; coverImageUrl?: string },

@@ -12,11 +12,13 @@ export const HEARTBEAT_MS = 5 * 60 * 1000;
 export const JOB_POLL_MS = 60 * 1000;
 
 /** A POST to brandApi with the PC key. */
+// token: a string, or a function read on every call, so a key saved from Settings after the bridge started is used at once.
 export function makePcCall({ apiUrl, token, fetch: f = fetch }) {
   return async (body) => {
+    const key = typeof token === 'function' ? String(token() || '') : token;
     const res = await f(apiUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Brand-Bridge-Token': token },
+      headers: { 'Content-Type': 'application/json', 'X-Brand-Bridge-Token': key },
       body: JSON.stringify(body),
     });
     const json = await res.json().catch(() => ({}));
@@ -24,20 +26,30 @@ export function makePcCall({ apiUrl, token, fetch: f = fetch }) {
   };
 }
 
+/** A refused call (bad PC key, server error) throws, so the caller logs it instead of failing silently. */
+function refused(r, what) {
+  if (r?.res?.ok) return;
+  const status = r?.res?.status ?? '?';
+  throw new Error(`${what} refused (${status}): ${r?.json?.error || 'no reason given'}`);
+}
+
 export async function sendHeartbeat({ call, providers, canvaConnected, version }) {
-  return call({
+  const r = await call({
     action: 'bridge-heartbeat',
     bridgeVersion: version,
     providers: providers(),
     canvaConnected: Boolean(await canvaConnected()),
   });
+  refused(r, 'PC heartbeat');
+  return r;
 }
 
 /** Claims one job and runs it. Returns the job id it ran, or null when there was none. */
 export async function runPcJobOnce({ call, routines }) {
   const next = await call({ action: 'pc-jobs-next' });
+  refused(next, 'PC job poll');
   const job = next.json?.job;
-  if (!next.res.ok || !job || !job.id) return null;
+  if (!job || !job.id) return null;
   const routine = Object.prototype.hasOwnProperty.call(routines, job.type) ? routines[job.type] : undefined;
   if (typeof routine !== 'function') {
     await call({

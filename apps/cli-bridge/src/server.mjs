@@ -751,7 +751,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log('No PC key yet: the PC-on signal and the job queue start after "Connect PC daily writer" in Settings.');
       return;
     }
-    const call = makePcCall({ apiUrl: String(process.env.BRAND_STUDIO_API_URL || DEFAULT_BRAND_API), token });
+    // The key file is read on every call: a new key saved from Settings works without a restart.
+    const call = makePcCall({ apiUrl: String(process.env.BRAND_STUDIO_API_URL || DEFAULT_BRAND_API), token: () => readWriterToken() || token });
     const localBase = `http://127.0.0.1:${DEFAULT_PORT}`;
     startPcLink({
       call,

@@ -18,7 +18,7 @@ import {
 } from '../src/runner.mjs';
 import { createCliBridgeServer, isAllowedBridgeOrigin, resolveSafePackPath } from '../src/server.mjs';
 import { parseCanvaMcpStatus } from '../src/canvaCheck.mjs';
-import { runPcJobOnce, sendHeartbeat } from '../src/pcLink.mjs';
+import { makePcCall, runPcJobOnce, sendHeartbeat } from '../src/pcLink.mjs';
 import { runAllEnabledBrands } from '../src/nightly-articles.mjs';
 import { insidePcHours, nextPcWindowStart } from '../src/pcHours.mjs';
 
@@ -804,6 +804,32 @@ describe('PC-on signal and job queue (fix 53 part 6)', () => {
     const { call, calls } = fakeCall({});
     await sendHeartbeat({ call, providers: () => ['claude', 'codex'], canvaConnected: async () => true, version: '0.1.0' });
     expect(calls).toEqual([{ action: 'bridge-heartbeat', bridgeVersion: '0.1.0', providers: ['claude', 'codex'], canvaConnected: true }]);
+  });
+
+  it('the PC key is read on every call, so a key saved after start works at once (owner 2026-12-14)', async () => {
+    let key = 'bsw_old';
+    const seen: string[] = [];
+    const f = vi.fn(async (_url: string, init: { headers: Record<string, string> }) => {
+      seen.push(init.headers['X-Brand-Bridge-Token']);
+      return { ok: true, status: 200, json: async () => ({ ok: true }) } as unknown as Response;
+    });
+    const call = makePcCall({ apiUrl: 'https://api.test', token: () => key, fetch: f as unknown as typeof fetch });
+    await call({ action: 'bridge-heartbeat' });
+    key = 'bsw_new';
+    await call({ action: 'bridge-heartbeat' });
+    expect(seen).toEqual(['bsw_old', 'bsw_new']);
+    // a plain string still works
+    const fixed = makePcCall({ apiUrl: 'https://api.test', token: 'bsw_fixed', fetch: f as unknown as typeof fetch });
+    await fixed({ action: 'x' });
+    expect(seen.at(-1)).toBe('bsw_fixed');
+  });
+
+  it('a refused heartbeat or job poll throws its reason, so startPcLink logs it (owner 2026-12-14)', async () => {
+    const call = async () => ({ res: { ok: false, status: 403 }, json: { ok: false, error: 'PC writer token is not valid.' } });
+    await expect(sendHeartbeat({ call, providers: () => [], canvaConnected: async () => true, version: '0.1.0' })).rejects.toThrow(
+      'PC writer token is not valid.',
+    );
+    await expect(runPcJobOnce({ call, routines: {} })).rejects.toThrow('PC writer token is not valid.');
   });
 
   it('a claimed job runs its own routine once and is reported done with its result', async () => {

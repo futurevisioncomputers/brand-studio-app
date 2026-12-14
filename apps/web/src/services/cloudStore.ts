@@ -527,6 +527,12 @@ export async function cloudDeleteArticle(articleId: string): Promise<void> {
   await deleteDoc(doc(clients.db, 'articles', articleId));
 }
 
+export async function cloudDeleteDesignRequest(requestId: string): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await deleteDoc(doc(clients.db, 'designRequests', requestId));
+}
+
 export async function cloudSyncArticleStats(
   brandId: string,
   articleId?: string,
