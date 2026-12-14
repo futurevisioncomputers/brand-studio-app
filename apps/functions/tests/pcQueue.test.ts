@@ -6,6 +6,8 @@ import {
   cleanHeartbeat,
   pcKeyAllowed,
   pcSignalFresh,
+  pcOfflineMailDue,
+  pcOfflineMail,
   coverClaimAction,
   coverRequestAfterDone,
   pickAutoCover,
@@ -139,5 +141,34 @@ describe('final review fixes (fix 53 part 6)', () => {
     expect(designStatusChangeAllowed({ status: 'in_progress', jobId: 'pcj-cover-a' }, 'waiting_for_pc', undefined, 'app-1')).toBe(false);
     expect(designStatusChangeAllowed({ status: 'in_progress', jobId: 'job-9' }, 'completed', undefined, 'job-9')).toBe(true);
     expect(designStatusChangeAllowed({ status: 'in_progress', jobId: 'job-9' }, 'failed')).toBe(true);
+  });
+});
+
+describe('helper offline warning mail (owner 2026-12-14)', () => {
+  const at = (day: string, hhmm: string) => new Date(`2026-12-${day}T${hhmm}:00+05:30`).toISOString();
+  const seen = (day: string, hhmm: string) => at(day, hhmm);
+
+  it('sends when the PC has not checked in for 15 minutes during PC hours, once per IST day', () => {
+    expect(pcOfflineMailDue(seen('14', '12:00'), undefined, at('14', '12:20'))).toEqual({ send: true, dayKey: '2026-12-14' });
+    expect(pcOfflineMailDue(undefined, undefined, at('14', '12:20')).send).toBe(true);
+    expect(pcOfflineMailDue(seen('14', '12:00'), '2026-12-14', at('14', '12:20')).send).toBe(false);
+    expect(pcOfflineMailDue(seen('14', '12:00'), '2026-12-13', at('14', '12:20')).send).toBe(true);
+  });
+
+  it('stays quiet while the PC checks in, outside 11:00-20:00 IST, and on Sundays (PC off)', () => {
+    expect(pcOfflineMailDue(seen('14', '12:10'), undefined, at('14', '12:20')).send).toBe(false);
+    expect(pcOfflineMailDue(seen('14', '09:00'), undefined, at('14', '10:59')).send).toBe(false);
+    expect(pcOfflineMailDue(seen('14', '19:00'), undefined, at('14', '20:00')).send).toBe(false);
+    expect(pcOfflineMailDue(seen('12', '19:00'), undefined, at('13', '12:00')).send).toBe(false);
+  });
+
+  it('says when the PC was last seen and that no job is lost', () => {
+    const mail = pcOfflineMail(seen('14', '12:00'));
+    expect(mail.subject).toBe('The Brand Studio helper on the PC is off');
+    const text = mail.lines.join(' ');
+    expect(text).toContain('Last seen 14 Dec 2026, 12:00 pm IST.');
+    expect(text).toContain('No job is lost');
+    expect(text).toContain('BrandStudio CLI Bridge');
+    expect(pcOfflineMail(undefined).lines.join(' ')).toContain('Last seen: never.');
   });
 });

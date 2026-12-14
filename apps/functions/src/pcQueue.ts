@@ -1,4 +1,4 @@
-import { insidePcHoursIst } from '@brand-studio/shared';
+import { insidePcHoursIst, madeOnLabel } from '@brand-studio/shared';
 
 /**
  * Fix 53 part 6: the PC-on signal and the PC job queue.
@@ -198,4 +198,37 @@ export function designStatusChangeAllowed(
   }
   if (st === 'in_progress' && fromJobId && cur.jobId !== fromJobId) return false;
   return true;
+}
+
+/** Owner 2026-12-14: the PC counts as off for the warning mail after 15 minutes without a check-in. */
+export const PC_OFFLINE_MAIL_AFTER_MS = 15 * 60 * 1000;
+
+/**
+ * Owner 2026-12-14: ONE mail per IST day when the PC helper has not checked in for 15 minutes during PC hours
+ * (11:00-20:00 IST). Never on Sunday: the PC is off then.
+ */
+export function pcOfflineMailDue(
+  seenAt: string | undefined,
+  lastDayKey: string | undefined,
+  nowIso: string,
+): { send: boolean; dayKey: string } {
+  const nowMs = Date.parse(nowIso);
+  const ist = new Date(nowMs + 5.5 * 60 * 60 * 1000);
+  const dayKey = ist.toISOString().slice(0, 10);
+  const seenMs = Date.parse(String(seenAt || ''));
+  const quiet = !Number.isFinite(seenMs) || nowMs - seenMs >= PC_OFFLINE_MAIL_AFTER_MS;
+  const send = quiet && insidePcHoursIst(new Date(nowMs)) && ist.getUTCDay() !== 0 && lastDayKey !== dayKey;
+  return { send, dayKey };
+}
+
+export function pcOfflineMail(seenAt: string | undefined): { subject: string; lines: string[] } {
+  const last = Number.isFinite(Date.parse(String(seenAt || ''))) ? `Last seen ${madeOnLabel(seenAt)}.` : 'Last seen: never.';
+  return {
+    subject: 'The Brand Studio helper on the PC is off',
+    lines: [
+      `The PC helper (BrandStudio CLI Bridge) has not checked in for 15 minutes. ${last}`,
+      'No job is lost: designs, covers and articles wait and run when the helper is back. A job that was running starts again within 50 minutes.',
+      'Check that the PC is on and logged in. Windows starts the helper again within 5 minutes; if it does not, run the "BrandStudio CLI Bridge" task in Task Scheduler.',
+    ],
+  };
 }

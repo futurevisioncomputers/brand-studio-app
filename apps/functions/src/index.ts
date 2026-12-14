@@ -102,6 +102,8 @@ import {
   pcJobDocId,
   pcKeyAllowed,
   pcSignalFresh,
+  pcOfflineMail,
+  pcOfflineMailDue,
   pickAutoCover,
   type PcBridgeSignal,
   type PcJob,
@@ -1709,6 +1711,34 @@ export const runScheduledSocialPosts = onSchedule(
         } catch (err) {
           console.warn(`PC writer check failed for ${b.id}:`, err instanceof Error ? err.message : err);
         }
+      }
+    }
+
+    // 2.92 Helper offline (owner 2026-12-14): one mail per IST day when the PC has not checked in for 15 minutes
+    // during PC hours. Sent through the first active brand whose owner mail works.
+    if (Date.now() < startMs + SCHEDULER_BUDGET_MS) {
+      try {
+        const sig = (await db().doc('system/pcBridge').get()).data() as PcBridgeSignal | undefined;
+        const markRef = db().doc('system/pcOfflineMail');
+        const prevDay = (await markRef.get()).data()?.mailSentDay as string | undefined;
+        if (pcOfflineMailDue(sig?.seenAt, prevDay, nowIso).send) {
+          const claimed = await db().runTransaction(async (tx) => {
+            const due = pcOfflineMailDue(sig?.seenAt, (await tx.get(markRef)).data()?.mailSentDay, nowIso);
+            if (due.send) tx.set(markRef, { mailSentDay: due.dayKey, seenAt: sig?.seenAt ?? null, updatedAt: nowIso }, { merge: true });
+            return due.send;
+          });
+          if (claimed) {
+            const activeSnap = await db().collection('brands').where('active', '==', true).get();
+            let sent = false;
+            for (const bd of activeSnap.docs) {
+              sent = await mailOwnerAlert({ id: bd.id, ...(bd.data() as Omit<BrandProfile, 'id'>) }, pcOfflineMail(sig?.seenAt)).catch(() => false);
+              if (sent) break;
+            }
+            if (!sent) await markRef.set({ mailSentDay: prevDay ?? FieldValue.delete() }, { merge: true });
+          }
+        }
+      } catch (err) {
+        console.warn('PC offline check failed:', err instanceof Error ? err.message : err);
       }
     }
 
