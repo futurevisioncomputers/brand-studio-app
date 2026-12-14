@@ -173,3 +173,93 @@ A new daily post is a **carousel** (3–5 slides). This is what the scheduler al
 - The exact cover layout grid, within the rules above.
 - Where seen site items live, if `brands/{id}/meta/siteItems` clashes with existing rules.
 - The NerdIT catalogue source (cheapest read).
+
+---
+
+## Added 2026-12-14 (evening): post quality and ideas from top accounts
+
+**Why:** The owner said posts and Reels look generic. They don't explain the product or course and get no likes or comments. Recent posts prove it:
+- Shaurya (a clothing shop) posted "SGCCI signs 2 Morocco MoUs", which is trade news with no outfit.
+- The NerdIT Reel quoted a US jobs statistic.
+- FV's teaser just repeated the article title with "Read full guide".
+
+None had a hook, a reason to comment, or a clear offer. The daily stats sync already saves reach, likes and comments per post (`results.<platform>.insights`). Nothing uses them yet. The owner asked for all 4 points, plus following top accounts' ideas.
+
+**Goals (added):**
+- Every post shows the brand's own product or course.
+- Every post opens with a hook, gives one useful thing, and ends with a comment call to action.
+- Clothing brands never post trade news.
+- The app learns which kinds of posts work.
+- A comment keyword can get an automatic DM.
+- Ideas come from the top posts of accounts the owner picks.
+
+**Anti-goals (added):**
+- Invented facts: student names, results, prices, seat counts or discounts the brand did not give. A post may state a price or batch date only when it comes from the brand's site or brand info.
+- Copying another account's words, pictures, music or name. We take the idea (format, hook pattern, angle), never the content.
+- A second Canva design to fix a caption. Captions can be rewritten; the design is never re-made.
+- Any cloud AI call (fix 53). The cloud picks the angle and builds the brief from fixed text. The PC writes the words.
+
+### E. Post craft
+
+**E1. Brand type and angle.** Each brand is `education` (FV, NerdIT) or `clothing` (Akruti, Shaurya). Set it with a new optional brand field `contentKind`. When it is missing, guess from `industryLabel`: words like saree, cloth, fashion, textile or wear mean clothing.
+
+Each daily post gets one **angle**:
+
+| Type | Angles (in rotation) |
+|---|---|
+| education | `skill_tip` (teach one shortcut, formula or 3 lines of code), `build_this` (what you build in a named course), `mistake` (one common beginner mistake and its fix), `course_offer` (the course: what you learn, length, branches; batch date only if given), `news` (only when tied to a course, at most 1 day in 7) |
+| clothing | `new_arrival` (a site product with its real photo), `which_one` (2–3 designs or colours, "comment 1, 2 or 3"), `occasion_look` (wedding, sangeet or festival look), `fabric_detail` (fabric close-up, drape, care), `reseller` (Akruti only: buying wholesale, minimum order only if given) |
+
+**Topic order by type** (this replaces the pick order in C):
+- **Clothing:** a fresh site product first; then the brand's own topics with a clothing angle. **Never news.**
+- **Education:** a fresh site course first; then a skill or course angle on a catalogue course; news last, and only once a week.
+
+**E2. Post structure.** Every daily request carries a fixed-text **craft brief** for the PC writer:
+1. **Hook:** the first line of the caption and the first Reel frame, within 1.5 s and at most 90 characters, naming a pain or a want.
+2. **One value:** the tip, the build, the product detail.
+3. **Proof:** something real from the site or the brand info (a course module, a product photo, a branch). Never invented.
+4. **Call to action** with a **comment keyword**:
+   - education: "Comment PYTHON for the free roadmap", with the keyword from the course name;
+   - `which_one`: "Comment 1, 2 or 3";
+   - other clothing: "Comment PRICE" (Shaurya) or "Comment CATALOGUE" (Akruti).
+
+Reels use a format that fits the angle: split screen (before and after), a POV, a "which one", or a 3-step tip. Trending audio rules in AGENTS.md stay.
+
+**Checks on the PC:**
+- The caption's first line must pass hook score 50 (`nerdit_craft_bridge.py`, already there).
+- The call to action must contain the keyword.
+- The opener must not be "Read full guide", "Article teaser" or a bare title.
+- A failed check gets **one** caption-only rewrite by the PC writer. If it still fails, the post is saved `pending` with `craftIssues`, and the card shows them. The design is never re-made.
+
+**Product photos:** for `new_arrival`, `fabric_detail` and `reseller`, the request carries the product's real photo URLs (`products.json` `images[].src`, at most 3). The PC downloads them into the pack's reference photos folder, so the Canva design shows the real product.
+
+### E3. Learn from the stats
+
+- `engagementScore = (likes + 2×comments + 3×shares + 3×saves) ÷ max(reach, 1) × 100`, summed over a post's platforms.
+- `angleStats(brandPosts, last 30 days)` gives the average score per angle.
+- The angle pick rotates to the least recently used angle. Once 2 or more angles have 3 or more scored posts each, every second day uses the best angle instead.
+- The Monday digest mail gets a "What worked" table (angle, posts, average score, best post link) and the brand's single best post of the week.
+
+### E4. Comment keyword, then an automatic DM
+
+When someone comments the post's keyword on Instagram or Facebook, the app sends them one private reply (DM) with the brand's link:
+- education: the course page;
+- Akruti: the catalogue or site link;
+- Shaurya: its WhatsApp number.
+
+Rules:
+- **Off by default**, with a brand switch: `keywordReplies.enabled`.
+- Needs Meta permissions: `instagram_manage_comments` and `instagram_manage_messages` for Instagram, `pages_messaging` for Facebook. The first build step checks the token. If they are missing, the feature stays off, and the owner is told what to request in App Review.
+- Polling runs inside the one scheduler job, hourly, in PC-independent cloud code.
+- It covers only posts from the last 7 days with a keyword, at most 20 posts per run and 50 replies per brand per day.
+- One reply per comment, ever (`commentReplies/{platform}_{commentId}`).
+- The reply text is fixed brand text, not AI.
+
+### F. Ideas from top accounts (owner, 2026-12-14)
+
+The owner picks, per brand, up to 10 Instagram accounts to learn from: top institutes, creators and saree or fashion shops. Optionally they also pick up to 5 hashtags.
+- **Source:** Instagram Graph API **Business Discovery**, read through our own IG account. It works only for public Business or Creator accounts; others are marked "not readable". Hashtags use `ig_hashtag_search` and `top_media` (Meta limit: 30 hashtags a week).
+- **Once a day per brand**, inside the scheduler: read each account's last 25 posts. Rate each by `(likes + 2×comments) ÷ followers`. Keep the brand's top 20 as **idea cards**: account, link, type (Reel, carousel, picture), the caption's first line, rate and date. Stored in `brands/{id}/meta/ideaBoard`.
+- **Use:** the craft brief adds the top 3 unused idea cards: "Use the idea (format, hook pattern, angle). Never their words, pictures, music or name." Each card is used at most once.
+- **Copy check:** a caption that shares a run of 6 or more words with an idea card's caption fails the craft check (E2).
+- **Where the owner sees it:** Brand settings gets an "Idea accounts" list and a hashtag list. The Reports page gets an "Ideas" list with links.
