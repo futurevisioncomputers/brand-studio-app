@@ -8,6 +8,7 @@ import {
   SEED_POSTS,
   SEED_TRACKED_LINKS,
   SEED_USERS,
+  SOCIAL_PLATFORMS,
   aggregatePostInsights,
   analyzeWebsiteTrackingHtml,
   buildArticleSyndicationKit,
@@ -120,6 +121,14 @@ describe('Brand facts, complete rulebooks, minGapHours, versioning & checklist s
     expect(shaurya.website).toBe('');
     expect(shaurya.handle).toBe('');
     expect(shaurya.websiteCms.type).toBe('none');
+  });
+
+  it('enables all 8 social platforms across all 4 seed brands', () => {
+    for (const brand of SEED_BRANDS) {
+      for (const platform of SOCIAL_PLATFORMS) {
+        expect(brand.creative.rulebook.platforms[platform]?.enabled).toBe(true);
+      }
+    }
   });
 
   it('enforces minGapHours, closed days, daily cap + festival extra slots, and exact time warnings', () => {

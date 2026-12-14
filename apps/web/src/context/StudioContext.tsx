@@ -1060,9 +1060,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           platforms: {
             instagram: { enabled: true, exactTimes: ['19:00'], autoChecks: [], manualChecklist: [] },
             facebook: { enabled: true, exactTimes: ['19:00'], autoChecks: [], manualChecklist: [] },
-            linkedin: { enabled: false, autoChecks: [], manualChecklist: [] },
-            pinterest: { enabled: false, autoChecks: [], manualChecklist: [] },
-            youtube: { enabled: false, autoChecks: [], manualChecklist: [] },
+            linkedin: { enabled: true, exactTimes: ['19:00'], autoChecks: [], manualChecklist: [] },
+            pinterest: { enabled: true, exactTimes: ['19:00'], autoChecks: [], manualChecklist: [] },
+            youtube: { enabled: true, exactTimes: ['19:00'], autoChecks: [], manualChecklist: [] },
+            google_business: { enabled: true, exactTimes: ['19:00'], autoChecks: [], manualChecklist: [] },
+            threads: { enabled: true, exactTimes: ['19:00'], autoChecks: [], manualChecklist: [] },
+            bluesky: { enabled: true, exactTimes: ['19:00'], autoChecks: [], manualChecklist: [] },
           },
           schedule: { timezone: 'Asia/Kolkata', exactTimes: ['19:00'], maxPostsPerDay: 2, festivalExtraSlots: 1, closedDays: [], minGapHours: 6 },
         },
@@ -1082,6 +1085,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         { platform: 'linkedin', connected: false },
         { platform: 'pinterest', connected: false },
         { platform: 'youtube', connected: false },
+        { platform: 'google_business', connected: false },
+        { platform: 'threads', connected: false },
+        { platform: 'bluesky', connected: false },
       ],
     }));
     setActiveBrandId(id);

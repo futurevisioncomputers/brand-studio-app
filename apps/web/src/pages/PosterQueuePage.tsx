@@ -66,7 +66,15 @@ export default function PosterQueuePage() {
         <div className="space-y-6">
           {queue.map((post) => {
             const brand = allBrands.find((b) => b.id === post.brandId);
-            const caption = post.instagramCaption || post.facebookText || post.linkedinText;
+            const caption =
+              post.instagramCaption ||
+              post.facebookText ||
+              post.linkedinText ||
+              post.threadsText ||
+              post.blueskyText ||
+              post.pinterestText ||
+              post.googleBusinessText ||
+              '';
             const checklist =
               post.format === 'reel'
                 ? brand?.creative.rulebook.reels.manualChecklist ?? []
