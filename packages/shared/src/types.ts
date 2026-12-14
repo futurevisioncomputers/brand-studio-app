@@ -502,6 +502,8 @@ export interface BrandArticle {
   researchSources: { url: string; quote: string }[];
   markdown: string;
   coverImageUrl?: string;
+  /** Who made the cover: Canva, or the CLI image AI after two Canva fails (owner 2026-12-14). */
+  coverMaker?: 'canva' | 'ai';
   driveFileId?: string;
   driveWebViewLink?: string;
   canonicalUrl?: string;

@@ -93,13 +93,52 @@ describe('final review fixes (fix 53 part 6)', () => {
   });
 
   it('a finished cover job closes its own request: completed on success, waiting on failure, untouched if not its own', () => {
-    expect(coverRequestAfterDone('pcj-cover-a1', '', { jobId: 'pcj-cover-a1' })).toEqual({ status: 'completed', mailOwner: false });
-    expect(coverRequestAfterDone('pcj-cover-a1', 'Canva is not connected on the PC', { jobId: 'pcj-cover-a1' })).toEqual({
+    expect(coverRequestAfterDone('pcj-cover-a1', '', { jobId: 'pcj-cover-a1' })).toMatchObject({ status: 'completed', mailOwner: false });
+    expect(coverRequestAfterDone('pcj-cover-a1', 'Canva is not connected on the PC', { jobId: 'pcj-cover-a1' })).toMatchObject({
       status: 'waiting_for_canva',
       mailOwner: true,
     });
-    expect(coverRequestAfterDone('pcj-cover-a1', 'boom', { jobId: 'pcj-cover-a1' })).toEqual({ status: 'waiting_for_pc', mailOwner: false });
+    expect(coverRequestAfterDone('pcj-cover-a1', 'boom', { jobId: 'pcj-cover-a1' })).toMatchObject({ status: 'waiting_for_pc', mailOwner: false });
     expect(coverRequestAfterDone('pcj-cover-a1', '', { jobId: 'job-x' })).toBeNull();
+  });
+
+  // Owner 2026-12-14: covers try Canva twice, then the CLI image AI (2 tries), then fail.
+  it('counts a Canva error and switches to AI at the second', () => {
+    const dr = { jobId: 'j1', canvaFails: 1 };
+    expect(coverRequestAfterDone('j1', 'export failed', dr, 'canva')).toMatchObject({ status: 'waiting_for_pc', canvaFails: 2, aiFails: 0 });
+  });
+  it('a Canva success after one fail completes and stops counting', () => {
+    expect(coverRequestAfterDone('j1', '', { jobId: 'j1', canvaFails: 1 }, 'canva')).toMatchObject({ status: 'completed', canvaFails: 1 });
+  });
+  it('fails the request after the second AI error', () => {
+    expect(coverRequestAfterDone('j1', 'codex made no file', { jobId: 'j1', canvaFails: 2, aiFails: 1 }, 'ai')).toMatchObject({ status: 'failed', aiFails: 2 });
+  });
+  it('a "Canva is not connected" error counts as a Canva fail and still mails the owner', () => {
+    expect(coverRequestAfterDone('j1', 'Canva is not connected', { jobId: 'j1', canvaFails: 0 }, 'canva')).toMatchObject({ status: 'waiting_for_canva', mailOwner: true, canvaFails: 1 });
+  });
+  it('picks AI once Canva failed twice, even while Canva is signed out', () => {
+    const r = { id: 'dr-artcov-a1', articleId: 'a1', status: 'waiting_for_pc', createdAt: '2026-12-15T05:00:00Z', brandId: 'futurevision', canvaFails: 2 };
+    const signedOut = { seenAt: '2026-12-15T06:25:00Z', canvaConnected: false };
+    expect(pickAutoCover([r], signedOut as never, Date.parse('2026-12-15T06:30:00Z'))).toEqual({ request: r, maker: 'ai' });
+  });
+  it('while Canva is signed out and fails < 2, returns a tick, not a job', () => {
+    const r = { id: 'dr-artcov-a1', articleId: 'a1', status: 'waiting_for_canva', createdAt: '2026-12-15T05:00:00Z', brandId: 'futurevision', canvaFails: 0 };
+    expect(pickAutoCover([r], { seenAt: '2026-12-15T06:25:00Z', canvaConnected: false } as never, Date.parse('2026-12-15T06:30:00Z'))).toEqual({ tick: r });
+  });
+  it('with Canva on and fails < 2 it picks Canva', () => {
+    const r = { id: 'dr-artcov-a1', articleId: 'a1', status: 'waiting_for_canva', createdAt: '2026-12-15T05:00:00Z', brandId: 'futurevision', canvaFails: 1 };
+    expect(pickAutoCover([r], { seenAt: '2026-12-15T06:25:00Z', canvaConnected: true } as never, Date.parse('2026-12-15T06:30:00Z'))).toEqual({ request: r, maker: 'canva' });
+  });
+  it('never picks a request whose AI tries are used up', () => {
+    const r = { id: 'dr-artcov-a1', articleId: 'a1', status: 'waiting_for_pc', createdAt: '2026-12-15T05:00:00Z', brandId: 'futurevision', canvaFails: 2, aiFails: 2 };
+    expect(pickAutoCover([r], { seenAt: '2026-12-15T06:25:00Z', canvaConnected: true } as never, Date.parse('2026-12-15T06:30:00Z'))).toBeNull();
+  });
+  it('Canva failing once and coming back on the hourly retry stays Canva', () => {
+    const r = { id: 'dr-artcov-a1', articleId: 'a1', status: 'waiting_for_pc', createdAt: '2026-12-15T05:00:00Z', brandId: 'futurevision', canvaFails: 1, lastPcTryAt: '2026-12-15T05:20:00Z' };
+    expect(pickAutoCover([r], { seenAt: '2026-12-15T06:25:00Z', canvaConnected: true } as never, Date.parse('2026-12-15T06:30:00Z'))).toMatchObject({ maker: 'canva' });
+  });
+  it('a cover job may carry the maker', () => {
+    expect(cleanPcJobRequest('cover', { articleId: 'a1', maker: 'ai' }).input).toEqual({ articleId: 'a1', maker: 'ai' });
   });
 
   it('a healthy 45-minute cover job is not reclaimable; past 50 minutes it is', () => {
@@ -118,8 +157,9 @@ describe('final review fixes (fix 53 part 6)', () => {
       { id: 'dr-artcov-a', status: 'waiting_for_canva', createdAt: '2026-12-14T02:00:00.000Z', brandId: 'fv', articleId: 'a' },
       { id: 'dr-artcov-c', status: 'waiting_for_pc', createdAt: '2026-12-14T00:00:00.000Z', brandId: 'fv', articleId: 'c', lastPcTryAt: new Date(now - 10 * 60_000).toISOString() },
     ];
-    expect(pickAutoCover(reqs, sig, now)?.id).toBe('dr-artcov-a');
-    expect(pickAutoCover(reqs, { ...sig, canvaConnected: false }, now)).toBeNull();
+    expect(pickAutoCover(reqs, sig, now)).toMatchObject({ request: { id: 'dr-artcov-a' }, maker: 'canva' });
+    // Signed out: no job, one counted fail (a tick) on the oldest request (owner 2026-12-14).
+    expect(pickAutoCover(reqs, { ...sig, canvaConnected: false }, now)).toMatchObject({ tick: { id: 'dr-artcov-a' } });
     expect(pickAutoCover(reqs, sig, IST('20:30'))).toBeNull();
     expect(pickAutoCover(reqs, { ...sig, seenAt: new Date(now - 20 * 60_000).toISOString() }, now)).toBeNull();
   });

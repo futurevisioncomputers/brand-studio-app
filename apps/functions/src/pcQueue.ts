@@ -64,7 +64,7 @@ const INPUT_FIELDS: Record<PcJobType, string[]> = {
   write_post: ['topic', 'format'],
   article_visuals: ['articleId'],
   // The title is read from the article itself by pc-jobs-next: no free text from the button reaches the PC.
-  cover: ['articleId'],
+  cover: ['articleId', 'maker'],
   design_request: ['requestId'],
 };
 const MAX_FIELD = 500;
@@ -125,7 +125,16 @@ export function pcJobDocId(type: PcJobType, input: Record<string, string>, istDa
 export interface DesignRequestState {
   status?: string;
   jobId?: string;
+  /** Owner 2026-12-14: article covers try Canva twice, then the CLI image AI. */
+  canvaFails?: number;
+  aiFails?: number;
+  maker?: 'canva' | 'ai';
 }
+
+/** A cover tries Canva this many times (a signed-out hourly check counts as one) before the CLI image AI makes it. */
+export const CANVA_FAILS_BEFORE_AI = 2;
+/** The image AI gets this many tries in total; then the request is failed. */
+export const AI_TRIES_MAX = 2;
 
 /** Never twice: a cover job runs unless the article has a cover, it is done, or ANOTHER job holds the request. */
 export function coverClaimAction(
@@ -144,11 +153,24 @@ export function coverRequestAfterDone(
   jobId: string,
   error: string,
   dr: DesignRequestState | null | undefined,
-): { status: 'completed' | 'waiting_for_canva' | 'waiting_for_pc'; mailOwner: boolean } | null {
+  maker: 'canva' | 'ai' = 'canva',
+): {
+  status: 'completed' | 'waiting_for_canva' | 'waiting_for_pc' | 'failed';
+  mailOwner: boolean;
+  canvaFails: number;
+  aiFails: number;
+} | null {
   if (!dr || dr.jobId !== jobId) return null;
-  if (!error) return { status: 'completed', mailOwner: false };
-  const canva = /canva is not connected/i.test(error);
-  return { status: canva ? 'waiting_for_canva' : 'waiting_for_pc', mailOwner: canva };
+  let canvaFails = Number(dr.canvaFails) || 0;
+  let aiFails = Number(dr.aiFails) || 0;
+  if (!error) return { status: 'completed', mailOwner: false, canvaFails, aiFails };
+  if (maker === 'ai') {
+    aiFails += 1;
+    return { status: aiFails >= AI_TRIES_MAX ? 'failed' : 'waiting_for_pc', mailOwner: aiFails >= AI_TRIES_MAX, canvaFails, aiFails };
+  }
+  canvaFails += 1;
+  const signedOut = /canva is not connected/i.test(error);
+  return { status: signedOut ? 'waiting_for_canva' : 'waiting_for_pc', mailOwner: signedOut, canvaFails, aiFails };
 }
 
 export interface WaitingCover {
@@ -158,27 +180,96 @@ export interface WaitingCover {
   brandId: string;
   articleId?: string;
   lastPcTryAt?: string;
+  canvaFails?: number;
+  aiFails?: number;
 }
 
 /**
- * Each new article gets its cover without anyone pressing: the oldest waiting article cover becomes a PC job,
- * only while the PC is on with Canva signed in, inside PC hours, and not one the PC tried in the last hour.
+ * Each new article gets its cover without anyone pressing: the oldest waiting article cover is chosen,
+ * only while the PC is on, inside PC hours, and not one the PC tried in the last hour.
+ * - Canva failed twice (a signed-out check counts as one): the CLI image AI makes it (`maker: 'ai'`).
+ * - Canva signed in: Canva makes it (`maker: 'canva'`).
+ * - Canva signed out with fewer than 2 fails: `tick`, meaning "count one fail, queue nothing".
+ * A request whose AI tries are used up is never picked.
  */
 export function pickAutoCover(
   requests: readonly WaitingCover[],
   signal: PcBridgeSignal | undefined,
   nowMs: number = Date.now(),
-): WaitingCover | null {
-  if (!signal?.canvaConnected || !pcSignalFresh(signal.seenAt, nowMs) || !insidePcHoursIst(new Date(nowMs))) return null;
+): { request: WaitingCover; maker: 'canva' | 'ai' } | { tick: WaitingCover } | null {
+  if (!pcSignalFresh(signal?.seenAt, nowMs) || !insidePcHoursIst(new Date(nowMs))) return null;
   const open = requests
     .filter((r) => r.id.startsWith('dr-artcov-') && Boolean(r.articleId))
     .filter((r) => r.status === 'waiting_for_pc' || r.status === 'waiting_for_canva')
+    .filter((r) => (Number(r.aiFails) || 0) < AI_TRIES_MAX)
     .filter((r) => {
       const t = Date.parse(String(r.lastPcTryAt || ''));
       return !Number.isFinite(t) || nowMs - t >= AUTO_COVER_RETRY_MS;
     })
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-  return open[0] ?? null;
+  const first = open[0];
+  if (!first) return null;
+  if ((Number(first.canvaFails) || 0) >= CANVA_FAILS_BEFORE_AI) return { request: first, maker: 'ai' };
+  if (signal?.canvaConnected) return { request: first, maker: 'canva' };
+  return { tick: first };
+}
+
+/** The maker a cover job was queued with (old jobs without one were Canva jobs). */
+export function coverMakerOf(input: Record<string, unknown> | null | undefined): 'canva' | 'ai' {
+  return input?.maker === 'ai' ? 'ai' : 'canva';
+}
+
+export type AutoCoverStep =
+  | { kind: 'none' }
+  | { kind: 'complete' }
+  | { kind: 'tick'; drPatch: Record<string, unknown> }
+  | { kind: 'job'; request: WaitingCover; input: Record<string, string>; drPatch: Record<string, unknown> };
+
+/**
+ * pc-jobs-next with nothing queued: what to do with pickAutoCover's choice.
+ * A signed-out tick counts one Canva fail and makes no job; an article that already has a cover
+ * completes its request (never a second cover); a job already queued or running is left alone.
+ */
+export function autoCoverStep(
+  pick: ReturnType<typeof pickAutoCover>,
+  s: { jobStatus: string; articleExists: boolean; articleHasCover: boolean },
+  nowIso: string,
+): AutoCoverStep {
+  if (!pick) return { kind: 'none' };
+  if ('tick' in pick) {
+    return {
+      kind: 'tick',
+      drPatch: { canvaFails: (Number(pick.tick.canvaFails) || 0) + 1, lastPcTryAt: nowIso, status: 'waiting_for_canva', updatedAt: nowIso },
+    };
+  }
+  if (s.jobStatus === 'queued' || s.jobStatus === 'running') return { kind: 'none' };
+  if (!s.articleExists) return { kind: 'none' };
+  if (s.articleHasCover) return { kind: 'complete' };
+  const input: Record<string, string> = { articleId: String(pick.request.articleId) };
+  if (pick.maker === 'ai') input.maker = 'ai';
+  return {
+    kind: 'job',
+    request: pick.request,
+    input,
+    drPatch: { status: 'in_progress', maker: pick.maker, lastPcTryAt: nowIso, updatedAt: nowIso },
+  };
+}
+
+/** pc-job-done for a cover: the design-request fields to write (null = not this job's request). */
+export function coverDonePatch(
+  jobId: string,
+  error: string,
+  dr: DesignRequestState | null | undefined,
+  maker: 'canva' | 'ai',
+  nowIso: string,
+): { drPatch: Record<string, unknown>; mailOwner: boolean; status: string } | null {
+  const after = coverRequestAfterDone(jobId, error, dr, maker);
+  if (!after) return null;
+  return {
+    status: after.status,
+    mailOwner: after.mailOwner,
+    drPatch: { status: after.status, canvaFails: after.canvaFails, aiFails: after.aiFails, maker, updatedAt: nowIso },
+  };
 }
 
 /**

@@ -100,7 +100,9 @@ import {
   cleanHeartbeat,
   cleanPcJobRequest,
   coverClaimAction,
-  coverRequestAfterDone,
+  coverDonePatch,
+  coverMakerOf,
+  autoCoverStep,
   designStatusChangeAllowed,
   pcJobDocId,
   pcKeyAllowed,
@@ -111,6 +113,7 @@ import {
   type PcBridgeSignal,
   type PcJob,
   type WaitingCover,
+  type DesignRequestState,
 } from './pcQueue';
 import {
   LOCAL_WRITER,
@@ -415,22 +418,33 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
           // Nothing queued: the oldest waiting article cover becomes a job by itself (Canva on, PC hours, hourly retry).
           const [sigSnap, waitSnap] = await Promise.all([tx.get(db().doc('system/pcBridge')), tx.get(waitingQ)]);
           const waiting = waitSnap.docs.map((d) => ({ ...(d.data() as Omit<WaitingCover, 'id'>), id: d.id }));
-          const next = pickAutoCover(waiting, sigSnap.data() as PcBridgeSignal | undefined, Date.parse(nowIso));
-          if (!next?.articleId) return null;
-          const jobId = pcJobDocId('cover', { articleId: next.articleId }, today) as string;
+          const auto = pickAutoCover(waiting, sigSnap.data() as PcBridgeSignal | undefined, Date.parse(nowIso));
+          if (!auto) return null;
+          if ('tick' in auto) {
+            // Canva signed out: one Canva fail is counted, no job is made (owner 2026-12-14).
+            const tick = autoCoverStep(auto, { jobStatus: '', articleExists: true, articleHasCover: false }, nowIso);
+            if (tick.kind === 'tick') tx.update(db().doc(`designRequests/${auto.tick.id}`), tick.drPatch);
+            return null;
+          }
+          const articleId = String(auto.request.articleId);
+          const jobId = pcJobDocId('cover', { articleId }, today) as string;
           const jobRef = db().doc(`pcJobs/${jobId}`);
-          const [jobSnap, artSnap] = await Promise.all([tx.get(jobRef), tx.get(db().doc(`articles/${next.articleId}`))]);
-          const drRef = db().doc(`designRequests/${next.id}`);
-          const prevStatus = String(jobSnap.data()?.status || '');
-          if (prevStatus === 'queued' || prevStatus === 'running') return null;
-          if (!artSnap.exists || artSnap.data()?.coverImageUrl) {
+          const [jobSnap, artSnap] = await Promise.all([tx.get(jobRef), tx.get(db().doc(`articles/${articleId}`))]);
+          const drRef = db().doc(`designRequests/${auto.request.id}`);
+          const step = autoCoverStep(
+            auto,
+            { jobStatus: String(jobSnap.data()?.status || ''), articleExists: artSnap.exists, articleHasCover: Boolean(artSnap.data()?.coverImageUrl) },
+            nowIso,
+          );
+          if (step.kind === 'complete' || (step.kind === 'none' && !artSnap.exists)) {
             tx.update(drRef, { status: 'completed', updatedAt: nowIso });
             return null;
           }
+          if (step.kind !== 'job') return null;
           const job: Omit<PcJob, 'id'> = {
             type: 'cover',
-            brandId: next.brandId,
-            input: { articleId: next.articleId },
+            brandId: auto.request.brandId,
+            input: step.input,
             requestedBy: 'auto',
             auto: true,
             createdAt: nowIso,
@@ -438,7 +452,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
             claimedAt: nowIso,
           };
           tx.set(jobRef, job);
-          tx.update(drRef, { status: 'in_progress', jobId, jobStartedAt: nowIso, lastPcTryAt: nowIso, updatedAt: nowIso });
+          tx.update(drRef, { ...step.drPatch, jobId, jobStartedAt: nowIso });
           return { ...job, id: jobId, input: { ...job.input, title: String(artSnap.data()?.title || '') } };
         });
         res.status(200).json({ ok: true, job: claimed });
@@ -463,10 +477,13 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
           // Canva was the reason). A request held by another job is left alone.
           const drRef = job.type === 'cover' ? db().doc(`designRequests/dr-artcov-${job.input.articleId}`) : null;
           const drSnap = drRef ? await tx.get(drRef) : null;
-          const after = drSnap?.exists ? coverRequestAfterDone(jobId, error, drSnap.data() as { jobId?: string }) : null;
+          // The maker comes from the job itself: a Canva error counts a Canva fail, an AI error an AI fail.
+          const after = drSnap?.exists
+            ? coverDonePatch(jobId, error, drSnap.data() as DesignRequestState, coverMakerOf(job.input), nowIso)
+            : null;
           tx.update(ref, error ? { status: 'failed', error, finishedAt: nowIso } : { status: 'done', result, finishedAt: nowIso });
           if (drRef && after) {
-            tx.update(drRef, { status: after.status, jobId: FieldValue.delete(), jobStartedAt: FieldValue.delete(), updatedAt: nowIso });
+            tx.update(drRef, { ...after.drPatch, jobId: FieldValue.delete(), jobStartedAt: FieldValue.delete() });
           }
           return { brandId: job.brandId, mailOwner: Boolean(after?.mailOwner) };
         });
@@ -481,6 +498,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
         // Fix 53 part 6: a cover made by a queued job, uploaded with bridge-upload-visual, goes on its article.
         const articleId = String(req.body?.articleId || '').trim();
         const url = String(req.body?.url || '').trim();
+        const coverMaker = coverMakerOf(req.body as Record<string, unknown>);
         if (!/^[A-Za-z0-9_-]{2,120}$/.test(articleId)) throw new HttpError(400, 'articleId is required.');
         const artRef = db().doc(`articles/${articleId}`);
         const artSnap = await artRef.get();
@@ -493,7 +511,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
           res.status(200).json({ ok: true, attached: false, message: 'The article already has a cover.' });
           return;
         }
-        await artRef.update({ coverImageUrl: url, updatedAt: nowIso });
+        await artRef.update({ coverImageUrl: url, coverMaker, updatedAt: nowIso });
         const coverReqRef = db().doc(`designRequests/dr-artcov-${articleId}`);
         if ((await coverReqRef.get()).exists) await coverReqRef.update({ status: 'completed', updatedAt: nowIso });
         res.status(200).json({ ok: true, attached: true });
