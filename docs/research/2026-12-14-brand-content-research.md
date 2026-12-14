@@ -20,6 +20,21 @@ All 4 brands posted **news about the market**, not **their own product for their
 
 ---
 
+## Which platform for which brand (main, support or skip)
+
+| Platform | Future Vision | NerdIT | Akruti (wholesale) | Shaurya (retail) |
+|---|---|---|---|---|
+| Instagram | **Main:** students, Reels and carousels | **Main:** dev Reels, cheat sheets | **Main:** resellers, new-arrival Reels | **Main:** shoppers, looks and "which one" |
+| Facebook | **Main for parents** and local people | Support: Reels plus the link | **Main:** reseller groups, catalogue posts | Support: local families, the WhatsApp link |
+| YouTube Shorts | Support: one skill a Short | **Main:** search answers | Support: drape and fabric | Optional |
+| LinkedIn | Support: freshers and working staff, career posts | **Main:** developer and career voice | Low: brand news once a week | Skip |
+| Pinterest | Low: design work, cheat sheets | Low: cheat sheets | **Support:** a pin per product (lasts months) | Support: occasion pins |
+| Google Business | **Support:** per centre, "near me" | Skip (online) | Support: new catalogue | Support: if a shop location exists (**OWNER**) |
+
+Our own stats so far are too thin to decide by data: FV has 2 of 6 posts with stats in 60 days. Run `brand-research` monthly; after 30 or more scored posts, our own `byPlatform` numbers replace this table.
+
+---
+
 ## 1. Future Vision Computers Institute (Surat, 3 centres)
 
 ### Market
@@ -299,4 +314,7 @@ The fee sections stay out until the owner gives the fees (**OWNER**).
 17. [Mishuuu: Wedding outfit trends 2026](https://mishuuu.com/en-us/blogs/news/wedding-outfit-trends-2026-stylish-ethnic-wear-for-every-wedding-function)
 18. [Shaandaar Events: Indian wedding guest outfit ideas 2026–2027](https://shaandaarevents.com/indian-wedding-guest-outfit-ideas/)
 19. [Bhasin Brothers: Men's ethnic wear trends 2026](https://bhasinbrothers.com/blogs/bb/top-10-mens-ethnic-wear-trends-2026-where-heritage-meets-modernity)
+21. [NapoleonCat: Social media users in India](https://napoleoncat.com/stats/social-media-users-in-india/)
+22. [NapoleonCat: Instagram users in India](https://napoleoncat.com/stats/instagram-users-in-india/)
+23. [NapoleonCat: LinkedIn users in India](https://napoleoncat.com/stats/linkedin-users-in-india/)
 20. [Careers360: GSEB HSC result 2026 on May 4](https://news.careers360.com/gseb-hsc-result-2026-date-time-gujarat-board-class-12-marksheet-on-may-4-at-10-am-digilocker-link-general-science-stream)

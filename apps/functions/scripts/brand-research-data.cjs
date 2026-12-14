@@ -47,6 +47,21 @@ function group(rows, key) {
     .sort((a, b) => b.avgScore - a.avgScore);
 }
 
+function byPlatform(posts) {
+  const out = {};
+  for (const p of posts) {
+    for (const [pf, r] of Object.entries(p.results || {})) {
+      const i = r && r.insights;
+      if (!i) continue;
+      const o = (out[pf] = out[pf] || { posts: 0, reach: 0, likes: 0, comments: 0, shares: 0, saves: 0 });
+      o.posts += 1; o.reach += i.reach || i.views || 0; o.likes += i.likes || 0;
+      o.comments += i.comments || 0; o.shares += i.shares || 0; o.saves += i.saves || 0;
+    }
+  }
+  return Object.entries(out).map(([platform, o]) => ({ platform, ...o, avgReach: Math.round(o.reach / o.posts),
+    score: Math.round(((o.likes + 2 * o.comments + 3 * o.shares + 3 * o.saves) / Math.max(o.reach, 1)) * 1000) / 10 }));
+}
+
 (async () => {
   const b = await db.doc(`brands/${brandId}`).get();
   if (!b.exists) throw new Error(`No brand ${brandId}`);
@@ -81,6 +96,7 @@ function group(rows, key) {
     bottom: scored.slice(-5).reverse(),
     byFormat: group(rows, 'format'),
     byAngle: group(rows, 'angle'),
+    byPlatform: byPlatform(snap.docs.map((x) => x.data()).filter((p) => String(p.createdAt || p.scheduledAt || '') >= since)),
     recentHooks: rows.slice(0, 15).map((r) => r.hook),
   }, null, 2));
   process.exit(0);
