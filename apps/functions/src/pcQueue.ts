@@ -6,7 +6,10 @@ import { insidePcHoursIst } from '@brand-studio/shared';
  */
 
 export const PC_SIGNAL_FRESH_MS = 10 * 60 * 1000;
-export const PC_CLAIM_STALE_MS = 30 * 60 * 1000;
+/** Above the cover routine's 45-minute limit, so a healthy long job is never claimed a second time. */
+export const PC_CLAIM_STALE_MS = 50 * 60 * 1000;
+/** A waiting cover the PC already tried is not tried again for an hour. */
+export const AUTO_COVER_RETRY_MS = 60 * 60 * 1000;
 
 /** The only actions the PC key may call; every other action is refused for it. */
 export const PC_KEY_ACTIONS = [
@@ -56,10 +59,12 @@ export type PcJobType = (typeof PC_JOB_TYPES)[number];
 
 /** Per type, the only input fields kept. Input is data, never a command, path or prompt. */
 const INPUT_FIELDS: Record<PcJobType, string[]> = {
-  write_article: ['title', 'kind', 'targetKeyword'],
+  // The routine writes today's planned article; no typed text reaches it.
+  write_article: [],
   write_post: ['topic', 'format'],
   article_visuals: ['articleId'],
-  cover: ['articleId', 'title'],
+  // The title is read from the article itself by pc-jobs-next: no free text from the button reaches the PC.
+  cover: ['articleId'],
   design_request: ['requestId'],
 };
 const MAX_FIELD = 500;
@@ -109,4 +114,88 @@ export function claimPcJob(jobs: readonly PcJob[], nowMs: number = Date.now()): 
     })
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
   return open[0] ?? null;
+}
+
+/** One job doc per article or design request, and one write_article per IST day: pressing twice never makes two. */
+export function pcJobDocId(type: PcJobType, input: Record<string, string>, istDay: string): string | null {
+  const key = type === 'write_article' ? istDay : input.articleId || input.requestId;
+  return key ? `pcj-${type}-${key}`.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 120) : null;
+}
+
+export interface DesignRequestState {
+  status?: string;
+  jobId?: string;
+}
+
+/** Never twice: a cover job runs unless the article has a cover, it is done, or ANOTHER job holds the request. */
+export function coverClaimAction(
+  jobId: string,
+  s: { articleExists: boolean; articleHasCover: boolean; dr?: DesignRequestState | null },
+): 'run' | 'skip' {
+  if (!s.articleExists || s.articleHasCover) return 'skip';
+  const st = String(s.dr?.status || '');
+  if (st === 'completed') return 'skip';
+  if (st === 'in_progress' && s.dr?.jobId !== jobId) return 'skip';
+  return 'run';
+}
+
+/** What a finished cover job does to its own design request (null = not its own: leave it alone). */
+export function coverRequestAfterDone(
+  jobId: string,
+  error: string,
+  dr: DesignRequestState | null | undefined,
+): { status: 'completed' | 'waiting_for_canva' | 'waiting_for_pc'; mailOwner: boolean } | null {
+  if (!dr || dr.jobId !== jobId) return null;
+  if (!error) return { status: 'completed', mailOwner: false };
+  const canva = /canva is not connected/i.test(error);
+  return { status: canva ? 'waiting_for_canva' : 'waiting_for_pc', mailOwner: canva };
+}
+
+export interface WaitingCover {
+  id: string;
+  status: string;
+  createdAt: string;
+  brandId: string;
+  articleId?: string;
+  lastPcTryAt?: string;
+}
+
+/**
+ * Each new article gets its cover without anyone pressing: the oldest waiting article cover becomes a PC job,
+ * only while the PC is on with Canva signed in, inside PC hours, and not one the PC tried in the last hour.
+ */
+export function pickAutoCover(
+  requests: readonly WaitingCover[],
+  signal: PcBridgeSignal | undefined,
+  nowMs: number = Date.now(),
+): WaitingCover | null {
+  if (!signal?.canvaConnected || !pcSignalFresh(signal.seenAt, nowMs) || !insidePcHoursIst(new Date(nowMs))) return null;
+  const open = requests
+    .filter((r) => r.id.startsWith('dr-artcov-') && Boolean(r.articleId))
+    .filter((r) => r.status === 'waiting_for_pc' || r.status === 'waiting_for_canva')
+    .filter((r) => {
+      const t = Date.parse(String(r.lastPcTryAt || ''));
+      return !Number.isFinite(t) || nowMs - t >= AUTO_COVER_RETRY_MS;
+    })
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  return open[0] ?? null;
+}
+
+/**
+ * The server's compare-and-set for a design request. in_progress only from a waiting state, or by the job that
+ * holds it (fromJobId). Leaving in_progress is refused when the caller names a job that is not the one running.
+ */
+export function designStatusChangeAllowed(
+  cur: DesignRequestState,
+  next: string,
+  _jobId?: string,
+  fromJobId?: string,
+): boolean {
+  const st = String(cur.status || '');
+  if (next === 'in_progress') {
+    if (st === 'waiting_for_pc' || st === 'waiting_for_canva') return true;
+    return st === 'in_progress' && Boolean(fromJobId) && cur.jobId === fromJobId;
+  }
+  if (st === 'in_progress' && fromJobId && cur.jobId !== fromJobId) return false;
+  return true;
 }

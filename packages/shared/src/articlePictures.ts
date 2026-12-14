@@ -91,20 +91,28 @@ function coverTitle(r: Pick<DesignRequest, 'topic'>): string {
   return r.topic.slice(ARTICLE_COVER_TOPIC_PREFIX.length).trim().toLowerCase();
 }
 
+/** The cover job already waiting, waiting for Canva, or running for this article (by id; by title for one queued while drafting). */
+export function existingCoverRequest(
+  article: { id: string; brandId: string; title: string },
+  requests: readonly DesignRequest[],
+): DesignRequest | undefined {
+  const title = article.title.trim().toLowerCase();
+  return requests.find(
+    (r) =>
+      r.brandId === article.brandId &&
+      (r.status === 'waiting_for_pc' || r.status === 'waiting_for_canva' || r.status === 'in_progress') &&
+      isCoverRequest(r) &&
+      (article.id && r.articleId ? r.articleId === article.id : coverTitle(r) === title),
+  );
+}
+
 /** Fix 53: a new article needs a cover job unless it has a cover or one is already waiting (by id, or by title for one queued while drafting). */
 export function coverJobNeeded(
   article: { id: string; brandId: string; title: string; coverImageUrl?: string },
   requests: readonly DesignRequest[],
 ): boolean {
   if (String(article.coverImageUrl || '').trim()) return false;
-  const title = article.title.trim().toLowerCase();
-  return !requests.some(
-    (r) =>
-      r.brandId === article.brandId &&
-      (r.status === 'waiting_for_pc' || r.status === 'waiting_for_canva' || r.status === 'in_progress') &&
-      isCoverRequest(r) &&
-      (r.articleId ? r.articleId === article.id : coverTitle(r) === title),
-  );
+  return !existingCoverRequest(article, requests);
 }
 
 /** The article a finished cover job belongs to: its id when it has one (even if the browser has not loaded it), else the title inside its brand. */

@@ -898,6 +898,17 @@ describe('article pictures (fix 53)', () => {
     expect(coverJobNeeded(art, [{ ...req, brandId: 'nerdit' }])).toBe(true);
   });
 
+  it('Make cover finds a cover already waiting for Canva, so it never overwrites it (final review)', async () => {
+    const { articleCoverRequest, existingCoverRequest } = await import('../src/articlePictures');
+    const req = articleCoverRequest('futurevision', { id: 'art-1', title: 'Power BI Roadmap' }, 'uid-1', NOW);
+    const art = { id: 'art-1', brandId: 'futurevision', title: 'Power BI Roadmap' };
+    expect(existingCoverRequest(art, [{ ...req, status: 'waiting_for_canva' }])?.id).toBe('dr-artcov-art-1');
+    expect(existingCoverRequest(art, [{ ...req, status: 'in_progress' }])?.id).toBe('dr-artcov-art-1');
+    expect(existingCoverRequest(art, [{ ...req, status: 'completed' }])).toBeUndefined();
+    // pressed while drafting (no id yet): matched by title
+    expect(existingCoverRequest({ id: '', brandId: 'futurevision', title: 'power bi roadmap' }, [req])?.id).toBe('dr-artcov-art-1');
+  });
+
   it('a completed cover job sets coverImageUrl on its article', async () => {
     const { articleCoverRequest, coverTargetArticleId } = await import('../src/articlePictures');
     const req = articleCoverRequest('futurevision', { id: 'art-9', title: 'Old title' }, 'uid-1', NOW);

@@ -95,10 +95,16 @@ import {
   claimPcJob,
   cleanHeartbeat,
   cleanPcJobRequest,
+  coverClaimAction,
+  coverRequestAfterDone,
+  designStatusChangeAllowed,
+  pcJobDocId,
   pcKeyAllowed,
   pcSignalFresh,
+  pickAutoCover,
   type PcBridgeSignal,
   type PcJob,
+  type WaitingCover,
 } from './pcQueue';
 import {
   LOCAL_WRITER,
@@ -368,25 +374,64 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       if (pcAction === 'pc-jobs-next') {
         // Fix 53 part 6: claim one job in a transaction, so two bridges asking at once never get the same job.
         const q = db().collection('pcJobs').where('status', 'in', ['queued', 'running']).orderBy('createdAt').limit(25);
+        const waitingQ = db().collection('designRequests').where('status', 'in', ['waiting_for_pc', 'waiting_for_canva']).limit(100);
         const claimed = await db().runTransaction(async (tx) => {
           const snap = await tx.get(q);
           const jobs = snap.docs.map((d) => ({ ...(d.data() as Omit<PcJob, 'id'>), id: d.id }));
           const pick = claimPcJob(jobs, Date.parse(nowIso));
-          if (!pick) return null;
-          if (pick.type === 'cover') {
-            // Never twice: a cover already on the article, or already being made by the app, ends this job unrun.
+          if (pick) {
+            if (pick.type !== 'cover') {
+              tx.update(db().doc(`pcJobs/${pick.id}`), { status: 'running', claimedAt: nowIso });
+              return { ...pick, status: 'running' as const, claimedAt: nowIso };
+            }
+            // Never twice: a cover on the article, a finished request, or another job holding it ends this job unrun.
+            // A stale reclaim of this same job (its own jobId on the request) runs again.
             const artSnap = await tx.get(db().doc(`articles/${pick.input.articleId}`));
             const drRef = db().doc(`designRequests/dr-artcov-${pick.input.articleId}`);
             const drSnap = await tx.get(drRef);
-            const drStatus = String(drSnap.data()?.status || '');
-            if (!artSnap.exists || artSnap.data()?.coverImageUrl || drStatus === 'in_progress' || drStatus === 'completed') {
+            const action = coverClaimAction(pick.id, {
+              articleExists: artSnap.exists,
+              articleHasCover: Boolean(artSnap.data()?.coverImageUrl),
+              dr: drSnap.exists ? (drSnap.data() as { status?: string; jobId?: string }) : null,
+            });
+            if (action === 'skip') {
               tx.update(db().doc(`pcJobs/${pick.id}`), { status: 'done', result: { note: 'cover already made or being made' }, finishedAt: nowIso });
               return null;
             }
-            if (drSnap.exists) tx.update(drRef, { status: 'in_progress', jobId: pick.id, jobStartedAt: nowIso, updatedAt: nowIso });
+            if (drSnap.exists) tx.update(drRef, { status: 'in_progress', jobId: pick.id, jobStartedAt: nowIso, lastPcTryAt: nowIso, updatedAt: nowIso });
+            tx.update(db().doc(`pcJobs/${pick.id}`), { status: 'running', claimedAt: nowIso });
+            // The title comes from the article itself, never from the button that queued the job.
+            const title = String(artSnap.data()?.title || '');
+            return { ...pick, input: { ...pick.input, title }, status: 'running' as const, claimedAt: nowIso };
           }
-          tx.update(db().doc(`pcJobs/${pick.id}`), { status: 'running', claimedAt: nowIso });
-          return { ...pick, status: 'running' as const, claimedAt: nowIso };
+          // Nothing queued: the oldest waiting article cover becomes a job by itself (Canva on, PC hours, hourly retry).
+          const [sigSnap, waitSnap] = await Promise.all([tx.get(db().doc('system/pcBridge')), tx.get(waitingQ)]);
+          const waiting = waitSnap.docs.map((d) => ({ ...(d.data() as Omit<WaitingCover, 'id'>), id: d.id }));
+          const next = pickAutoCover(waiting, sigSnap.data() as PcBridgeSignal | undefined, Date.parse(nowIso));
+          if (!next?.articleId) return null;
+          const jobId = pcJobDocId('cover', { articleId: next.articleId }, today) as string;
+          const jobRef = db().doc(`pcJobs/${jobId}`);
+          const [jobSnap, artSnap] = await Promise.all([tx.get(jobRef), tx.get(db().doc(`articles/${next.articleId}`))]);
+          const drRef = db().doc(`designRequests/${next.id}`);
+          const prevStatus = String(jobSnap.data()?.status || '');
+          if (prevStatus === 'queued' || prevStatus === 'running') return null;
+          if (!artSnap.exists || artSnap.data()?.coverImageUrl) {
+            tx.update(drRef, { status: 'completed', updatedAt: nowIso });
+            return null;
+          }
+          const job: Omit<PcJob, 'id'> = {
+            type: 'cover',
+            brandId: next.brandId,
+            input: { articleId: next.articleId },
+            requestedBy: 'auto',
+            auto: true,
+            createdAt: nowIso,
+            status: 'running',
+            claimedAt: nowIso,
+          };
+          tx.set(jobRef, job);
+          tx.update(drRef, { status: 'in_progress', jobId, jobStartedAt: nowIso, lastPcTryAt: nowIso, updatedAt: nowIso });
+          return { ...job, id: jobId, input: { ...job.input, title: String(artSnap.data()?.title || '') } };
         });
         res.status(200).json({ ok: true, job: claimed });
         return;
@@ -406,21 +451,20 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
           const snap = await tx.get(ref);
           if (!snap.exists || snap.data()?.status !== 'running') return false;
           const job = snap.data() as PcJob;
-          // A failed queued cover hands its design request back: to Canva-wait when Canva was the reason.
-          const drRef = job.type === 'cover' && error ? db().doc(`designRequests/dr-artcov-${job.input.articleId}`) : null;
+          // A finished cover job closes its own design request: completed, or back to waiting (Canva-wait when
+          // Canva was the reason). A request held by another job is left alone.
+          const drRef = job.type === 'cover' ? db().doc(`designRequests/dr-artcov-${job.input.articleId}`) : null;
           const drSnap = drRef ? await tx.get(drRef) : null;
+          const after = drSnap?.exists ? coverRequestAfterDone(jobId, error, drSnap.data() as { jobId?: string }) : null;
           tx.update(ref, error ? { status: 'failed', error, finishedAt: nowIso } : { status: 'done', result, finishedAt: nowIso });
-          if (drRef && drSnap?.exists && drSnap.data()?.jobId === jobId) {
-            tx.update(drRef, {
-              status: /canva is not connected/i.test(error) ? 'waiting_for_canva' : 'waiting_for_pc',
-              jobId: FieldValue.delete(),
-              jobStartedAt: FieldValue.delete(),
-              updatedAt: nowIso,
-            });
+          if (drRef && after) {
+            tx.update(drRef, { status: after.status, jobId: FieldValue.delete(), jobStartedAt: FieldValue.delete(), updatedAt: nowIso });
           }
-          return true;
+          return { brandId: job.brandId, mailOwner: Boolean(after?.mailOwner) };
         });
         if (!updated) throw new HttpError(409, 'That job is not running.');
+        // Away from the PC too: Canva not connected = the one-a-day owner mail.
+        if (updated.mailOwner) await mailCanvaWaitingOnce(updated.brandId).catch(() => undefined);
         res.status(200).json({ ok: true });
         return;
       }
@@ -856,16 +900,21 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       // Fix 53 part 6: from a phone or another PC, a button queues a job; the PC claims it with pc-jobs-next.
       const { user } = await requireAction(req.headers.authorization, 'propose_draft', brandId);
       let cleaned: ReturnType<typeof cleanPcJobRequest>;
+      const createIso = new Date().toISOString();
       try {
         cleaned = cleanPcJobRequest(String(req.body?.type || ''), req.body?.input);
       } catch (err) {
         throw new HttpError(400, err instanceof Error ? err.message : 'Bad PC job.');
       }
-      // One job per article or design request: the same press twice never makes it twice.
-      const key = cleaned.input.articleId || cleaned.input.requestId;
-      const jobId = key
-        ? `pcj-${cleaned.type}-${key}`.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 120)
-        : `pcj-${cleaned.type}-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
+      // The article must be this brand's: a job never touches another brand's article or design request.
+      if (cleaned.input.articleId) {
+        const artSnap = await db().doc(`articles/${cleaned.input.articleId}`).get();
+        if (!artSnap.exists || artSnap.data()?.brandId !== brandId) throw new HttpError(404, 'Article not found for this brand.');
+      }
+      // One job per article or design request, one write per IST day: the same press twice never makes it twice.
+      const jobId =
+        pcJobDocId(cleaned.type, cleaned.input, istDayAndTime(createIso)?.dateKey || createIso.slice(0, 10)) ??
+        `pcj-${cleaned.type}-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
       const ref = db().doc(`pcJobs/${jobId}`);
       const nowIso = new Date().toISOString();
       const job = await db().runTransaction(async (tx) => {
@@ -936,26 +985,8 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
     if (req.body?.action === 'canva-waiting-alert') {
       // Fix 53 part 5: a Canva job found Canva not connected. ONE mail per IST day, counting every waiting design.
       await requireAction(req.headers.authorization, 'propose_draft', brandId);
-      const brandSnap = await db().doc(`brands/${brandId}`).get();
-      if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
-      const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
-      const waitingSnap = await db().collection('designRequests').where('status', '==', 'waiting_for_canva').select().get();
-      const markRef = db().doc('system/canvaWaiting');
-      const nowIso = new Date().toISOString();
-      const due = await db().runTransaction(async (tx) => {
-        const mark = await tx.get(markRef);
-        const prev = mark.exists ? (mark.data()?.mailSentDay as string | undefined) : undefined;
-        const d = canvaWaitingMailDue(prev, waitingSnap.size, nowIso);
-        if (d.send) tx.set(markRef, { mailSentDay: d.dayKey, waitingCount: waitingSnap.size, updatedAt: nowIso }, { merge: true });
-        return { ...d, prev };
-      });
-      if (!due.send) {
-        res.status(200).json({ ok: true, sent: false, waiting: waitingSnap.size, message: 'The owner was already told today.' });
-        return;
-      }
-      const sent = await mailOwnerAlert(brand, canvaWaitingMail(waitingSnap.size));
-      if (!sent) await markRef.set({ mailSentDay: due.prev ?? FieldValue.delete() }, { merge: true });
-      res.status(200).json({ ok: true, sent, waiting: waitingSnap.size });
+      const r = await mailCanvaWaitingOnce(brandId);
+      res.status(200).json({ ok: true, ...r, ...(r.sent ? {} : { message: 'The owner was already told today.' }) });
       return;
     }
 
@@ -3067,6 +3098,27 @@ async function executePublishArticle(
 }
 
 /** Mails the brand's report recipients (the owner). False when mail is not set up or the send failed. */
+/** Fix 53 part 5: Canva not connected = ONE owner mail per IST day, counting every waiting design. */
+async function mailCanvaWaitingOnce(brandId: string): Promise<{ sent: boolean; waiting: number }> {
+  const brandSnap = await db().doc(`brands/${brandId}`).get();
+  if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+  const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+  const waitingSnap = await db().collection('designRequests').where('status', '==', 'waiting_for_canva').select().get();
+  const markRef = db().doc('system/canvaWaiting');
+  const nowIso = new Date().toISOString();
+  const due = await db().runTransaction(async (tx) => {
+    const mark = await tx.get(markRef);
+    const prev = mark.exists ? (mark.data()?.mailSentDay as string | undefined) : undefined;
+    const d = canvaWaitingMailDue(prev, waitingSnap.size, nowIso);
+    if (d.send) tx.set(markRef, { mailSentDay: d.dayKey, waitingCount: waitingSnap.size, updatedAt: nowIso }, { merge: true });
+    return { ...d, prev };
+  });
+  if (!due.send) return { sent: false, waiting: waitingSnap.size };
+  const sent = await mailOwnerAlert(brand, canvaWaitingMail(waitingSnap.size));
+  if (!sent) await markRef.set({ mailSentDay: due.prev ?? FieldValue.delete() }, { merge: true });
+  return { sent, waiting: waitingSnap.size };
+}
+
 async function mailOwnerAlert(brand: BrandProfile, alert: { subject: string; lines: string[] }): Promise<boolean> {
   const emailSnap = await db().doc(`brands/${brand.id}/integrationSecrets/reportEmail`).get();
   const emailCfg = emailSnap.exists ? (emailSnap.data() as ReportEmailSecret) : null;
@@ -4044,18 +4096,25 @@ export const workspaceApi = onRequest(
         if (status === 'in_progress' && !/^[A-Za-z0-9_-]{4,80}$/.test(jobId)) {
           throw new HttpError(400, 'in_progress needs the PC jobId.');
         }
+        // Final review: a server compare-and-set, so two tabs (or a tab and the PC queue) never both start one design.
+        const fromJobId = String(req.body?.fromJobId || '').trim() || undefined;
         const ref = db().doc(`designRequests/${requestId}`);
-        const snap = await ref.get();
-        if (!snap.exists || String(snap.data()?.brandId || '') !== brandId) {
-          throw new HttpError(404, 'Design request not found for this brand.');
-        }
         const nowIso = new Date().toISOString();
-        await ref.update({
-          status,
-          updatedAt: nowIso,
-          ...(status === 'in_progress'
-            ? { jobId, jobStartedAt: nowIso }
-            : { jobId: FieldValue.delete(), jobStartedAt: FieldValue.delete() }),
+        await db().runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists || String(snap.data()?.brandId || '') !== brandId) {
+            throw new HttpError(404, 'Design request not found for this brand.');
+          }
+          if (!designStatusChangeAllowed(snap.data() as { status?: string; jobId?: string }, status, jobId, fromJobId)) {
+            throw new HttpError(409, 'This design is already being made on the PC.');
+          }
+          tx.update(ref, {
+            status,
+            updatedAt: nowIso,
+            ...(status === 'in_progress'
+              ? { jobId, jobStartedAt: nowIso }
+              : { jobId: FieldValue.delete(), jobStartedAt: FieldValue.delete() }),
+          });
         });
         res.status(200).json({ ok: true, requestId, status, updatedAt: nowIso });
         return;

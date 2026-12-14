@@ -1123,6 +1123,8 @@ export async function cloudUpdateDesignRequestStatus(
   requestId: string,
   status: 'waiting_for_pc' | 'waiting_for_canva' | 'in_progress' | 'completed' | 'failed',
   jobId?: string,
+  /** The job that holds the request now: the server refuses the change if another job holds it. */
+  fromJobId?: string,
 ): Promise<void> {
   await callCloudFunction('workspaceApi', {
     action: 'update-design-request',
@@ -1130,5 +1132,6 @@ export async function cloudUpdateDesignRequestStatus(
     requestId,
     status,
     ...(jobId ? { jobId } : {}),
+    ...(fromJobId ? { fromJobId } : {}),
   });
 }

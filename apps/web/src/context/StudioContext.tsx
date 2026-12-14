@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { usePcHoursIst } from '../hooks/usePcHours';
 import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import {
   ARTICLE_SYNDICATION_META,
@@ -57,6 +58,7 @@ import {
   coverJobNeeded,
   coverTargetArticleId,
   nextCanvaWaitingJob,
+  existingCoverRequest,
   articlePicturesReady,
   ARTICLE_PICTURES_REFUSAL,
 } from '@brand-studio/shared';
@@ -2725,6 +2727,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   // When it is, the oldest waiting design runs (inside PC hours, one at a time); the rest follow as each finishes.
   const [canvaConnected, setCanvaConnected] = useState<boolean | null>(null);
   const hasCanvaWaiting = designRequests.some((d) => d.status === 'waiting_for_canva');
+  // Final review: re-checked every minute, so waiting designs start when 11:00 IST comes.
+  const inPcHours = usePcHoursIst();
   useEffect(() => {
     if (!cliBridgeOnline || !cliBridgeUrl || !hasCanvaWaiting) return;
     const base = cliBridgeUrl.replace(/\/$/, '');
@@ -2746,7 +2750,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     };
   }, [cliBridgeOnline, cliBridgeUrl, hasCanvaWaiting]);
   useEffect(() => {
-    if (!canvaConnected || !cliBridgeOnline || !cliBridgeUrl || activeDesignJobsRef.current.size > 0) return;
+    if (!canvaConnected || !inPcHours || !cliBridgeOnline || !cliBridgeUrl || activeDesignJobsRef.current.size > 0) return;
     const next = nextCanvaWaitingJob(designRequests);
     if (!next) return;
     void processDesignRequestWithPc(next.id)
@@ -2755,13 +2759,20 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         if (!(err instanceof CanvaWaitError)) showToast({ message: err instanceof Error ? err.message : 'The Canva PC job failed.' });
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canvaConnected, designRequests, cliBridgeOnline, cliBridgeUrl]);
+  }, [canvaConnected, inPcHours, designRequests, cliBridgeOnline, cliBridgeUrl]);
   useEffect(() => {
     if (!cliBridgeOnline || !cliBridgeUrl) return;
     for (const dr of designRequests) {
       if (dr.status !== 'in_progress' || !dr.jobId || activeDesignJobsRef.current.has(dr.id)) continue;
       // Fix 53 part 6: a queued PC job (pcj-…) is run and finished by the PC itself, not followed from here.
       if (dr.jobId.startsWith('pcj-')) continue;
+      // Final review: a tab claimed it (app-…) but closed before the PC job started: after 5 minutes, hand it back.
+      if (dr.jobId.startsWith('app-')) {
+        if (Date.now() - (Date.parse(dr.jobStartedAt || '') || 0) > 5 * 60_000) {
+          void setDesignRequestJob(dr, 'waiting_for_pc', undefined, dr.jobId).catch(() => undefined);
+        }
+        continue;
+      }
       void processDesignRequestWithPc(dr.id, undefined, { resume: true })
         .then((r) => showToast({ message: `Finished "${r.title}" on the PC.` }))
         .catch((err) => showToast({ message: err instanceof Error ? err.message : 'The Canva PC job failed.' }));
@@ -2773,6 +2784,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     reqItem: DesignRequest,
     status: 'waiting_for_pc' | 'waiting_for_canva' | 'in_progress',
     jobId?: string,
+    fromJobId?: string,
   ): Promise<void> {
     const nowIso = new Date().toISOString();
     setDesignRequests((prev) =>
@@ -2785,7 +2797,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       }),
     );
     if (isFirebaseConfigured) {
-      await cloudUpdateDesignRequestStatus(reqItem.brandId, reqItem.id, status, jobId);
+      await cloudUpdateDesignRequestStatus(reqItem.brandId, reqItem.id, status, jobId, fromJobId);
     }
   }
 
@@ -2807,6 +2819,19 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       throw new Error('This design is already being made on the PC.');
     }
     activeDesignJobsRef.current.add(requestId);
+    // Final review: claim the request on the server BEFORE starting the PC job (compare-and-set), so another tab
+    // or the PC queue can never start the same design. Losing the claim changes nothing and starts nothing.
+    let heldBy = resumeJob?.jobId;
+    if (!resumeJob && isFirebaseConfigured) {
+      const claimId = `app-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      try {
+        await cloudUpdateDesignRequestStatus(reqItem.brandId, reqItem.id, 'in_progress', claimId);
+      } catch (err) {
+        activeDesignJobsRef.current.delete(requestId);
+        throw err instanceof Error && /already being made/i.test(err.message) ? err : new Error('This design is already being made on the PC.');
+      }
+      heldBy = claimId;
+    }
     try {
 
     const isArticleCoverReq = reqItem.kind === 'article_cover' || /^16:9 Canva Blog Cover:\s*/i.test(reqItem.topic);
@@ -2825,17 +2850,20 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         audioCueOverride: reqItem.audioCue,
         onProgress,
         ...(isArticleCoverReq ? { coverOnly: true, articleTitle } : {}),
-        onJobStarted: (jobId) => setDesignRequestJob(reqItem, 'in_progress', jobId),
+        onJobStarted: async (jobId) => {
+          await setDesignRequestJob(reqItem, 'in_progress', jobId, heldBy);
+          heldBy = jobId;
+        },
         ...(resumeJob ? { resumeJob } : {}),
       });
     } catch (err) {
       if (err instanceof CanvaWaitError) {
         // Fix 53 part 5: no work was done. The design waits for Canva and runs once when Canva connects.
         setCanvaConnected(false);
-        await setDesignRequestJob(reqItem, 'waiting_for_canva').catch(() => undefined);
+        await setDesignRequestJob(reqItem, 'waiting_for_canva', undefined, heldBy).catch(() => undefined);
         if (isFirebaseConfigured) void cloudCanvaWaitingAlert(reqItem.brandId).catch(() => undefined);
       } else {
-        await setDesignRequestJob(reqItem, 'waiting_for_pc').catch(() => undefined);
+        await setDesignRequestJob(reqItem, 'waiting_for_pc', undefined, heldBy).catch(() => undefined);
       }
       throw err;
     }
@@ -2856,7 +2884,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       }),
     );
     if (isFirebaseConfigured) {
-      await cloudUpdateDesignRequestStatus(reqItem.brandId, reqItem.id, 'completed');
+      await cloudUpdateDesignRequestStatus(reqItem.brandId, reqItem.id, 'completed', undefined, heldBy);
     }
     return { title: packRes.firstTitle || reqItem.topic };
     } finally {
@@ -3103,14 +3131,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   ): Promise<{ queued: boolean; requestId: string }> {
     const brand = brands.find((b) => b.id === brandId);
     if (!brand) throw new Error('Brand not found.');
-    const coverTopic = `16:9 Canva Blog Cover: ${input.title.trim()}`;
-    const existing = designRequests.find(
-      (r) =>
-        r.brandId === brand.id &&
-        (r.status === 'waiting_for_pc' || r.status === 'in_progress') &&
-        // A cover queued while drafting has no id yet: it counts by title, so the article never gets a second cover.
-        (input.articleId && r.articleId ? r.articleId === input.articleId : r.topic.toLowerCase() === coverTopic.toLowerCase()),
-    );
+    // Waiting, waiting for Canva, or running: never overwrite it (a cover queued while drafting counts by title).
+    const existing = existingCoverRequest({ id: input.articleId || '', brandId: brand.id, title: input.title }, designRequests);
     if (existing) {
       return { queued: false, requestId: existing.id };
     }
