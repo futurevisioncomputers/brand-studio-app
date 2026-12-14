@@ -68,6 +68,23 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getByRole('button', { name: /Schedule automatically/i })).toBeDisabled();
   });
 
+  it('shows when each post and article was made, by which tool, and a missing cover (owner 2026-12-14)', () => {
+    render(<App />);
+    const nav = getSidebarNav();
+    const brandSelect = screen.getByLabelText(/Active brand/i);
+
+    // The sample post was saved before tools were recorded.
+    fireEvent.change(brandSelect, { target: { value: 'futurevision' } });
+    fireEvent.click(within(nav).getByRole('button', { name: /^Calendar/i }));
+    expect(screen.getAllByText('Made 8 Dec 2026, 3:30 pm IST · Not recorded').length).toBeGreaterThan(0);
+
+    // The sample article has no cover and no cover job.
+    fireEvent.change(brandSelect, { target: { value: 'nerdit' } });
+    fireEvent.click(within(nav).getByRole('button', { name: /^Articles/i }));
+    expect(screen.getAllByText('Made 8 Dec 2026, 2:30 pm IST · Not recorded').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('No cover and no cover job').length).toBeGreaterThan(0);
+  });
+
   it('supports Phase 2 ROI screens: Enquiries drawer keyword detection, Bio page & links, and Festivals/Shopify', () => {
     render(<App />);
     const nav = getSidebarNav();
@@ -375,6 +392,8 @@ describe('Brand Studio Graphical App', () => {
     const created = (stored.posts || []).find((p: { title?: string }) => p.title === 'IST Schedule Normalized Post');
     expect(created).toBeDefined();
     expect(created.scheduledAt).toBe('2026-12-10T06:00:00.000Z');
+    // Owner 2026-12-14: a post written in New post is marked as written by hand.
+    expect(created.generatedBy).toBe('manual');
   });
 
   it('imports a Studio plugin social-pack.json + media folder via Import posts from file modal', async () => {
@@ -428,6 +447,7 @@ describe('Brand Studio Graphical App', () => {
       expect(imported.status).toBe('pending');
       expect(imported.scheduledAt).toBe('2026-12-11T13:30:00.000Z');
       expect(imported.mediaUrls.length).toBe(1);
+      expect(imported.generatedBy).toBe('plugin_pack');
     });
   });
 

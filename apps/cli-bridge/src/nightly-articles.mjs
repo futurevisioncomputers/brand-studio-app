@@ -126,6 +126,8 @@ export async function runAllEnabledBrands({ apiUrl, token, fetch: f = fetch, wri
         targetKeyword: brief.targetKeyword,
         secondaryKeywords: written.secondaryKeywords ?? [],
         markdown: placed.markdown,
+        // Owner 2026-12-14: the card shows which tool wrote it.
+        ...(written.provider ? { generatedBy: String(written.provider) } : {}),
         ...(placed.motionVisuals.length ? { motionVisuals: placed.motionVisuals } : {}),
       });
       if (r.res.ok && r.json.ok !== false) saved.push(brief.brandId);

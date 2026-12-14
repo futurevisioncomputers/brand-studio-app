@@ -557,6 +557,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
           kind: String(req.body?.kind || ''),
           targetKeyword: String(req.body?.targetKeyword || ''),
           secondaryKeywords: Array.isArray(req.body?.secondaryKeywords) ? req.body.secondaryKeywords.map(String) : [],
+          generatedBy: String(req.body?.generatedBy || ''),
         };
         const refusal = checkLocalArticle(brand, input);
         if (refusal) throw new HttpError(422, refusal);

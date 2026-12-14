@@ -7,6 +7,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   BRAND_COURSE_CATALOG,
   articleCoverRequest,
+  cleanMadeByTool,
   evaluateBrandArticleFacts,
   injectRelatedCoursesMarkdown,
   istDayAndTime,
@@ -89,6 +90,8 @@ export interface LocalArticleInput {
   kind?: string;
   targetKeyword?: string;
   secondaryKeywords?: string[];
+  /** Owner 2026-12-14: the PC tool that wrote it (claude, codex, gemini); unknown names are dropped. */
+  generatedBy?: string;
 }
 
 /** The proposed article the PC writer saves: the brand's own related courses only, waiting for approval. */
@@ -104,6 +107,7 @@ export function buildLocalDailyArticle(brand: BrandProfile, input: LocalArticleI
   );
   const researchSources = brand.website ? [{ url: brand.website, quote: `${brand.name} official reference` }] : [];
   const facts = evaluateBrandArticleFacts({ title, markdown, researchSources }, brand);
+  const generatedBy = cleanMadeByTool(input.generatedBy);
   return {
     id: localDailyArticleId(brand.id, today),
     brandId: brand.id,
@@ -120,6 +124,7 @@ export function buildLocalDailyArticle(brand: BrandProfile, input: LocalArticleI
     scheduledPublishAt: nextDailySlot(brand, nowIso),
     rulebookVersion: brand.creative.rulebook.version,
     syndicationLinks: {},
+    ...(generatedBy ? { generatedBy } : {}),
     createdBy: LOCAL_WRITER,
     createdAt: nowIso,
     updatedAt: nowIso,

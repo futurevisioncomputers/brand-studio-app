@@ -79,6 +79,15 @@ describe('local daily article (fix 53)', () => {
     expect(late.scheduledPublishAt).toBe(new Date('2026-12-13T10:00:00+05:30').toISOString());
   });
 
+  it('records which PC tool wrote the article, and only a known tool name (owner 2026-12-14)', () => {
+    const b = brand();
+    const md = `# Power BI Roadmap\n\n${words(900)}`;
+    expect(buildLocalDailyArticle(b, { title: 'T', markdown: md, generatedBy: 'claude' }, MORNING).generatedBy).toBe('claude');
+    expect(buildLocalDailyArticle(b, { title: 'T', markdown: md, generatedBy: 'Codex' }, MORNING).generatedBy).toBe('codex');
+    expect(buildLocalDailyArticle(b, { title: 'T', markdown: md, generatedBy: 'nvidia' }, MORNING)).not.toHaveProperty('generatedBy');
+    expect(buildLocalDailyArticle(b, { title: 'T', markdown: md }, MORNING)).not.toHaveProperty('generatedBy');
+  });
+
   it("the PC's saved article gets its own cover-only Canva job, tied to it by id", () => {
     const b = brand({ dailyArticleTimeIst: '18:00' });
     const art = buildLocalDailyArticle(b, { title: 'Power BI Roadmap', markdown: `# Power BI Roadmap\n\n${words(900)}` }, MORNING);

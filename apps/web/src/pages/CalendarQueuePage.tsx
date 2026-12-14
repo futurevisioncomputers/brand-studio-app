@@ -4,6 +4,8 @@ import {
   evaluateSocialPostRules,
   resolvePlatformPostUrl,
   shouldRouteToManualQueue,
+  madeByLabel,
+  madeOnLabel,
   missingMediaError,
   toIstDatetimeLocalValue,
   toIstIsoString,
@@ -683,6 +685,7 @@ export default function CalendarQueuePage() {
                       <p className="text-xs font-semibold text-slate-500">
                         {formatHumanSchedule(post.scheduledAt)}
                       </p>
+                      <p className="text-xs text-slate-500">{`Made ${madeOnLabel(post.createdAt)} · ${madeByLabel(post)}`}</p>
 
                       <TargetPlatformRow platforms={post.platforms} connections={connections[post.brandId]} />
 

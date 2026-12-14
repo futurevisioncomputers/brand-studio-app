@@ -451,6 +451,8 @@ export interface SocialPost {
   postingStartedAt?: string;
   errorAlert?: string;
   results: Partial<Record<SocialPlatform, PlatformResult>>;
+  /** Owner 2026-12-14: the tool that wrote it (Claude, Codex, Gemini, plugin pack, by hand); missing on older items. */
+  generatedBy?: import('./madeBy').MadeByTool;
   createdBy: string;
   approvedBy?: string;
   postedBy?: string;
@@ -521,6 +523,8 @@ export interface BrandArticle {
   factCheckStatus?: 'ready' | 'held';
   factCheckProblems?: string[];
   humanScore?: number;
+  /** Owner 2026-12-14: the tool that wrote it (Claude, Codex, Gemini, plugin pack, by hand); missing on older items. */
+  generatedBy?: import('./madeBy').MadeByTool;
   createdBy: string;
   approvedBy?: string;
   createdAt: string;
@@ -811,6 +815,8 @@ export interface DesignRequest {
   articleId?: string;
   scheduledAt?: string;
   source: 'sheet_brief' | 'daily_post' | 'auto_generate';
+  /** Owner 2026-12-14: the tool that wrote it (Claude, Codex, Gemini, plugin pack, by hand); missing on older items. */
+  generatedBy?: import('./madeBy').MadeByTool;
   createdBy: string;
   createdAt: string;
   updatedAt: string;

@@ -143,3 +143,33 @@ export function coverTargetArticleId(
   const title = coverTitle(req);
   return articles.find((a) => a.brandId === req.brandId && a.title.trim().toLowerCase() === title)?.id;
 }
+
+/**
+ * Owner 2026-12-14: what is wrong with an article's cover, for its card, or null when it has one. Its job is found by
+ * articleId, or by the `dr-artcov-<articleId>` id for jobs saved without one.
+ */
+export function articleCoverIssue(
+  article: { id: string; brandId: string; coverImageUrl?: string },
+  requests: readonly DesignRequest[],
+): string | null {
+  if (String(article.coverImageUrl || '').trim()) return null;
+  const job = requests.find(
+    (r) =>
+      r.brandId === article.brandId &&
+      isCoverRequest(r) &&
+      (r.articleId ? r.articleId === article.id : r.id === `dr-artcov-${article.id}`),
+  );
+  if (!job) return 'No cover and no cover job';
+  switch (job.status) {
+    case 'waiting_for_pc':
+      return 'Cover waiting for the PC';
+    case 'waiting_for_canva':
+      return 'Cover waiting: Canva is not signed in on the PC';
+    case 'in_progress':
+      return 'Cover being made in Canva';
+    case 'failed':
+      return 'Cover design failed or was skipped';
+    default:
+      return 'Cover made but not attached';
+  }
+}

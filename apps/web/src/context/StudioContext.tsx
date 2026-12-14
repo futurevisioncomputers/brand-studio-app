@@ -29,6 +29,8 @@ import {
   shouldRouteToManualQueue,
   missingMediaError,
   coverJobsForDeletedArticle,
+  cleanMadeByTool,
+  type MadeByTool,
   toIstIsoString,
   toSlug,
   type ArticleSyndicationTarget,
@@ -1166,6 +1168,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       status: 'pending',
       id: `post-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       results: {},
+      // Owner 2026-12-14: the card shows which tool made it; a pack post without one is the plugin pack's.
+      generatedBy: draft.generatedBy ?? (draft.packId ? 'plugin_pack' : 'manual'),
       createdBy: currentUser.uid,
       createdAt: now,
       updatedAt: now,
@@ -1360,6 +1364,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       id: `art-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       status: 'proposed',
       syndicationLinks: {},
+      generatedBy: draft.generatedBy ?? 'manual',
       createdBy: currentUser.uid,
       createdAt: now,
       updatedAt: now,
@@ -2552,6 +2557,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     referencePhotosDir?: string;
     scheduledAtOverride?: string;
     captionsOverride?: DesignRequest['captions'];
+    /** Owner 2026-12-14: the tool that wrote captionsOverride, saved on the post. */
+    generatedByOverride?: MadeByTool;
     audioCueOverride?: string;
     onProgress?: (step: string) => void;
     /** Fix 42: one 16:9 1600x900 cover, no social post. */
@@ -2678,6 +2685,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         brandId: brand.id,
         status: 'pending',
         mediaUrls,
+        generatedBy: opts.generatedByOverride ?? cleanMadeByTool(startData.provider) ?? 'plugin_pack',
         ...(opts.scheduledAtOverride ? { scheduledAt: opts.scheduledAtOverride } : {}),
         ...(opts.captionsOverride?.instagramCaption ? { instagramCaption: opts.captionsOverride.instagramCaption } : {}),
         ...(opts.captionsOverride?.facebookText ? { facebookText: opts.captionsOverride.facebookText } : {}),
@@ -2726,6 +2734,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         researchSources: brand.website ? [{ url: brand.website, quote: `${brand.name} reference` }] : [],
         markdown: enrichedMd,
         ...(packMotions.length ? { motionVisuals: packMotions } : {}),
+        generatedBy: cleanMadeByTool(startData.provider) ?? 'plugin_pack',
         status: 'proposed',
         rulebookVersion: brand.creative.rulebook.version,
       });
@@ -2861,6 +2870,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         postCount: 1,
         scheduledAtOverride: reqItem.scheduledAt,
         captionsOverride: reqItem.captions,
+        ...(reqItem.generatedBy ? { generatedByOverride: reqItem.generatedBy } : {}),
         audioCueOverride: reqItem.audioCue,
         onProgress,
         ...(isArticleCoverReq ? { coverOnly: true, articleTitle } : {}),
@@ -3028,6 +3038,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           status: 'waiting_for_pc',
           scheduledAt,
           source: 'auto_generate',
+          ...(cleanMadeByTool(data.provider) ? { generatedBy: cleanMadeByTool(data.provider) } : {}),
           createdBy: currentUser.uid,
           createdAt: nowIso,
           updatedAt: nowIso,
@@ -3059,6 +3070,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           researchSources: brand.website ? [{ url: brand.website, quote: `${brand.name} reference` }] : [],
           markdown: enrichedMarkdown,
           ...(autoMotions.length ? { motionVisuals: autoMotions } : {}),
+          ...(cleanMadeByTool(data.provider) ? { generatedBy: cleanMadeByTool(data.provider) } : {}),
           status: 'proposed',
           rulebookVersion: brand.creative.rulebook.version,
         });

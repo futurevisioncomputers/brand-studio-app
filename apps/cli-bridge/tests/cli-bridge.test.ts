@@ -594,6 +594,7 @@ describe('PC daily writer (fix 53)', () => {
         fetch: f as never,
         now: new Date('2026-12-12T06:00:00Z'),
         writeArticle: async () => ({
+          provider: 'claude',
           markdown: '# T\n\nIntro.\n\n## A\n\nText.\n\n## B\n\nMore.',
           secondaryKeywords: [],
           packDir: dir,
@@ -614,6 +615,8 @@ describe('PC daily writer (fix 53)', () => {
       ]);
       expect(Buffer.from(String(uploads[0].dataBase64), 'base64').toString()).toBe('GIF89a-one');
       const save = calls.find((c) => c.action === 'bridge-save-article') as Record<string, unknown>;
+      // Owner 2026-12-14: the article records which PC tool wrote it.
+      expect(save.generatedBy).toBe('claude');
       expect(String(save.markdown)).toContain('## A\n\n![Flow.](https://store.test/nerdit-2026-12-12-motion-1.gif)');
       expect(save.motionVisuals).toEqual([
         { gif: 'https://store.test/nerdit-2026-12-12-motion-1.gif', png: 'https://store.test/nerdit-2026-12-12-motion-1.png', style: 'journey', caption: 'Flow.' },

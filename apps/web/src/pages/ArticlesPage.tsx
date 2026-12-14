@@ -7,7 +7,10 @@ import {
   articleMotionCount,
   articlePicturesReady,
   articleSitesFor,
+  articleCoverIssue,
   coverJobNeeded,
+  madeByLabel,
+  madeOnLabel,
   articleTeaserPlatforms,
   buildArticleSyndicationKit,
   buildUtmUrl,
@@ -864,6 +867,13 @@ export default function ArticlesPage() {
                     </div>
                     <h2 className="text-lg font-extrabold text-slate-900">{art.title}</h2>
                     <p className="text-xs text-slate-500">Keyword: {art.targetKeyword}</p>
+                    <p className="text-xs text-slate-500">{`Made ${madeOnLabel(art.createdAt)} · ${madeByLabel(art)}`}</p>
+                    {(() => {
+                      const coverIssue = articleCoverIssue(art, designRequests);
+                      return coverIssue ? (
+                        <p className="text-xs font-semibold text-amber-800">{coverIssue}</p>
+                      ) : null;
+                    })()}
                     {art.canonicalUrl && (
                       <p className="flex items-center gap-1.5 text-xs font-semibold text-teal-700">
                         <Globe className="h-4 w-4" /> Canonical: {art.canonicalUrl}
