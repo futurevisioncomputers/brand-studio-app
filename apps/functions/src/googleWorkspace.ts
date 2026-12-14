@@ -863,7 +863,7 @@ function cleanHashtagTag(raw: string): string {
   return cleaned ? `#${cleaned.slice(0, 28)}` : '';
 }
 
-function defaultPlatformsForFormat(brand: BrandProfile, format: SocialFormat): SocialPlatform[] {
+export function defaultPlatformsForFormat(brand: BrandProfile, format: SocialFormat): SocialPlatform[] {
   const enabled = (p: SocialPlatform) => brand.creative.rulebook.platforms?.[p]?.enabled !== false;
   const preferred: SocialPlatform[] =
     format === 'reel' || format === 'story' ? ['instagram', 'facebook'] : ['instagram', 'facebook', 'linkedin'];

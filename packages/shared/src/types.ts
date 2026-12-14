@@ -433,6 +433,8 @@ export interface SocialPost {
   checkedChecklistIds?: string[];
   trackedLinkCode?: string;
   recycledFromPostId?: string;
+  /** Owner 2026-12-14: the daily post design request the PC made this post from. */
+  designRequestId?: string;
   externalProductId?: string;
   mediaMeta?: MediaMeta;
   instagramCaption: string;

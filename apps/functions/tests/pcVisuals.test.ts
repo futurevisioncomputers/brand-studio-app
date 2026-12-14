@@ -28,3 +28,21 @@ describe('PC writer visuals upload (fix 53)', () => {
     expect(cleanMotionVisuals([mine, foreign, otherBrand, { ...mine, style: 'meme' }], prefix)).toEqual([mine]);
   });
 });
+
+describe('post media upload (daily posts, owner 2026-12-14)', () => {
+  const mp4 = (bytes: number) => Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypisom'), Buffer.alloc(bytes)]).toString('base64');
+
+  it('takes an MP4 into the post media folder when purpose is post', () => {
+    const ok = checkVisualUpload({ brandId: 'nerdit', name: 'reel-1.mp4', contentType: 'video/mp4', dataBase64: mp4(100), purpose: 'post' }, '2026-12-15');
+    expect(ok.path).toBe('brands/nerdit/post-media/2026-12-15/reel-1.mp4');
+    expect(ok.contentType).toBe('video/mp4');
+    const png = checkVisualUpload({ brandId: 'nerdit', name: 'p.png', contentType: 'image/png', dataBase64: PNG, purpose: 'post' }, '2026-12-15');
+    expect(png.path).toBe('brands/nerdit/post-media/2026-12-15/p.png');
+  });
+
+  it('refuses an MP4 over the limit, a fake MP4, or an MP4 for an article', () => {
+    expect(() => checkVisualUpload({ brandId: 'nerdit', name: 'r.mp4', contentType: 'video/mp4', dataBase64: mp4(26 * 1024 * 1024), purpose: 'post' }, 'd')).toThrow(/MB/);
+    expect(() => checkVisualUpload({ brandId: 'nerdit', name: 'r.mp4', contentType: 'video/mp4', dataBase64: GIF, purpose: 'post' }, 'd')).toThrow(/not an MP4/);
+    expect(() => checkVisualUpload({ brandId: 'nerdit', name: 'r.mp4', contentType: 'video/mp4', dataBase64: mp4(100) }, 'd')).toThrow(/GIF or PNG/);
+  });
+});

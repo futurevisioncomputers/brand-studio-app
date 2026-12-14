@@ -74,3 +74,66 @@ describe('design_request jobs (daily posts)', () => {
     expect(designDonePatch('j1', '', { jobId: 'other' }, NOW)).toBeNull();
   });
 });
+
+describe('PC saves posts (bridge-record-pack, bridge-save-post)', () => {
+  const BUCKET = 'fv-brand-studio.firebasestorage.app';
+  const brand = { id: 'futurevision', dailyPostTimeIst: '10:30', creative: { rulebook: { schedule: { exactTimes: ['09:30'] }, platforms: {} } } };
+  const held = { id: 'dr-a', brandId: 'futurevision', status: 'in_progress', jobId: 'pcj-1', source: 'daily_post', format: 'reel', topic: 'Python tips', targetKeyword: 'python', scheduledAt: '2026-12-16T05:00:00.000Z' };
+  const captions = { instagramCaption: 'IG', facebookText: 'FB', linkedinText: 'LI' };
+  const url = async (name: string) => {
+    const { postMediaPrefix } = await import('../src/pcPosts');
+    return `${postMediaPrefix(BUCKET, 'futurevision')}2026-12-15%2F${name}?alt=media&token=t`;
+  };
+
+  it('record-pack stores the pack folder and files only while the job holds the request', async () => {
+    const { checkRecordPack } = await import('../src/pcPosts');
+    expect(checkRecordPack({ jobId: 'pcj-1', packDir: 'D:/packs/fv-1', files: ['media/a.png'] }, held)).toEqual({ packDir: 'D:/packs/fv-1', packFiles: ['media/a.png'] });
+    expect(() => checkRecordPack({ jobId: 'pcj-2', packDir: 'x', files: [] }, held)).toThrow(expect.objectContaining({ status: 409 }));
+  });
+
+  it('a media link from anywhere else is refused with 400', async () => {
+    const { planSavePost } = await import('../src/pcPosts');
+    const body = { jobId: 'pcj-1', mediaUrls: ['https://evil.example/x.png'], captions, provider: 'claude' };
+    expect(() => planSavePost(body, held, { bucket: BUCKET, brand, nowIso: NOW, takenIsos: [] })).toThrow(expect.objectContaining({ status: 400 }));
+  });
+
+  it('a wrong jobId is refused with 409', async () => {
+    const { planSavePost } = await import('../src/pcPosts');
+    const body = { jobId: 'pcj-x', mediaUrls: [await url('r.mp4')], captions, provider: 'claude' };
+    expect(() => planSavePost(body, held, { bucket: BUCKET, brand, nowIso: NOW, takenIsos: [] })).toThrow(expect.objectContaining({ status: 409 }));
+  });
+
+  it('daily_post makes a new pending post with the request format, schedule and maker', async () => {
+    const { planSavePost } = await import('../src/pcPosts');
+    const media = await url('r.mp4');
+    const plan = planSavePost({ jobId: 'pcj-1', mediaUrls: [media], captions, provider: 'claude' }, held, { bucket: BUCKET, brand, nowIso: NOW, takenIsos: [] });
+    expect(plan.kind).toBe('create');
+    if (plan.kind !== 'create') return;
+    expect(plan.post).toMatchObject({
+      brandId: 'futurevision',
+      status: 'pending',
+      format: 'reel',
+      designRequestId: 'dr-a',
+      generatedBy: 'claude',
+      scheduledAt: '2026-12-16T05:00:00.000Z',
+      mediaUrls: [media],
+      instagramCaption: 'IG',
+      facebookText: 'FB',
+      linkedinText: 'LI',
+    });
+  });
+
+  it('post_picture keeps the post id and its captions, sets the media and the next free daily slot', async () => {
+    const { planSavePost } = await import('../src/pcPosts');
+    const media = await url('p.png');
+    const dr = { ...held, source: 'post_picture', postId: 'post-7' };
+    // NOW = 2026-12-15 12:00 IST: today's 10:30 slot has passed, tomorrow's 10:30 is taken, so the 17th.
+    const plan = planSavePost({ jobId: 'pcj-1', mediaUrls: [media], captions: { instagramCaption: 'NEW', facebookText: 'NEW', linkedinText: 'NEW' }, provider: 'claude' }, dr, {
+      bucket: BUCKET,
+      brand,
+      nowIso: NOW,
+      takenIsos: ['2026-12-16T05:00:00.000Z'],
+    });
+    expect(plan).toEqual({ kind: 'update', postId: 'post-7', patch: { mediaUrls: [media], status: 'pending', scheduledAt: '2026-12-17T05:00:00.000Z', updatedAt: NOW } });
+  });
+});

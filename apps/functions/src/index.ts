@@ -119,6 +119,7 @@ import {
   type WaitingCover,
   type DesignRequestState,
 } from './pcQueue';
+import { checkRecordPack, PcPostError, planSavePost, type HeldRequest, type SavePostPlan } from './pcPosts';
 import {
   LOCAL_WRITER,
   bridgeTokenMatches,
@@ -526,6 +527,65 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
         // Away from the PC too: Canva not connected = the one-a-day owner mail.
         if (updated.mailOwner) await mailCanvaWaitingOnce(updated.brandId).catch(() => undefined);
         res.status(200).json({ ok: true });
+        return;
+      }
+
+      if (pcAction === 'bridge-record-pack' || pcAction === 'bridge-save-post') {
+        // Owner 2026-12-14: the PC's daily post design, saved only by the job that holds its design request.
+        const requestId = String(req.body?.requestId || '').trim();
+        if (!/^[A-Za-z0-9_-]{2,120}$/.test(requestId)) throw new HttpError(400, 'requestId is required.');
+        const drRef = db().doc(`designRequests/${requestId}`);
+        const asHttp = (err: unknown): never => {
+          if (err instanceof PcPostError) throw new HttpError(err.status, err.message);
+          throw err;
+        };
+        if (pcAction === 'bridge-record-pack') {
+          await db().runTransaction(async (tx) => {
+            const snap = await tx.get(drRef);
+            let out: ReturnType<typeof checkRecordPack> | undefined;
+            try {
+              out = checkRecordPack(req.body ?? {}, snap.exists ? ({ ...(snap.data() as Omit<HeldRequest, 'id'>), id: snap.id } as HeldRequest) : null);
+            } catch (err) {
+              asHttp(err);
+            }
+            tx.update(drRef, { ...out, updatedAt: nowIso });
+          });
+          res.status(200).json({ ok: true });
+          return;
+        }
+        const bucket = getStorage().bucket().name;
+        const saved = await db().runTransaction(async (tx) => {
+          const snap = await tx.get(drRef);
+          const dr = snap.exists ? ({ ...(snap.data() as Omit<HeldRequest, 'id'>), id: snap.id } as HeldRequest) : null;
+          const brandSnap = dr ? await tx.get(db().doc(`brands/${dr.brandId}`)) : null;
+          const takenSnap = dr
+            ? await tx.get(db().collection('socialPosts').where('brandId', '==', dr.brandId).where('scheduledAt', '>=', nowIso).limit(60))
+            : null;
+          const brand = { ...(brandSnap?.data() as BrandProfile | undefined), id: String(dr?.brandId || '') } as BrandProfile;
+          const takenIsos = (takenSnap?.docs ?? []).filter((d) => d.id !== dr?.postId).map((d) => String(d.data().scheduledAt || ''));
+          let plan: SavePostPlan | undefined;
+          try {
+            plan = planSavePost(req.body ?? {}, dr, { bucket, brand, nowIso, takenIsos });
+          } catch (err) {
+            asHttp(err);
+          }
+          if (!plan) throw new HttpError(500, 'No save plan.');
+          let postId: string;
+          if (plan.kind === 'update') {
+            const postRef = db().doc(`socialPosts/${plan.postId}`);
+            const postSnap = await tx.get(postRef);
+            if (!postSnap.exists || postSnap.data()?.brandId !== dr?.brandId) throw new HttpError(404, 'The post for this picture was not found.');
+            tx.update(postRef, plan.patch);
+            postId = plan.postId;
+          } else {
+            const postRef = db().collection('socialPosts').doc();
+            tx.set(postRef, plan.post);
+            postId = postRef.id;
+          }
+          tx.update(drRef, { status: 'completed', postId, updatedAt: nowIso });
+          return postId;
+        });
+        res.status(200).json({ ok: true, postId: saved });
         return;
       }
 
