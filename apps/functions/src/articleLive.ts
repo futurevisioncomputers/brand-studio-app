@@ -8,6 +8,7 @@
  *   keeps the one list; Brand Studio never reads NERDIT Firestore), for other brands in a Firestore transaction on
  *   the article's `syndicationMeta`.
  */
+import { ARTICLE_PICTURES_REFUSAL, articlePicturesReady } from '@brand-studio/shared';
 import type { ArticleStatus, ArticleSyndicationTarget, BrandArticle } from '@brand-studio/shared';
 
 type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
@@ -91,6 +92,11 @@ export function pickLiveChecks<T extends LiveCandidate>(articles: readonly T[], 
     .filter((a) => a.status === 'waiting_live' && !!a.canonicalUrl)
     .filter((a) => !a.liveCheckedAt || now - Date.parse(a.liveCheckedAt) >= LIVE_CHECK_EVERY_MS)
     .slice(0, max);
+}
+
+/** Fix 53: publishing (button, scheduler 2.6, NERDIT draft) and new copies need the cover and 2 animated pictures. */
+export function picturesRefusal(article: Pick<BrandArticle, 'markdown' | 'motionVisuals' | 'coverImageUrl'>): string | null {
+  return articlePicturesReady(article) ? null : ARTICLE_PICTURES_REFUSAL;
 }
 
 /** Copies, teasers, stats and reports use the URL only once the article is live on its website (fix 44). */

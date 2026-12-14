@@ -183,13 +183,13 @@ describe('cloud writing actions are gone (fix 53)', () => {
     const res = await call(workspaceApi as never, { action: 'auto-generate', brandId: 'futurevision' });
     expect(res.statusCode).toBe(410);
     expect(JSON.stringify(res.body)).toMatch(/Cloud writing was removed: use the CLI Bridge/);
-  });
+  }, 30_000); // cold import of index.ts is slow under the full parallel suite
 
   it('brandApi generate-daily-article answers 410', async () => {
     const { brandApi } = await import('../src/index');
     const res = await call(brandApi as never, { action: 'generate-daily-article', brandId: 'futurevision' });
     expect(res.statusCode).toBe(410);
-  });
+  }, 30_000);
 });
 
 describe('daily writer topics, sheet briefs and failure counts (fix 53)', () => {

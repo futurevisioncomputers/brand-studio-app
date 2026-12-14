@@ -1,7 +1,11 @@
 import { useState, type ChangeEvent } from 'react';
 import {
   ARTICLE_SYNDICATION_META,
+  MIN_ARTICLE_VISUALS,
+  articleMotionCount,
+  articlePicturesReady,
   articleSitesFor,
+  coverJobNeeded,
   articleTeaserPlatforms,
   buildArticleSyndicationKit,
   buildUtmUrl,
@@ -83,6 +87,7 @@ export default function ArticlesPage() {
     createPost,
     uploadMedia,
     addSyndicationLink,
+    designRequests,
   } = useStudio();
   const brand = activeBrand ?? visibleBrands[0];
   const scoped = activeBrand ? articles.filter((a) => a.brandId === activeBrand.id) : articles;
@@ -410,6 +415,35 @@ export default function ArticlesPage() {
     setMarkdown('');
     setScheduledPublishAtLocal('');
     setEditorOpen(false);
+  }
+
+  // Fix 53: Approve refuses an article without its cover and 2 pictures; show why instead of a success toast.
+  function handleApproveArticle(art: BrandArticle) {
+    setPubErr(null);
+    try {
+      approveArticle(art.id);
+      showToast({ message: `Approved article "${art.title}".` });
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Failed to approve article.');
+    }
+  }
+
+  async function handleMakeCover(art: BrandArticle) {
+    setPubErr(null);
+    try {
+      const res = await queueArticleCanvaCover(art.brandId, {
+        title: art.title,
+        targetKeyword: art.targetKeyword || art.title,
+        articleId: art.id,
+      });
+      showToast({
+        message: res.queued
+          ? `Queued the Canva cover for "${art.title}".`
+          : `The Canva cover for "${art.title}" is already queued.`,
+      });
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Failed to queue Canva cover.');
+    }
   }
 
   async function handlePublishArticle(articleId: string) {
@@ -746,6 +780,9 @@ export default function ArticlesPage() {
           const embeddedCount = extractMarkdownImages(art.markdown).length;
           // Fix 44: copies, teasers and backlinks use the article's URL, so they wait until it is live.
           const isLive = art.status === 'published_site' || art.status === 'syndicated';
+          // Fix 53: cover + at least 2 animated pictures before approve/publish.
+          const picturesReady = articlePicturesReady(art);
+          const motionCount = articleMotionCount(art);
           const editableCopies = Object.entries(art.syndicationMeta ?? {}).filter(
             ([t, e]) => e?.status === 'posted' && Boolean(e.externalId) && UPDATABLE_TARGETS.includes(t as ArticleSyndicationTarget),
           ).length;
@@ -784,6 +821,11 @@ export default function ArticlesPage() {
                       >
                         {art.coverImageUrl ? 'Cover ✓' : 'Cover missing'} · {embeddedCount} body img
                       </span>
+                      {!picturesReady && !isLive && art.status !== 'waiting_live' && (
+                        <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
+                          Waiting for pictures
+                        </span>
+                      )}
                       {art.needsWriting && (
                         <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-900">
                           Too short · Needs writing
@@ -839,7 +881,7 @@ export default function ArticlesPage() {
                       <Edit3 className="h-4 w-4" /> Edit &amp; images
                     </button>
                   )}
-                  {can('propose_draft', art.brandId) && cliBridgeOnline && embeddedCount === 0 && (
+                  {can('propose_draft', art.brandId) && cliBridgeOnline && motionCount < MIN_ARTICLE_VISUALS && (
                     <button
                       type="button"
                       disabled={illustratingId === art.id}
@@ -847,16 +889,32 @@ export default function ArticlesPage() {
                       className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 px-3.5 py-2 text-sm font-bold text-teal-900 hover:bg-teal-100 disabled:opacity-50"
                     >
                       <Wand2 className="h-4 w-4 text-teal-700" />
-                      {illustratingId === art.id ? 'Drawing…' : '+ Graphs (Plugin)'}
+                      {illustratingId === art.id ? 'Drawing…' : 'Make pictures'}
                     </button>
+                  )}
+                  {can('propose_draft', art.brandId) && !art.coverImageUrl && !isLive && (
+                    coverJobNeeded(art, designRequests) ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleMakeCover(art)}
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-sm font-bold text-amber-900 hover:bg-amber-100"
+                      >
+                        <ImagePlus className="h-4 w-4" /> Make cover
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-sm font-bold text-stone-500"
+                      >
+                        <ImagePlus className="h-4 w-4" /> Cover queued
+                      </button>
+                    )
                   )}
                   {can('publish_article', art.brandId) && (art.status === 'draft' || art.status === 'proposed') && (
                     <button
                       type="button"
-                      onClick={() => {
-                        approveArticle(art.id);
-                        showToast({ message: `Approved article "${art.title}".` });
-                      }}
+                      onClick={() => handleApproveArticle(art)}
                       className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-bold text-white"
                     >
                       <Check className="h-4 w-4" /> Approve
@@ -1415,10 +1473,7 @@ export default function ArticlesPage() {
           brand={visibleBrands.find((b) => b.id === previewArticle.brandId) ?? brand}
           canApproveOrPublish={can('publish_article', previewArticle.brandId)}
           publishing={publishingArticleId === previewArticle.id}
-          onApprove={() => {
-            approveArticle(previewArticle.id);
-            showToast({ message: `Approved article "${previewArticle.title}".` });
-          }}
+          onApprove={() => handleApproveArticle(previewArticle)}
           onPublish={() => void handlePublishArticle(previewArticle.id)}
           onEditVisuals={
             previewArticle.id === 'draft-preview' || !can('propose_draft', previewArticle.brandId)

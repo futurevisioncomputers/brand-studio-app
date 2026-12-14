@@ -56,6 +56,8 @@ import {
   type WebsiteCmsType,
   coverJobNeeded,
   coverTargetArticleId,
+  articlePicturesReady,
+  ARTICLE_PICTURES_REFUSAL,
 } from '@brand-studio/shared';
 import { readShowHelpIconsPref, writeShowHelpIconsPref } from '../components/ui/InfoTip';
 import { getFirebaseClients, isFirebaseConfigured } from '../firebase';
@@ -1366,6 +1368,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
 
   function approveArticle(articleId: string) {
+    const target = articles.find((a) => a.id === articleId);
+    // Fix 53: no article is approved without its cover and at least 2 pictures.
+    if (target && !articlePicturesReady(target)) throw new Error(ARTICLE_PICTURES_REFUSAL);
     const patch = { status: 'approved' as const, approvedBy: currentUser.uid, updatedAt: new Date().toISOString() };
     setArticles((prev) => prev.map((a) => (a.id === articleId ? { ...a, ...patch } : a)));
     runCloud(() => cloudUpdateArticle(articleId, patch));
@@ -1419,6 +1424,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   async function publishArticleToSite(articleId: string): Promise<{ canonicalUrl?: string; message?: string }> {
     const target = articles.find((a) => a.id === articleId);
     if (!target) return {};
+    // Fix 53: the server refuses too; refuse here first so demo mode behaves the same.
+    if (!articlePicturesReady(target)) throw new Error(ARTICLE_PICTURES_REFUSAL);
     const brand = brands.find((b) => b.id === target.brandId);
     if (isFirebaseConfigured) {
       const res = await cloudPublishArticleToSite(target.brandId, articleId);
@@ -1693,6 +1700,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const brand = brands.find((b) => b.id === art.brandId);
     if (!brand) {
       return { syndicationLinks: art.syndicationLinks, results: [], message: 'Brand not found.' };
+    }
+    // Fix 53: new copies need the pictures; updating copies already posted (force) stays allowed.
+    if (!force && !articlePicturesReady(art)) {
+      return { syndicationLinks: art.syndicationLinks, results: [], message: ARTICLE_PICTURES_REFUSAL };
     }
     if (isFirebaseConfigured) {
       const res = await cloudSyndicateArticle(art.brandId, articleId, target, force);

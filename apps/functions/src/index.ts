@@ -84,6 +84,7 @@ import {
   crossPostSite,
   nerditCopyClient,
   pickLiveChecks,
+  picturesRefusal,
   syndicateAllowed,
   updatableTargets,
   type ClaimResult,
@@ -819,6 +820,9 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       if (article.brandId !== brandId) throw new HttpError(403, 'Article does not belong to this brand.');
       // Fix 44: copies point at the article's URL, so they wait until the article is live on its website.
       if (!syndicateAllowed(article.status)) throw new HttpError(409, 'Publish to the website first.');
+      // Fix 53: new copies need the cover and pictures; updating copies already posted stays allowed.
+      const copyRefusal = force ? null : picturesRefusal(article);
+      if (copyRefusal) throw new HttpError(409, copyRefusal);
 
       const deps = await loadCrossPostDeps(brand);
       let requestedTargets: ArticleSyndicationTarget[] = [];
@@ -1373,6 +1377,8 @@ export const runScheduledSocialPosts = onSchedule(
         if (Date.now() >= startMs + SCHEDULER_BUDGET_MS) break;
         const artData = artDoc.data() as BrandArticle;
         if (!artData.scheduledPublishAt || artData.scheduledPublishAt > nowIso) continue;
+        // Fix 53: held until its cover and pictures are made; it goes out on the next run after that.
+        if (picturesRefusal(artData)) continue;
         const b = await loadBrandOnce(artData.brandId);
         if (!b || !b.active || b.websiteCms.type === 'none') continue;
         try {
@@ -2801,6 +2807,9 @@ async function executePublishArticle(
   actorUid: string,
 ) {
   const article = { id: articleSnap.id, ...(articleSnap.data() as Omit<BrandArticle, 'id'>) };
+  // Fix 53: never published (button, scheduler, NERDIT draft) without its cover and 2 animated pictures.
+  const noPictures = picturesRefusal(article);
+  if (noPictures) throw new HttpError(409, noPictures);
   const validation = validateArticleAgainstRulebook(article, brand);
   if (validation.hardErrors.length > 0) {
     throw new HttpError(400, validation.hardErrors.join(' '));

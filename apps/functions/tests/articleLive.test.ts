@@ -7,6 +7,7 @@ import {
   crossPostOnce,
   nerditCopyClient,
   pickLiveChecks,
+  picturesRefusal,
   syndicateAllowed,
   updatableTargets,
   crossPostSite,
@@ -81,6 +82,23 @@ describe('syndicateAllowed', () => {
     expect(syndicateAllowed('approved')).toBe(false);
     expect(syndicateAllowed('published_site')).toBe(true);
     expect(syndicateAllowed('syndicated')).toBe(true);
+  });
+});
+
+describe('picturesRefusal (fix 53)', () => {
+  const visuals = [
+    { gif: 'https://x/1.gif', png: 'https://x/1.png', style: 'journey' as const, caption: 'a' },
+    { gif: 'https://x/2.gif', png: 'https://x/2.png', style: 'chart' as const, caption: 'b' },
+  ];
+  const ready = {
+    markdown: '# T\n\n![a](https://x/1.gif)\n\n![b](https://x/2.gif)',
+    motionVisuals: visuals,
+    coverImageUrl: 'https://x/cover.png',
+  };
+  it('publishing, the scheduler and new copies are refused without the cover and 2 animated pictures', () => {
+    expect(picturesRefusal(ready)).toBeNull();
+    expect(picturesRefusal({ ...ready, coverImageUrl: undefined })).toBe('Add the cover and at least 2 pictures first');
+    expect(picturesRefusal({ ...ready, markdown: '# T\n\n![a](https://x/1.gif)' })).toBe('Add the cover and at least 2 pictures first');
   });
 });
 

@@ -717,6 +717,22 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(within(nav).getByRole('button', { name: /^Articles$/i }));
     expect(screen.queryByRole('button', { name: /Cross-post all API sites/i })).not.toBeInTheDocument();
     expect(screen.getAllByText(/Copies start after the article is live/i).length).toBeGreaterThan(0);
+    // Fix 53: no cover yet, so it waits for pictures: approving and publishing are refused.
+    expect(screen.getAllByText(/Waiting for pictures/i).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getAllByRole('button', { name: /^Approve$/i })[0]);
+    expect(await screen.findByText('Add the cover and at least 2 pictures first')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: /Send draft to NERDIT/i })[0]);
+    await waitFor(() => expect(screen.queryByText(/Sent to NERDIT as a draft/i)).not.toBeInTheDocument());
+    // "Make cover" queues the cover-only Canva job; a second press does not queue another.
+    fireEvent.click(screen.getAllByRole('button', { name: /^Make cover$/i })[0]);
+    expect(await screen.findByText(/Queued the Canva cover/i)).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /Cover queued/i })[0]).toBeDisabled();
+    fireEvent.click(screen.getAllByRole('button', { name: /Edit & images/i })[0]);
+    fireEvent.change(screen.getByLabelText(/Cover image URL/i), {
+      target: { value: 'https://cdn.nerdit.in/covers/fastapi-cover.png' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save article changes/i }));
+    expect(screen.queryByText(/Waiting for pictures/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getAllByRole('button', { name: /Send draft to NERDIT/i })[0]);
     expect(await screen.findByText(/Sent to NERDIT as a draft/i)).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /Cross-post all API sites/i }).length).toBeGreaterThan(0);
@@ -724,8 +740,6 @@ describe('Brand Studio Graphical App', () => {
 
     fireEvent.click(screen.getAllByRole('button', { name: /Create social teaser/i })[0]);
     expect(await screen.findByText(/Added social teaser/i)).toBeInTheDocument();
-    // Fix 46: with no cover yet the teaser skips Instagram (a post there needs a picture).
-    expect(screen.getByText(/LinkedIn and Facebook only: add a cover for Instagram/i)).toBeInTheDocument();
 
     // Edit & images: attach 16:9 cover image + body illustration diagram and preview both website & cross-post teaser
     fireEvent.click(screen.getAllByRole('button', { name: /Edit & images/i })[0]);
@@ -859,7 +873,13 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(within(nav).getByRole('button', { name: /^Articles/i }));
     const pubBtns = screen.queryAllByRole('button', { name: /Send draft to NERDIT|Publish to website/i });
     if (pubBtns.length > 0 && screen.queryAllByRole('button', { name: /Sync Site Stats/i }).length === 0) {
-      fireEvent.click(pubBtns[0]);
+      // Fix 53: the article needs its cover before it can be published.
+      fireEvent.click(screen.getAllByRole('button', { name: /Edit & images/i })[0]);
+      fireEvent.change(screen.getByLabelText(/Cover image URL/i), {
+        target: { value: 'https://cdn.nerdit.in/covers/fastapi-cover.png' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Save article changes/i }));
+      fireEvent.click(screen.getAllByRole('button', { name: /Send draft to NERDIT|Publish to website/i })[0]);
       await screen.findAllByRole('button', { name: /Sync Site Stats/i });
     }
     expect(screen.getAllByRole('button', { name: /Sync Site Stats/i }).length).toBeGreaterThan(0);
