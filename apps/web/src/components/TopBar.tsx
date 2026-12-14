@@ -4,6 +4,7 @@ import { ChevronDown, HelpCircle, LogOut, Plus, Settings, UserCheck } from 'luci
 import { useStudio } from '../context/StudioContext';
 import { BrandAvatar } from './ui/BrandAvatar';
 import { InfoTip } from './ui/InfoTip';
+import PcStatusPill from './PcStatusPill';
 
 export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void }) {
   const {
@@ -22,6 +23,7 @@ export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void 
     setShowHelpIcons,
     setActiveTab,
     setSettingsSection,
+    pcStatus,
   } = useStudio();
 
   const [profileOpen, setProfileOpen] = useState(false);
@@ -109,6 +111,8 @@ export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void 
 
         {/* Right: Help (?) + Profile Menu */}
         <div className="flex shrink-0 items-center gap-2">
+          {/* Owner 2026-12-14: the PC helper's state, from the server's PC signal (works on a phone too). */}
+          {firebaseReady && <PcStatusPill status={pcStatus} />}
           <button
             type="button"
             aria-label="Help & guides"

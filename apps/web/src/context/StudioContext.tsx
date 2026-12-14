@@ -29,6 +29,8 @@ import {
   shouldRouteToManualQueue,
   missingMediaError,
   coverJobsForDeletedArticle,
+  pcStatusChangeToast,
+  type PcStatus,
   cleanMadeByTool,
   type MadeByTool,
   toIstIsoString,
@@ -290,6 +292,8 @@ interface StudioContextValue {
   cliBridgeOnline: boolean;
   /** Fix 53 part 6: the PC's own signal is fresh (seen in the last 10 minutes), even if this browser cannot reach it. */
   pcOnline: boolean;
+  /** Owner 2026-12-14: the PC helper's state for the header pill. */
+  pcStatus: PcStatus;
   queuePcJob: (brandId: string, type: 'write_article' | 'cover', input: Record<string, string>) => Promise<{ message: string }>;
   cliBridgeUrl: string;
   cliBridgeProvider: string | null;
@@ -1617,7 +1621,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
 
   // Fix 53 part 6: the PC's own on-signal, read through brandApi every 2 minutes.
-  const [pcOnline, setPcOnline] = useState(false);
+  // Owner 2026-12-14: the whole status feeds the header pill; a change (offline / back online) pops a message.
+  const [pcStatus, setPcStatus] = useState<PcStatus>({ checked: false, online: false, seenAt: null, canvaConnected: false });
+  const pcOnline = pcStatus.online;
+  const pcStatusRef = useRef<PcStatus | null>(null);
   const signalBrandId = activeBrand?.id ?? brands[0]?.id;
   useEffect(() => {
     if (!isFirebaseConfigured || !signalBrandId) return;
@@ -1625,7 +1632,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const read = () =>
       cloudPcBridgeStatus(signalBrandId)
         .then((s) => {
-          if (!stopped) setPcOnline(Boolean(s.online));
+          if (stopped) return;
+          const next: PcStatus = { checked: true, online: Boolean(s.online), seenAt: s.seenAt ?? null, canvaConnected: Boolean(s.canvaConnected) };
+          const change = pcStatusChangeToast(pcStatusRef.current, next);
+          pcStatusRef.current = next;
+          setPcStatus(next);
+          if (change) showToast({ message: change });
         })
         .catch(() => undefined);
     void read();
@@ -3333,6 +3345,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         toast,
         cliBridgeOnline,
         pcOnline,
+        pcStatus,
         queuePcJob,
         cliBridgeUrl,
         cliBridgeProvider,
