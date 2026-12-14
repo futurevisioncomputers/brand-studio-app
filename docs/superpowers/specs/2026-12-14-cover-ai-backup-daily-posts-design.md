@@ -255,11 +255,21 @@ Rules:
 - One reply per comment, ever (`commentReplies/{platform}_{commentId}`).
 - The reply text is fixed brand text, not AI.
 
-### F. Ideas from top accounts (owner, 2026-12-14)
+### F. Ideas from top accounts, bloggers, YouTube, Google Trends and LinkedIn (owner, 2026-12-14)
 
-The owner picks, per brand, up to 10 Instagram accounts to learn from: top institutes, creators and saree or fashion shops. Optionally they also pick up to 5 hashtags.
-- **Source:** Instagram Graph API **Business Discovery**, read through our own IG account. It works only for public Business or Creator accounts; others are marked "not readable". Hashtags use `ig_hashtag_search` and `top_media` (Meta limit: 30 hashtags a week).
-- **Once a day per brand**, inside the scheduler: read each account's last 25 posts. Rate each by `(likes + 2×comments) ÷ followers`. Keep the brand's top 20 as **idea cards**: account, link, type (Reel, carousel, picture), the caption's first line, rate and date. Stored in `brands/{id}/meta/ideaBoard`.
-- **Use:** the craft brief adds the top 3 unused idea cards: "Use the idea (format, hook pattern, angle). Never their words, pictures, music or name." Each card is used at most once.
-- **Copy check:** a caption that shares a run of 6 or more words with an idea card's caption fails the craft check (E2).
-- **Where the owner sees it:** Brand settings gets an "Idea accounts" list and a hashtag list. The Reports page gets an "Ideas" list with links.
+The owner picks idea sources per brand: top institutes, creators, influencers, bloggers, and saree or fashion shops. At most 15 sources, plus at most 5 Instagram hashtags.
+
+| Source | How it is read | Rated by |
+|---|---|---|
+| Instagram account | Graph API Business Discovery, through our own IG account. Public Business or Creator accounts only; others are marked "not readable" | `(likes + 2×comments) ÷ followers` |
+| Instagram hashtag | `ig_hashtag_search` and `top_media` (Meta limit: 30 hashtags a week) | likes and comments against the tag's median |
+| Google blogger or other blog | the blog's free RSS or Atom feed (Blogger `/feeds/posts/default`, WordPress `/feed`) | how new it is |
+| YouTube channel | free channel feed `youtube.com/feeds/videos.xml?channel_id=` | views against the channel's median |
+| Google Trends India | free feed `trends.google.com/trending/rss?geo=IN` (education brands) | search traffic |
+| LinkedIn | **No reading or scraping.** LinkedIn has no API for other people's posts, and automated reading breaks its terms. The owner pastes a good post's link and first lines into an "Add a LinkedIn post" box | ranked on top for 7 days |
+
+- **Once a day per brand**, inside the scheduler and with no AI: keep the top 20 **idea cards**, at most 5 from any one source. Each card has the source, link, type, first line, a **hook pattern** label and a rate. Stored in `brands/{id}/meta/ideaBoard`.
+- **Hook pattern** is a fixed rule label: question, number list, mistake, POV, before/after, secret, challenge, how to, statement.
+- **Use:** the craft brief adds the top 3 unused cards: "Use the idea (format, hook pattern, angle). Never their words, pictures, music or name." The PC writer makes a **new** hook in the same pattern for our course or product. Each card is used once.
+- **Copy check:** a caption that shares 6 or more words in a row with a card fails the craft check (E2).
+- **Where the owner sees it:** Brand settings gets "Idea sources" and hashtags. The Reports page gets an "Ideas" list and the LinkedIn paste box.

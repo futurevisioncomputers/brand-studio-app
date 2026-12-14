@@ -3,6 +3,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:**
+- Posts that sell: every daily post has a hook, shows the real course or product, and asks for a comment keyword. The app learns which angles work and uses ideas from top accounts.
 - An article cover falls back from Canva to a Codex-drawn picture with exact text laid out on the PC.
 - The PC makes each brand's daily Canva post, and the 7 old picture-less posts, by itself.
 - Daily topics come first from new courses and products on each brand's own website.
@@ -41,6 +42,11 @@
 - **Seen site items:** kept for good, capped at 500, newest kept. The first run only seeds the list. An item re-added later is not new.
 - **Repeat check:** a headline used by any brand (a post, or a request that is waiting or in progress) is not reused for 30 days.
 - **Build order:** `npm run build -w packages/shared` before the web and functions type-checks.
+- **Post craft (Part E):** every post has a hook (first line and first Reel frame, at most 90 characters), one value, real proof and `Comment <KEYWORD>`. Hook score is at least 50. One caption-only rewrite; the design is never re-made.
+- **Never invent** student names, results, prices, seat counts or discounts. A price or batch date only when it comes from the brand's site or brand info.
+- **Clothing brands (Akruti, Shaurya) never get a news topic.** Education news is at most 1 day in 7.
+- **Ideas, not copies:** never another account's words, pictures, music or name. A 6-word shared run fails the check. LinkedIn is never fetched; it is the owner's paste only.
+- **Comment DMs are off by default.** One DM per comment, ever; 50 per brand per day; fixed text, no AI.
 - **Never deploy, push or publish without the owner's OK.**
 
 ## Review Focus
@@ -50,6 +56,12 @@
 3. **The post routine crashes after the Canva export but before the save.** A rerun reuses the recorded pack and never calls `/generate-plugin-pack` again. (Test in Task 7.)
 4. **The web app and the PC both try the same daily request.** Only one wins the `in_progress` compare-and-set. The other skips. (Test in Task 5.)
 5. **A site fetch fails** (timeout or HTML error page). No item is treated as new and the seen list is not wiped. The pick falls through to news. (Test in Task 8.)
+
+6. **A clothing brand has no new product, and a hot textile news headline is available.** It must post a clothing angle, never the news. (Test in Task 11.)
+7. **The caption still fails after its one rewrite.** It is saved `pending` with `craftIssues`, and there is exactly 1 Canva pack call. (Test in Task 14.)
+8. **The same comment is seen in two hourly runs.** Only 1 DM is sent. (Test in Task 16.)
+9. **An idea account is personal or private.** It is marked not readable, and the other sources are still read. (Test in Task 15.)
+10. **A keyword is inside another word ("pythonic"), or a "12" is commented on a "1, 2 or 3" post.** Neither matches. (Test in Task 16.)
 
 ---
 
@@ -430,9 +442,288 @@ Expected: FAIL.
 - [ ] **Step 4: Run it and see it pass.** Then run the script `--dry` against `fv-brand-studio` and check that it lists the same 7 titles as the owner's list.
 - [ ] **Step 5: Commit** with `feat: queue Canva pictures for the 7 old posts`. **Run `--apply` only after the deploy, with the owner's OK.**
 
+## Part E: Post craft (spec E1–E3)
+
+### Task 11: Brand type, angles, comment keyword and craft brief (shared, pure)
+
+**Files:**
+- Create: `packages/shared/src/postCraft.ts` (exported from `index.ts`)
+- Modify: `packages/shared/src/types.ts` (`BrandProfile.contentKind?: 'education' | 'clothing'`)
+- Modify: `packages/shared/src/siteItems.ts` (`pickDailyTopic` takes `kind` and `lastNewsAt`)
+- Test: `packages/shared/tests/postCraft.test.ts`, `packages/shared/tests/siteItems.test.ts`
+
+**Interfaces:**
+- Produces:
+  - `type ContentKind = 'education' | 'clothing'`
+  - `type Angle = 'skill_tip' | 'build_this' | 'mistake' | 'course_offer' | 'news' | 'new_arrival' | 'which_one' | 'occasion_look' | 'fabric_detail' | 'reseller'`
+  - `brandContentKind(brand: Pick<BrandProfile,'contentKind'|'industryLabel'>): ContentKind`. Clothing if `/saree|cloth|fashion|textile|wear|ethnic/i` matches.
+  - `ANGLES: Record<ContentKind, Angle[]>`. Education is `['skill_tip','build_this','mistake','course_offer']`; `news` is never rotated in. Clothing is `['new_arrival','which_one','occasion_look','fabric_detail','reseller']`; `reseller` applies only when `brand.id === 'akruti-sarees'`.
+  - `pickAngle({ kind, brandId, recentAngles: Angle[], topicKind: 'site'|'news'|'brand', stats?: AngleStat[], dayIndex: number }): Angle`:
+    - a `news` topic gives `news`;
+    - a clothing `site` topic gives `new_arrival`;
+    - otherwise the least recently used angle (Task 12 adds the best-angle rule).
+  - `commentKeywordFor({ kind, angle, brandId, topic }): string`:
+    - `which_one` → `'1, 2 or 3'`;
+    - clothing → `'CATALOGUE'` for Akruti and `'PRICE'` for others;
+    - education → the first word of the course title that is not a stopword, 3–10 letters, uppercase (for example "Python & FastAPI…" → `PYTHON`); fallback `'ROADMAP'`.
+  - `buildCraftBrief({ kind, angle, topic, url?, keyword, ideaHooks?: string[] }): string`. Fixed text. It must contain:
+    - `Hook: first caption line and first Reel frame, max 90 characters, within 1.5 seconds`;
+    - `Comment ${keyword}`;
+    - `Never invent student names, results, prices, seat counts or discounts`;
+    - one angle line from a fixed map;
+    - when `ideaHooks` are given, `Use the idea (format, hook pattern, angle). Never their words, pictures, music or name.` followed by each hook line in quotes.
+  - `pickDailyTopic(...)` gains `kind: ContentKind` and `lastNewsAt?: string`:
+    - clothing never returns `kind: 'news'`;
+    - education returns news only when there is no fresh site item and `lastNewsAt` is older than 7 days.
+
+- [ ] **Step 1: Write the failing tests**
+  - `brandContentKind({industryLabel:'Wholesale sarees'})` → `clothing`; `{contentKind:'education', industryLabel:'sarees'}` → `education`.
+  - **Clothing with no fresh item and a news headline → `kind: 'brand'`, never `news`** (Review Focus 6).
+  - Education with news 3 days ago → no news; 8 days ago and no site item → news.
+  - `pickAngle` rotation: `recentAngles ['skill_tip','build_this']` → `mistake`. `reseller` is never picked for `shaurya-creation`.
+  - Keywords: "Python & FastAPI Production Architecture" → `PYTHON`; "The Complete Guide to Excel" → `EXCEL`; `which_one` → `1, 2 or 3`.
+  - The brief contains the 3 fixed lines above and no idea line when `ideaHooks` is empty.
+- [ ] **Step 2: Run them and see them fail**
+
+Run: `npm test -w packages/shared`
+Expected: FAIL.
+- [ ] **Step 3: Implement** in `postCraft.ts`, and change `pickDailyTopic`. Task 9's callers pass `kind` from `brandContentKind`.
+- [ ] **Step 4: Run them and see them pass**
+
+Run: `npm test -w packages/shared`
+Expected: PASS.
+- [ ] **Step 5: Commit** with `feat(shared): brand type, post angles, comment keyword and craft brief`.
+
+### Task 12: Learn from the stats; "What worked" in the Monday mail
+
+**Files:**
+- Create: `packages/shared/src/engagement.ts` (exported)
+- Modify: `packages/shared/src/postCraft.ts` (`pickAngle` uses `stats`)
+- Modify: `apps/functions/src/insights.ts` (`renderWeeklyDigestEmailHtml` takes an optional `whatWorked`)
+- Modify: `apps/functions/src/index.ts` (around line 1995: pass `angleStats` for the brand's last 7 days)
+- Test: `packages/shared/tests/engagement.test.ts`, `apps/functions/tests/mail.test.ts`
+
+**Interfaces:**
+- Produces:
+  - `engagementScore(post: SocialPost): number | null`: `(likes + 2·comments + 3·shares + 3·saves) / max(reach, 1) · 100`, summed over `results.*.insights`. It is `null` when no platform has `insights`.
+  - `type AngleStat = { angle: Angle; posts: number; avgScore: number; bestPostUrl?: string }`
+  - `angleStats(posts: SocialPost[], sinceIso: string): AngleStat[]`. It counts only posts with `angle` and a non-null score, sorted by `avgScore` descending.
+  - `pickAngle`: when 2 or more stats have `posts >= 3` and `dayIndex % 2 === 0`, it returns the top angle (if that angle is allowed for the brand). Otherwise it rotates.
+  - `renderWeeklyDigestEmailHtml(brand, { ...existing, whatWorked?: AngleStat[] })` adds a "What worked" table when it is non-empty.
+
+- [ ] **Step 1: Write the failing tests**
+  - Score with IG `{reach:100, likes:5, comments:2, shares:1, saves:0}` → `12`.
+  - Reach 0 with 1 like → `100` (no divide by zero).
+  - No insights → `null`.
+  - `angleStats` skips posts with no angle.
+  - `pickAngle` with `which_one` avg 9 (3 posts) and `new_arrival` avg 2 (3 posts), `dayIndex` 4 → `which_one`; `dayIndex` 5 → rotation.
+  - The digest HTML contains `What worked` and `which_one`, and has no table when `whatWorked` is empty.
+- [ ] **Step 2: Run them and see them fail**
+
+Run: `npm test -w packages/shared && npm test -w apps/functions -- tests/mail.test.ts`
+Expected: FAIL.
+- [ ] **Step 3: Implement.** Show angle names in plain words in the mail (`which_one` → "Which one? (comment 1, 2 or 3)").
+- [ ] **Step 4: Run them and see them pass.** Same command. Expected: PASS.
+- [ ] **Step 5: Commit** with `feat: score posts by engagement and favour the angle that works`.
+
+### Task 13: The daily request carries angle, keyword, brief and product photos
+
+**Files:**
+- Modify: `packages/shared/src/siteItems.ts` (`SiteItem.imageUrls?: string[]`; `parseShopifyProducts` fills it from `images[].src`, at most 3)
+- Modify: `packages/shared/src/types.ts` (`DesignRequest` and `SocialPost`: `angle?`, `commentKeyword?`, `craftIssues?: string[]`; `DesignRequest`: `craftBrief?`, `productImageUrls?`, `ideaCardIds?`)
+- Modify: `apps/functions/src/googleWorkspace.ts` (`buildDailyScheduledPost`)
+- Modify: `apps/functions/src/index.ts` (the daily step passes `recentAngles` (that brand's last 5 posts and requests), `stats` (Task 12, last 30 days), `lastNewsAt` and `ideaCards` (Task 15; empty until then); `bridge-save-post` copies `angle`, `commentKeyword` and `craftIssues` onto the post; `pc-jobs-next` also returns `angle`, `commentKeyword`, `craftBrief`, `productImageUrls`)
+- Test: `apps/functions/tests/googleWorkspace.test.ts`, `apps/functions/tests/pcJobsRoute.test.ts`
+
+**Interfaces:**
+- Consumes: Task 11's and Task 12's functions; Task 6's `bridge-save-post`.
+- Produces:
+  - The `daily_post` request gets `{ angle, commentKeyword, craftBrief, productImageUrls?, ideaCardIds? }`.
+  - The `topic` stays a short title. The brief is a separate field, so `targetKeyword` and the repeat check stay clean.
+  - `bridge-save-post` takes an optional `craftIssues: string[]`, at most 5 items of 200 characters.
+
+- [ ] **Step 1: Write the failing tests**
+  - Akruti with a fresh product → `angle 'new_arrival'`, `commentKeyword 'CATALOGUE'`, and `productImageUrls` has the product's photo.
+  - **Shaurya with only a news headline available → no news topic; `topicKind 'brand'`.**
+  - FV with a fresh course page → `commentKeyword` comes from the course title.
+  - `bridge-save-post` with `craftIssues` → the post has them, and the post has `angle` from the request.
+- [ ] **Step 2: Run them and see them fail**
+
+Run: `npm test -w apps/functions`
+Expected: FAIL.
+- [ ] **Step 3: Implement.** No AI call anywhere in this path (fix 53).
+- [ ] **Step 4: Run the gate**
+
+Run: `npm run build -w packages/shared && npm test -w apps/functions`
+Expected: PASS.
+- [ ] **Step 5: Commit** with `feat(functions): daily posts carry an angle, a comment keyword and real product photos`.
+
+### Task 14: The PC follows the brief, checks the caption and rewrites it once
+
+**Files:**
+- Create: `apps/cli-bridge/src/postCraftCheck.mjs`
+- Modify: `apps/cli-bridge/src/runner.mjs` (`buildPluginPackJobPrompt`: when `input.craftBrief` is set, add it in its own `<craft>` data block; Reel line: `Reels: first frame shows the hook in big text; pick split-screen, POV, "which one" or 3-step tip to fit the angle; show the real product or course screen`)
+- Modify: `apps/cli-bridge/src/pcLink.mjs` (`makeDesignRoutine`: download `productImageUrls` into `<packDir>/reference-photos/` and pass `referencePhotosDir`; run the check before `bridge-save-post`)
+- Modify: `apps/web/src/pages/CalendarQueuePage.tsx` (an amber "Needs a look" line listing `craftIssues` on the card and the drawer)
+- Test: `apps/cli-bridge/tests/cli-bridge.test.ts`, `apps/web/tests/postActions.test.ts`
+
+**Interfaces:**
+- Consumes: Task 13's request fields, via the `pc-jobs-next` payload (Task 13 adds them); and `runNerditCraftAudit` (`runner.mjs:556`).
+- Produces:
+  - `checkPostCraft({ caption: string, keyword: string, ideaCaptions?: string[], hookScore?: number | null }): string[]` (the issues; empty means pass). Issues:
+    - `Hook score <n> is under 50`;
+    - `Opener is a title or "Read full guide"`: the first line matches `/^(article teaser|read (the )?full guide)/i` or equals the request topic;
+    - `First line is over 90 characters`;
+    - `No "Comment <keyword>" call to action`: case-insensitive;
+    - `Copies 6+ words from an idea account`.
+  - `sharesWordRun(a: string, b: string, n: number): boolean`: lowercased, punctuation stripped.
+  - `buildCaptionFixPrompt({ captions, issues, craftBrief }): string`. It asks for captions only, as JSON `{instagramCaption, facebookText, linkedinText}`, and says `Do not touch the design`.
+  - Routine order: pack made → `bridge-record-pack` → audit + check → **at most one** caption rewrite (Codex via the existing `/cli` run path) → check again → upload → `bridge-save-post` with any remaining `craftIssues`.
+
+- [ ] **Step 1: Write the failing tests**
+  - `checkPostCraft` flags "Article Teaser: Python vs…" as an opener issue.
+  - It passes "Excel me 3 ghante? Yeh trick 10 sec me karti hai\n…\nComment EXCEL for the sheet" with `hookScore 62`.
+  - `sharesWordRun` is true for a 6-word shared run and false for 5.
+  - Routine: a failing check calls the rewrite once and then saves.
+  - **Routine: a rewrite that still fails saves with `craftIssues` and makes exactly 1 `/generate-plugin-pack` call** (Review Focus 7).
+  - Routine: `productImageUrls` are downloaded and `referencePhotosDir` is passed to the pack call.
+  - The prompt contains the `<craft>` block, and the brief text is inside it.
+  - Web: a card with `craftIssues` shows `Needs a look`.
+- [ ] **Step 2: Run them and see them fail**
+
+Run: `npm test -w apps/cli-bridge && npm test -w apps/web -- tests/postActions.test.ts`
+Expected: FAIL.
+- [ ] **Step 3: Implement.**
+  - A photo download error skips that photo; it never fails the job.
+  - Photos are only `https://` URLs of at most 8 MB.
+- [ ] **Step 4: Run them and see them pass.** Same command. Expected: PASS.
+- [ ] **Step 5: Commit** with `feat: posts follow the hook-value-proof-keyword brief; captions checked and fixed once`.
+
+## Part F: Ideas from top accounts, blogs, YouTube, Trends and LinkedIn; comment DMs (spec E4, F)
+
+### Task 15: Idea board from top accounts, blogs, YouTube, Google Trends and pasted LinkedIn posts
+
+**Files:**
+- Create: `packages/shared/src/hookPattern.ts` (exported): pure hook-pattern labels
+- Create: `apps/functions/src/ideaBoard.ts`
+- Modify: `packages/shared/src/types.ts`:
+  - `BrandProfile.ideaSources?: IdeaSource[]`, max 15, where `type IdeaSource = { type: 'instagram'; handle: string } | { type: 'blog'; feedUrl: string } | { type: 'youtube'; channelId: string }`;
+  - `BrandProfile.ideaHashtags?: string[]`, max 5;
+  - `BrandProfile.useGoogleTrends?: boolean`, education brands default true;
+  - `type IdeaCard = { id; source: string; sourceType: 'instagram'|'hashtag'|'blog'|'youtube'|'trends'|'linkedin_paste'; link: string; mediaType?: string; hookLine: string; pattern: HookPattern; rate: number; postedAt: string; usedAt?: string; readable: boolean }`.
+- Modify: `apps/functions/src/index.ts`:
+  - the daily step: once per brand per IST day, before the topic pick, store `brands/{id}/meta/ideaBoard`;
+  - pass the top 3 unused cards to Task 11's brief as `ideaHooks` (`"<hookLine>" (pattern: <pattern>)`) and their ids as `ideaCardIds`; mark them `usedAt` when the request is written;
+  - new action `idea-add-paste { brandId, link, text }`, owner-only, which adds a `linkedin_paste` card (rate 1, so it ranks above automatic cards for 7 days).
+- Modify: `apps/web/src/pages/BrandSettingsPage.tsx` ("Idea sources": add an Instagram handle, a blog feed URL or a YouTube channel id; hashtags; Google Trends switch).
+- Modify: `apps/web/src/pages/ReportsPage.tsx` ("Ideas" list: source, pattern, first line, rate, link; an "Add a LinkedIn post" box with link and first lines).
+- Test: `packages/shared/tests/hookPattern.test.ts`, `apps/functions/tests/ideaBoard.test.ts`
+
+**Interfaces:**
+- Produces:
+  - `type HookPattern = 'question' | 'number_list' | 'mistake' | 'pov' | 'before_after' | 'secret' | 'challenge' | 'how_to' | 'statement'`
+  - `hookPatternOf(line: string): HookPattern`: regex rules, first match wins:
+    - `^pov\b` → `pov`;
+    - `mistake|wrong|stop doing|don't` → `mistake`;
+    - `^\d+|\b\d+ (ways|tips|tools|things|steps)` → `number_list`;
+    - `before|after|vs\.?\b` → `before_after`;
+    - `nobody tells|secret|no one` → `secret`;
+    - `try this|can you|challenge` → `challenge`;
+    - `^how (to|i)` → `how_to`;
+    - ends with `?` → `question`;
+    - otherwise `statement`.
+  - `fetchBusinessDiscovery(username, { igUserId, token, fetch }): Promise<{ followers: number; media: RawMedia[] } | { readable: false }>`. The call:
+    `GET ${FACEBOOK_GRAPH}/${igUserId}?fields=business_discovery.username(${username}){followers_count,media.limit(25){caption,like_count,comments_count,media_product_type,media_type,permalink,timestamp}}`
+    The IG id and token come from the secret `fetchInstagramPostInsights` uses. It works only for public Business or Creator accounts.
+  - `fetchHashtagTop(tag, deps)`: `ig_hashtag_search`, then `/{id}/top_media` (Meta limit: 30 hashtags a week).
+  - `parseBlogFeed(xml): RawItem[]`: RSS `<item><title><link><pubDate>` and Atom `<entry><title><link href><published>`. Blogger feeds are `<blog>/feeds/posts/default`; WordPress feeds are `<site>/feed`.
+  - `parseYouTubeFeed(xml): RawItem[]`: `https://www.youtube.com/feeds/videos.xml?channel_id=<id>`, with title, link, published, and views from `media:statistics views`.
+  - `parseTrendsFeed(xml): RawItem[]`: `https://trends.google.com/trending/rss?geo=IN`, with title and `ht:approx_traffic`.
+  - `rateIdeas(items, nowIso): IdeaCard[]`:
+    - Instagram: `(likes + 2·comments) / max(followers, 1)`;
+    - YouTube: views ÷ the median views of that channel's items;
+    - blog: recency, `1 / (1 + days old)`;
+    - trends: traffic ÷ the max traffic in the feed;
+    - only items from the last 30 days (trends from the last 2 days);
+    - `hookLine` is the caption or title's first line, cut to 120 characters, with `pattern` from `hookPatternOf`;
+    - top 20 per brand, with at most 5 per single source, so one account cannot fill the board.
+  - `refreshIdeaBoard(brand, deps): Promise<IdeaCard[]>`. It keeps `usedAt` and `linkedin_paste` cards from the last 7 days.
+
+- [ ] **Step 1: Write the failing tests** (fake fetch, real-shaped feed XML)
+  - `hookPatternOf`:
+    - "POV: you learnt Excel in 7 days" → `pov`;
+    - "5 AI tools every student needs" → `number_list`;
+    - "Stop doing VLOOKUP" → `mistake`;
+    - "Why does nobody teach this?" → `secret` (the rule order matters);
+    - "Kya aap jaante ho?" → `question`.
+  - An Instagram account and a blog → cards are mixed and sorted by rate; the cap of 5 per source holds.
+  - **A Graph error 110 or "not a business account" for one handle → that source `readable: false`; the others are still read; no throw** (Review Focus 9).
+  - A blog feed returning HTML (not XML) → no items, no throw.
+  - A YouTube item's views are read from `media:statistics`.
+  - A Trends item older than 2 days is dropped.
+  - `idea-add-paste` from a non-owner → 403; from the owner → a `linkedin_paste` card on top.
+  - A card used yesterday keeps `usedAt` after a refresh.
+- [ ] **Step 2: Run them and see them fail**
+
+Run: `npm test -w packages/shared && npm test -w apps/functions -- tests/ideaBoard.test.ts`
+Expected: FAIL.
+- [ ] **Step 3: Implement.**
+  - 4 s timeout per fetch.
+  - The whole refresh is under 30 s, inside `SCHEDULER_BUDGET_MS`.
+  - Feeds are only `https://` URLs.
+  - **LinkedIn is never fetched or scraped.** It enters only through the owner's paste.
+- [ ] **Step 4: Run the gate**
+
+Run: `npm run build -w packages/shared && npm test --workspaces && npx tsc --noEmit -p apps/web`
+Expected: PASS, and exit 0.
+- [ ] **Step 5: Commit** with `feat: idea board from Instagram, blogs, YouTube, Google Trends and pasted LinkedIn posts`.
+
+### Task 16: Comment keyword gets an automatic DM
+
+**Files:**
+- Create: `apps/functions/src/commentReplies.ts`
+- Modify: `packages/shared/src/types.ts` (`BrandProfile.keywordReplies?: { enabled: boolean; message: string; link?: string }`)
+- Modify: `apps/functions/src/index.ts` (the scheduler: hourly, after posting, only for brands with `keywordReplies.enabled`)
+- Modify: `apps/web/src/pages/BrandSettingsPage.tsx` (switch, message and link; shows the permission check result)
+- Test: `apps/functions/tests/commentReplies.test.ts`
+
+**Interfaces:**
+- Produces:
+  - `matchesKeyword(comment: string, keyword: string): boolean`:
+    - case-insensitive whole word (`python` matches, `pythonic` does not);
+    - `'1, 2 or 3'` matches a comment that is only `1`, `2` or `3`.
+  - `checkReplyPermissions({ token, fetch }): Promise<{ ok: boolean; missing: string[] }>`, using `GET /me/permissions` for `instagram_manage_comments`, `instagram_manage_messages` and `pages_messaging`.
+  - `pollAndReply(brand, posts, deps): Promise<{ checked: number; replied: number; skipped: number }>`:
+    - IG: `GET /{media-id}/comments?fields=id,text,timestamp`, then a private reply with `POST /{page-id}/messages` body `{ recipient: { comment_id }, message: { text } }`;
+    - FB: `GET /{post-id}/comments`, then the same `/{page-id}/messages` private reply;
+    - the dedupe doc `commentReplies/{platform}_{commentId}` is created with `create()` before sending, and a create conflict means skip;
+    - at most 20 posts (last 7 days, with `commentKeyword`) and 50 replies per brand per IST day;
+    - comments older than 7 days are skipped (Meta's private-reply window).
+  - The message is `brand.keywordReplies.message` + `\n` + (the post's `url` || `keywordReplies.link`). Fixed text, no AI.
+
+- [ ] **Step 0: Check the permissions on the live token** (a read-only call). Record the result in the ledger. If any are missing, build the feature anyway, keep it off, and tell the owner exactly which permission to request in Meta App Review. Never request App Review for them.
+- [ ] **Step 1: Write the failing tests** (fake fetch, in-memory dedupe)
+  - `matchesKeyword('Python please!', 'PYTHON')` → true; `('pythonic', 'PYTHON')` → false; `('2', '1, 2 or 3')` → true; `('12', '1, 2 or 3')` → false.
+  - **The same comment in two runs → exactly 1 DM** (Review Focus 8).
+  - A comment 8 days old → skipped.
+  - The 51st matching comment in a day → skipped.
+  - `enabled: false` → no Graph calls at all.
+  - A send error → the dedupe doc is marked `failed` with the error and is not retried (no DM spam).
+- [ ] **Step 2: Run them and see them fail**
+
+Run: `npm test -w apps/functions -- tests/commentReplies.test.ts`
+Expected: FAIL.
+- [ ] **Step 3: Implement.** Mask the token in every error (`maskSecretValues` pattern from `insights.ts`).
+- [ ] **Step 4: Run the gate**
+
+Run: `npm run build -w packages/shared && npm test --workspaces && npx tsc --noEmit -p apps/web`
+Expected: PASS, and exit 0.
+- [ ] **Step 5: Commit** with `feat: reply by DM when someone comments the post keyword (off by default)`.
+
 ## Finish
 
 - [ ] Full gate: `npm run build -w packages/shared && npm test --workspaces && npx tsc --noEmit -p apps/web`, then `npm run build -w apps/web`.
 - [ ] Restart the "BrandStudio CLI Bridge" task, so the PC loads Tasks 3, 4 and 7.
+- [ ] Owner lists the idea sources per brand (Instagram handles, blog feeds, YouTube channels) in Brand settings. Report the Task 16 permission check result.
 - [ ] Ask the owner before push, deploy (`npx firebase deploy --only hosting,functions --project fv-brand-studio`) and `--apply` of Task 10.
-- [ ] First live run is a pilot: one daily post per brand plus one forced AI cover on a test article. Show the owner before letting it run unattended.
+- [ ] First live run is a pilot: one daily post per brand plus one forced AI cover on a test article. Show the owner before letting it run unattended. Turn on comment DMs per brand only with the owner's OK, after the permissions are granted.
