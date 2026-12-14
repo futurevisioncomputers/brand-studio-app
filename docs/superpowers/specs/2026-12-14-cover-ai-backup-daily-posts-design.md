@@ -240,20 +240,16 @@ Reels use a format that fits the angle: split screen (before and after), a POV, 
 - The angle pick rotates to the least recently used angle. Once 2 or more angles have 3 or more scored posts each, every second day uses the best angle instead.
 - The Monday digest mail gets a "What worked" table (angle, posts, average score, best post link) and the brand's single best post of the week.
 
-### E4. Comment keyword, then an automatic DM
+### E4. Comment keyword, then an automatic DM (reuse what exists)
 
-When someone comments the post's keyword on Instagram or Facebook, the app sends them one private reply (DM) with the brand's link:
-- education: the course page;
-- Akruti: the catalogue or site link;
-- Shaurya: its WhatsApp number.
+Instagram comment-to-DM is **already built**: `commentAutomation.ts` has per-brand keyword rules, a permission test and dedupe in `dmLog`, runs in the scheduler, and has a Brand settings UI.
 
-Rules:
-- **Off by default**, with a brand switch: `keywordReplies.enabled`.
-- Needs Meta permissions: `instagram_manage_comments` and `instagram_manage_messages` for Instagram, `pages_messaging` for Facebook. The first build step checks the token. If they are missing, the feature stays off, and the owner is told what to request in App Review.
-- Polling runs inside the one scheduler job, hourly, in PC-independent cloud code.
-- It covers only posts from the last 7 days with a keyword, at most 20 posts per run and 50 replies per brand per day.
-- One reply per comment, ever (`commentReplies/{platform}_{commentId}`).
-- The reply text is fixed brand text, not AI.
+The only new part: each daily post's keyword becomes an **auto rule**, with the post's own link in `{{link}}`.
+- It is off by default, behind the brand switch `autoKeywordRules`.
+- A manual rule with the same keyword always wins.
+- There is no rule for "1, 2 or 3".
+- There are at most 20 auto rules, and the oldest auto rules go first.
+- It is Instagram only, as today. Facebook DMs are out of scope.
 
 ### F. Ideas from top accounts, bloggers, YouTube, Google Trends and LinkedIn (owner, 2026-12-14)
 

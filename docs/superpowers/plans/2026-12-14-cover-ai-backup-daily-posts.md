@@ -46,7 +46,7 @@
 - **Never invent** student names, results, prices, seat counts or discounts. A price or batch date only when it comes from the brand's site or brand info.
 - **Clothing brands (Akruti, Shaurya) never get a news topic.** Education news is at most 1 day in 7.
 - **Ideas, not copies:** never another account's words, pictures, music or name. A 6-word shared run fails the check. LinkedIn is never fetched; it is the owner's paste only.
-- **Comment DMs are off by default.** One DM per comment, ever; 50 per brand per day; fixed text, no AI.
+- **Comment DMs reuse `commentAutomation.ts`** (already live; Instagram only). Auto keyword rules are off by default (`autoKeywordRules`); a manual rule always wins. Fixed text, no AI.
 - **Never deploy, push or publish without the owner's OK.**
 
 ## Review Focus
@@ -59,9 +59,9 @@
 
 6. **A clothing brand has no new product, and a hot textile news headline is available.** It must post a clothing angle, never the news. (Test in Task 11.)
 7. **The caption still fails after its one rewrite.** It is saved `pending` with `craftIssues`, and there is exactly 1 Canva pack call. (Test in Task 14.)
-8. **The same comment is seen in two hourly runs.** Only 1 DM is sent. (Test in Task 16.)
+8. **A "which one? comment 1, 2 or 3" post.** It must never create a DM rule for "1", which would DM every comment containing a 1. (Test in Task 16.)
 9. **An idea account is personal or private.** It is marked not readable, and the other sources are still read. (Test in Task 15.)
-10. **A keyword is inside another word ("pythonic"), or a "12" is commented on a "1, 2 or 3" post.** Neither matches. (Test in Task 16.)
+10. **The owner already has a manual DM rule for the same keyword.** No auto rule is added, and the manual rule wins. (Test in Task 16.)
 
 ---
 
@@ -678,47 +678,52 @@ Run: `npm run build -w packages/shared && npm test --workspaces && npx tsc --noE
 Expected: PASS, and exit 0.
 - [ ] **Step 5: Commit** with `feat: idea board from Instagram, blogs, YouTube, Google Trends and pasted LinkedIn posts`.
 
-### Task 16: Comment keyword gets an automatic DM
+### Task 16: Daily-post keywords feed the existing comment-to-DM rules
+
+**Already built:** `apps/functions/src/commentAutomation.ts` already provides:
+- `matchCommentDmRule`, a whole-word keyword match;
+- `buildCommentDmPayload`, which resolves the `{{link}}` token;
+- `testInstagramCommentPermissions`;
+- `processInstagramCommentAutomationsForBrand`, which runs in the scheduler at `index.ts` around line 1525 and dedupes in `brands/{id}/dmLog/{commentId}`;
+- the Brand settings rules UI.
+
+This task builds none of that again. It only adds a rule for each new daily-post keyword.
 
 **Files:**
-- Create: `apps/functions/src/commentReplies.ts`
-- Modify: `packages/shared/src/types.ts` (`BrandProfile.keywordReplies?: { enabled: boolean; message: string; link?: string }`)
-- Modify: `apps/functions/src/index.ts` (the scheduler: hourly, after posting, only for brands with `keywordReplies.enabled`)
-- Modify: `apps/web/src/pages/BrandSettingsPage.tsx` (switch, message and link; shows the permission check result)
-- Test: `apps/functions/tests/commentReplies.test.ts`
+- Modify: `packages/shared/src/types.ts` (`CommentDmRule.link?: string`, `CommentDmRule.auto?: boolean`, `CommentDmRule.createdAt?: string`; `BrandProfile.autoKeywordRules?: { enabled: boolean; replyDmText: string }`)
+- Modify: `apps/functions/src/commentAutomation.ts` (`buildCommentDmPayload`: `{{link}}` uses `rule.link` first, then the tracked link, then the website)
+- Create: `packages/shared/src/keywordRules.ts` (pure `ensureKeywordRule`)
+- Modify: `apps/functions/src/index.ts` (the daily step: after writing a `daily_post` request with `commentKeyword`, save `ensureKeywordRule(...)` to the brand)
+- Modify: `apps/web/src/pages/BrandSettingsPage.tsx` ("Add a DM rule for each post's keyword" switch plus a DM text box; auto rules show an "auto" tag)
+- Test: `packages/shared/tests/keywordRules.test.ts`, `apps/functions/tests/backend.test.ts`
 
 **Interfaces:**
-- Produces:
-  - `matchesKeyword(comment: string, keyword: string): boolean`:
-    - case-insensitive whole word (`python` matches, `pythonic` does not);
-    - `'1, 2 or 3'` matches a comment that is only `1`, `2` or `3`.
-  - `checkReplyPermissions({ token, fetch }): Promise<{ ok: boolean; missing: string[] }>`, using `GET /me/permissions` for `instagram_manage_comments`, `instagram_manage_messages` and `pages_messaging`.
-  - `pollAndReply(brand, posts, deps): Promise<{ checked: number; replied: number; skipped: number }>`:
-    - IG: `GET /{media-id}/comments?fields=id,text,timestamp`, then a private reply with `POST /{page-id}/messages` body `{ recipient: { comment_id }, message: { text } }`;
-    - FB: `GET /{post-id}/comments`, then the same `/{page-id}/messages` private reply;
-    - the dedupe doc `commentReplies/{platform}_{commentId}` is created with `create()` before sending, and a create conflict means skip;
-    - at most 20 posts (last 7 days, with `commentKeyword`) and 50 replies per brand per IST day;
-    - comments older than 7 days are skipped (Meta's private-reply window).
-  - The message is `brand.keywordReplies.message` + `\n` + (the post's `url` || `keywordReplies.link`). Fixed text, no AI.
+- Produces: `ensureKeywordRule(rules: CommentDmRule[], { keyword, link, replyDmText, nowIso }): CommentDmRule[]`:
+  - It returns `rules` unchanged when:
+    - the keyword is `'1, 2 or 3'` or shorter than 3 letters (a "1" rule would DM every comment containing a 1);
+    - any rule, manual or auto, has the same keyword, case-insensitive. A manual rule always wins.
+  - Otherwise it adds `{ id: 'auto-<keyword lowercased>', keyword, replyDmText, link, auto: true, active: true, createdAt }`.
+  - It keeps at most 20 auto rules, removing the oldest auto rules first. It never removes manual rules.
+  - The daily step calls it only when `brand.autoKeywordRules?.enabled` (off by default).
 
-- [ ] **Step 0: Check the permissions on the live token** (a read-only call). Record the result in the ledger. If any are missing, build the feature anyway, keep it off, and tell the owner exactly which permission to request in Meta App Review. Never request App Review for them.
-- [ ] **Step 1: Write the failing tests** (fake fetch, in-memory dedupe)
-  - `matchesKeyword('Python please!', 'PYTHON')` → true; `('pythonic', 'PYTHON')` → false; `('2', '1, 2 or 3')` → true; `('12', '1, 2 or 3')` → false.
-  - **The same comment in two runs → exactly 1 DM** (Review Focus 8).
-  - A comment 8 days old → skipped.
-  - The 51st matching comment in a day → skipped.
-  - `enabled: false` → no Graph calls at all.
-  - A send error → the dedupe doc is marked `failed` with the error and is not retried (no DM spam).
+- [ ] **Step 0: Run `testInstagramCommentPermissions` on each brand's live token** (a read-only call). Record which brands lack `instagram_manage_comments` or `instagram_manage_messages`. Tell the owner. Never request App Review for them. Facebook comment DMs stay out of scope; Instagram only, as today.
+- [ ] **Step 1: Write the failing tests**
+  - A new keyword `PYTHON` → 1 auto rule with `link` set.
+  - **A manual rule `python` already exists → no auto rule added** (Review Focus 10).
+  - **`'1, 2 or 3'` → no rule** (Review Focus 8).
+  - A 21st auto rule → the oldest auto rule is removed; manual rules are untouched.
+  - `buildCommentDmPayload` with `link` and `{{link}}` → the post's link, not the website.
+  - `autoKeywordRules` off → the brand's rules are unchanged after the daily step.
 - [ ] **Step 2: Run them and see them fail**
 
-Run: `npm test -w apps/functions -- tests/commentReplies.test.ts`
+Run: `npm test -w packages/shared && npm test -w apps/functions -- tests/backend.test.ts`
 Expected: FAIL.
-- [ ] **Step 3: Implement.** Mask the token in every error (`maskSecretValues` pattern from `insights.ts`).
+- [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run the gate**
 
 Run: `npm run build -w packages/shared && npm test --workspaces && npx tsc --noEmit -p apps/web`
 Expected: PASS, and exit 0.
-- [ ] **Step 5: Commit** with `feat: reply by DM when someone comments the post keyword (off by default)`.
+- [ ] **Step 5: Commit** with `feat: each daily post's comment keyword gets a DM rule (reuses comment automation)`.
 
 ## Finish
 
