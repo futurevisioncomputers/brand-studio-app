@@ -44,6 +44,7 @@ import {
   type UserStatus,
   type WebsiteCmsType,
   findAskSignals,
+  learnFromHistory,
   type HistoryPost,
 } from '@brand-studio/shared';
 import {
@@ -2050,7 +2051,7 @@ export const runScheduledSocialPosts = onSchedule(
       for (const bd of histBrands.docs) {
         if (Date.now() >= startMs + SCHEDULER_BUDGET_MS - 60_000) break;
         try {
-          await runAudienceLearningStep(bd.id, new Date().toISOString(), startMs + SCHEDULER_BUDGET_MS - 60_000, loadSecretOnce);
+          await runAudienceLearningStep(bd.id, String(bd.data().name || ''), new Date().toISOString(), startMs + SCHEDULER_BUDGET_MS - 60_000, loadSecretOnce);
         } catch (err) {
           console.warn(`Audience learning step failed for ${bd.id}:`, err instanceof Error ? err.message : err);
         }
@@ -2385,12 +2386,29 @@ const REPORT_REGEN_COOLDOWN_MS = 5 * 60_000;
 /** Part G, Task 18: weekly comment questions from the brand's top 50 past posts; monthly follower audience. */
 async function runAudienceLearningStep(
   brandId: string,
+  brandName: string,
   nowIso: string,
   deadlineMs: number,
   loadSecret: (bId: string, platform: SocialPlatform) => Promise<SecretPayload | undefined>,
 ) {
   const metaRef = (id: string) => db().doc(`brands/${brandId}/meta/${id}`);
   const nowMs = Date.parse(nowIso);
+  // Task 19: "What our audience likes", rebuilt once a day from every past post into one small doc,
+  // so the web app reads 1 doc instead of thousands (egress, see the Sept 2026 bill).
+  const learnDoc = (await metaRef('learnReport').get()).data() as { updatedAt?: string } | undefined;
+  if (!learnDoc?.updatedAt || nowMs - Date.parse(learnDoc.updatedAt) >= 86_400_000) {
+    const hist = await db().collection('postHistory').where('brandId', '==', brandId).limit(5000).get();
+    const report = learnFromHistory(
+      hist.docs.map((d) => d.data() as HistoryPost),
+      { minPosts: 10, brandWords: brandName.toLowerCase().split(/\W+/).filter((w) => w.length >= 3) },
+    );
+    const slim = (p: HistoryPost & { score: number }) => ({
+      platform: p.platform, type: p.type, postedAt: p.postedAt, permalink: p.permalink,
+      hook: p.captionHead.split('\n')[0].slice(0, 120), score: p.score, likes: p.likes, comments: p.comments,
+    });
+    await metaRef('learnReport').set({ ...report, top: report.top.slice(0, 10).map(slim), bottom: report.bottom.slice(0, 5).map(slim), updatedAt: nowIso });
+    if (Date.now() >= deadlineMs) return;
+  }
   const ask = (await metaRef('askSignals').get()).data() as { updatedAt?: string } | undefined;
   if (!ask?.updatedAt || nowMs - Date.parse(ask.updatedAt) >= 7 * 86_400_000) {
     const top = await db()

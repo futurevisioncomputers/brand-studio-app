@@ -10,3 +10,6 @@ export * from './pcStatus';
 export * from './canvaWait';
 export * from './seeds';
 export * from './commentSignals';
+export * from './hookPattern';
+export * from './engagement';
+export * from './learnFromHistory';

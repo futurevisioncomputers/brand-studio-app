@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   onSnapshot,
   query,
   setDoc,
@@ -1147,4 +1148,24 @@ export async function cloudUpdateDesignRequestStatus(
     ...(jobId ? { jobId } : {}),
     ...(fromJobId ? { fromJobId } : {}),
   });
+}
+
+/** Part G: the brand's learning summaries (3 small docs, built daily by the scheduler). */
+export async function cloudLoadLearning(brandId: string): Promise<{
+  learn?: Record<string, unknown>;
+  ask?: { signals?: { kind: string; count: number; examples: string[] }[]; commentCount?: number; updatedAt?: string };
+  audience?: { ages?: { name: string; value: number }[]; genders?: { name: string; value: number }[]; cities?: { name: string; value: number }[]; onlineHours?: number[]; fetchedAt?: string };
+}> {
+  const clients = getFirebaseClients();
+  if (!clients) return {};
+  const read = async (id: string) => {
+    try {
+      const snap = await getDoc(doc(clients.db, 'brands', brandId, 'meta', id));
+      return snap.exists() ? (snap.data() as Record<string, unknown>) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const [learn, ask, audience] = await Promise.all([read('learnReport'), read('askSignals'), read('audience')]);
+  return { learn, ask: ask as never, audience: audience as never };
 }

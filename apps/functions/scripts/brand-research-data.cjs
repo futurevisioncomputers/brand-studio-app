@@ -83,6 +83,9 @@ function byPlatform(posts) {
       stats: score(p),
     }));
   const scored = rows.filter((r) => r.stats).sort((a, c) => c.stats.score - a.stats.score);
+  // Part G: learning from every past post, what people ask, who follows us (built daily by the scheduler).
+  const meta = async (id) => { const s = await db.doc(`brands/${brandId}/meta/${id}`).get(); return s.exists ? s.data() : null; };
+  const [learn, ask, audience] = [await meta('learnReport'), await meta('askSignals'), await meta('audience')];
   console.log(JSON.stringify({
     brand: {
       id: brandId, name: brand.name, industry: brand.industryLabel, website: brand.website || null,
@@ -98,6 +101,9 @@ function byPlatform(posts) {
     byAngle: group(rows, 'angle'),
     byPlatform: byPlatform(snap.docs.map((x) => x.data()).filter((p) => String(p.createdAt || p.scheduledAt || '') >= since)),
     recentHooks: rows.slice(0, 15).map((r) => r.hook),
+    learn: learn || 'not built yet (the scheduler imports past posts first)',
+    askSignals: ask ? ask.signals : [],
+    audience: audience || null,
   }, null, 2));
   process.exit(0);
 })().catch((e) => { console.error(String(e && e.message || e)); process.exit(1); });

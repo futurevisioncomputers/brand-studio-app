@@ -38,6 +38,7 @@ import { BrandAvatar } from '../components/ui/BrandAvatar';
 import { istMonthKeyOffset, openNativePicker } from '../components/ui/DateTimeControls';
 import { InfoTip } from '../components/ui/InfoTip';
 import { useStudio } from '../context/StudioContext';
+import { AudienceLearningPanel } from '../components/AudienceLearningPanel';
 
 const FORMATS: SocialFormat[] = ['feed', 'carousel', 'story', 'reel'];
 
@@ -573,6 +574,8 @@ export default function ReportsPage() {
           </div>
         </div>
       </div>
+
+      {brand && <AudienceLearningPanel brandId={brand.id} />}
 
       {/* Best Time Insight */}
       <div className="rounded-3xl border border-stone-200 bg-white p-6 space-y-3">
