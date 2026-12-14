@@ -566,6 +566,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [activeBrandId, setActiveBrandId] = useState<string>(initial.activeBrandId);
   const [connections, setConnections] = useState<Record<string, SocialConnectionSummary[]>>(initial.connections);
   const [posts, setPosts] = useState<SocialPost[]>(initial.posts);
+  const postsRef = useRef<SocialPost[]>(posts);
+  useEffect(() => {
+    postsRef.current = posts;
+  }, [posts]);
   const [designRequests, setDesignRequests] = useState<DesignRequest[]>(initial.designRequests ?? []);
   // Owner 2026-12-14: the live list for duplicate checks made in the same moment, before React re-renders.
   const designRequestsRef = useRef<DesignRequest[]>(designRequests);
@@ -1172,6 +1176,16 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
 
   function createPost(draft: Omit<SocialPost, 'id' | 'createdBy' | 'createdAt' | 'updatedAt' | 'results'>): SocialPost {
+    const cleanTitleSlug = toSlug(draft.title);
+    const nowMs = Date.now();
+    const duplicate = postsRef.current.find((p) => {
+      if (p.brandId !== draft.brandId || p.status === 'skipped') return false;
+      if (draft.packId && p.packId === draft.packId && toSlug(p.title) === cleanTitleSlug) return true;
+      const ageMs = nowMs - (Date.parse(p.createdAt) || 0);
+      return cleanTitleSlug.length > 0 && toSlug(p.title) === cleanTitleSlug && ageMs >= 0 && ageMs < 10 * 60_000;
+    });
+    if (duplicate) return duplicate;
+
     const now = new Date().toISOString();
     const post: SocialPost = {
       ...draft,
@@ -1184,6 +1198,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       createdAt: now,
       updatedAt: now,
     };
+    postsRef.current = [post, ...postsRef.current];
     setPosts((prev) => [post, ...prev]);
     runCloud(() => cloudCreatePost(post));
     return post;
@@ -2689,12 +2704,26 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       return { provider: startData.provider || 'local', postsCount: 0, articlesCount: 0, firstTitle: opts.articleTitle, firstMediaUrl: coverUrl };
     }
 
-    const brandPosts = posts.filter((p) => p.brandId === brand.id);
+    const brandPosts = postsRef.current.filter((p) => p.brandId === brand.id);
     const parsedPack = parsePluginSocialPack(loadData.pack, brand.id, brand, brandPosts);
     let importedCount = 0;
     let firstTitle = '';
     let firstMediaUrl: string | undefined;
     for (const entry of parsedPack.entries) {
+      const entryTitleSlug = toSlug(entry.draft.title);
+      const existingDup = postsRef.current.find(
+        (p) =>
+          p.brandId === brand.id &&
+          p.status !== 'skipped' &&
+          entry.draft.packId &&
+          p.packId === entry.draft.packId &&
+          toSlug(p.title) === entryTitleSlug,
+      );
+      if (existingDup) {
+        if (!firstTitle) firstTitle = existingDup.title;
+        if (!firstMediaUrl && existingDup.mediaUrls[0]) firstMediaUrl = existingDup.mediaUrls[0];
+        continue;
+      }
       const mediaUrls: string[] = [];
       for (const rel of entry.mediaFiles) {
         const cleanRel = normalizePackMediaPath(rel);
@@ -2821,6 +2850,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           void setDesignRequestJob(dr, 'waiting_for_pc', undefined, dr.jobId).catch(() => undefined);
         }
         continue;
+      }
+      // Prevent two open browser tabs on the same PC from both resuming and double-uploading the same job.
+      const claimStorageKey = `brand-studio:pc-resume:${dr.id}`;
+      try {
+        const lastClaim = Number(window.localStorage.getItem(claimStorageKey) || 0);
+        if (lastClaim && Date.now() - lastClaim < 120_000) continue;
+        window.localStorage.setItem(claimStorageKey, String(Date.now()));
+      } catch {
+        // ignore storage errors
       }
       void processDesignRequestWithPc(dr.id, undefined, { resume: true })
         .then((r) => showToast({ message: `Finished "${r.title}" on the PC.` }))

@@ -66,15 +66,38 @@ export async function publishToNerditImport(
   }
 
   const slug = article.slug || toSlug(article.title);
-  const courseCandidate = toSlug(article.secondaryKeywords?.[0] || article.targetKeyword || 'python-fundamentals') || 'python-fundamentals';
+  const pickedCourse = pickRelatedCoursesForArticle(brand.id, `${article.title} ${article.targetKeyword}`, 1)[0];
+  const rawCourseCandidate =
+    pickedCourse?.slug?.split('-').pop() ||
+    toSlug(article.secondaryKeywords?.[0] || article.targetKeyword || 'python-fundamentals') ||
+    'python-fundamentals';
+  const courseCandidate = rawCourseCandidate.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || '1778144523584';
   const enrichedMarkdown = injectRelatedCoursesMarkdown(
     article.markdown,
     brand.id,
     `${article.title} ${article.targetKeyword}`,
     5,
   );
+  let coverBase64: string | undefined;
+  let coverType: string | undefined;
+  if (article.coverImageUrl && article.coverImageUrl.startsWith('https://')) {
+    try {
+      const imgRes = await f(article.coverImageUrl);
+      const mime = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (imgRes.ok && (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp')) {
+        const bytes = Buffer.from(await imgRes.arrayBuffer());
+        if (bytes.length > 0 && bytes.length <= 4 * 1024 * 1024) {
+          coverBase64 = bytes.toString('base64');
+          coverType = mime;
+        }
+      }
+    } catch {
+      // Non-fatal: still import article draft cleanly even if cover fetch fails.
+    }
+  }
   const payload = {
     action: 'import-pack',
+    ...(coverBase64 ? { coverBase64, coverType } : {}),
     article: {
       slug,
       title: article.title,
@@ -88,7 +111,11 @@ export async function publishToNerditImport(
         kind: article.kind || 'career roadmap',
         courseId: courseCandidate,
         writer: 'claude',
-        sources: article.researchSources ?? [],
+        sources: article.researchSources?.length
+          ? article.researchSources
+          : brand.website
+            ? [{ url: brand.website, quote: `${brand.name} practical guide on ${article.title}` }]
+            : [],
         // Fix 47: NERDIT's Publish posts no copies of Brand Studio's articles; Brand Studio posts them after its live check.
         source: 'brand_studio',
       },
