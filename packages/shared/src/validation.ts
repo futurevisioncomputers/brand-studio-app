@@ -407,8 +407,13 @@ export function validateArticleAgainstRulebook(article: Partial<BrandArticle>, b
 }
 
 /** Whether a post should route to the Poster's manual queue instead of auto-scheduling. */
-export function shouldRouteToManualQueue(post: Pick<SocialPost, 'format' | 'requiresManualPost'>, brand: BrandProfile): boolean {
+export function shouldRouteToManualQueue(
+  post: Pick<SocialPost, 'format' | 'requiresManualPost' | 'autoPostOverride'>,
+  brand: BrandProfile,
+): boolean {
   if (post.requiresManualPost) return true;
+  // The post's own "Schedule automatically" beats the brand's manual-music rule.
+  if (post.autoPostOverride) return false;
   return post.format === 'reel' && brand.creative.rulebook.reels.audioMode === 'manual_instagram_music';
 }
 

@@ -214,6 +214,9 @@ describe('Brand facts, complete rulebooks, minGapHours, versioning & checklist s
     const artEval = validateArticleAgainstRulebook({ title: 'Python Guide', markdown: 'Short draft' }, fv);
     expect(artEval.softWarnings.some((w) => w.includes('minimum is 600'))).toBe(true);
     expect(shouldRouteToManualQueue({ format: 'reel', requiresManualPost: false }, akruti)).toBe(true);
+    // Owner 2026-12-14: the post's own "Schedule automatically" beats the brand's manual-music rule.
+    expect(shouldRouteToManualQueue({ format: 'reel', requiresManualPost: false, autoPostOverride: true }, akruti)).toBe(false);
+    expect(shouldRouteToManualQueue({ format: 'reel', requiresManualPost: true, autoPostOverride: true }, akruti)).toBe(true);
     expect(canPostFormatToPlatform('reel', 'linkedin')).toBe(false);
     expect(validateSocialPost({ brandId: 'akruti-sarees', title: 'AI Saree', isAiGeneratedImage: true }, akruti).length).toBeGreaterThan(0);
     expect(toSlug('  Shaurya Creation ')).toBe('shaurya-creation');

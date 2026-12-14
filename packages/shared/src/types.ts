@@ -400,6 +400,8 @@ export interface SocialPost {
   platforms: SocialPlatform[];
   scheduledPlatforms?: SocialPlatform[];
   requiresManualPost?: boolean;
+  /** Owner 2026-12-14: this post posts automatically even when the brand's Reel rule says "Manual IG Trending Music". */
+  autoPostOverride?: boolean;
   manualMusicCue?: string;
   manualLiveUrl?: string;
   posterNote?: string;

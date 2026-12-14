@@ -16,6 +16,7 @@ import {
   CalendarDays,
   Check,
   ExternalLink,
+  CalendarCheck,
   Hand,
   Layers,
   Link2,
@@ -712,6 +713,20 @@ export default function CalendarQueuePage() {
                         className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-purple-700 px-4 py-2 text-sm font-bold text-white hover:bg-purple-800"
                       >
                         <Hand className="h-4 w-4" /> Open Post by hand
+                      </button>
+                    )}
+
+                    {post.status === 'manual_queue' && can('approve_schedule', post.brandId) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          updatePost(post.id, { status: 'scheduled', requiresManualPost: false, autoPostOverride: true });
+                          showToast({ message: `"${post.title}" will post automatically at its time.` });
+                        }}
+                        title="Take it out of Post by hand: it posts by itself at its scheduled time (no Instagram trending music)"
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 px-4 py-2 text-sm font-bold text-teal-900 hover:bg-teal-100"
+                      >
+                        <CalendarCheck className="h-4 w-4" /> Schedule automatically
                       </button>
                     )}
 

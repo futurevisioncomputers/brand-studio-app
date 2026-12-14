@@ -12,6 +12,7 @@ import {
 import {
   BookOpenCheck,
   Check,
+  CheckCircle2,
   Cloud,
   Copy,
   Database,
@@ -1990,7 +1991,7 @@ export default function SettingsPage() {
                 </p>
                 {pcStatus && (
                   <p
-                    className={`rounded-xl border px-3.5 py-2 text-xs font-bold ${
+                    className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold ${
                       pcStatus.tone === 'ok'
                         ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
                         : pcStatus.tone === 'warn'
@@ -1998,6 +1999,11 @@ export default function SettingsPage() {
                           : 'border-stone-200 bg-stone-50 text-slate-700'
                     }`}
                   >
+                    {pcStatus.tone === 'ok' ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" aria-label="Connected" />
+                    ) : (
+                      <span aria-hidden className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${pcStatus.tone === 'warn' ? 'bg-amber-500' : 'bg-stone-400'}`} />
+                    )}
                     {pcStatus.text}
                   </p>
                 )}

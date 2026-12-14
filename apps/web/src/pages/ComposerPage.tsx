@@ -460,7 +460,7 @@ export default function ComposerPage() {
       .slice(0, 3);
     const nextScheduledAt = toIstIsoString(scheduledAt);
     if (editingPost) {
-      const needsManual = shouldRouteToManualQueue({ format, requiresManualPost }, targetBrand);
+      const needsManual = shouldRouteToManualQueue({ format, requiresManualPost, autoPostOverride: !requiresManualPost }, targetBrand);
       const nextStatus =
         editingPost.status === 'scheduled' || editingPost.status === 'manual_queue'
           ? needsManual
@@ -476,6 +476,8 @@ export default function ComposerPage() {
           : {}),
         platforms,
         requiresManualPost,
+        // The toggle starts from the brand's rule; switching it off means "post this one automatically".
+        autoPostOverride: !requiresManualPost,
         manualMusicCue: manualMusicCue.trim(),
         isFestivalSlot,
         rulebookVersion: targetBrand.creative.rulebook.version,
@@ -509,6 +511,7 @@ export default function ComposerPage() {
       status: 'pending',
       platforms,
       requiresManualPost,
+      autoPostOverride: !requiresManualPost,
       manualMusicCue: manualMusicCue.trim() || undefined,
       isFestivalSlot,
       rulebookVersion: targetBrand.creative.rulebook.version,
@@ -542,7 +545,7 @@ export default function ComposerPage() {
   const tagCount = countHashtags(instagramCaption);
   const maxTags = targetBrand.creative.rulebook.posts.maxHashtags;
   const sched = targetBrand.creative.rulebook.schedule;
-  const willRouteManual = shouldRouteToManualQueue({ format, requiresManualPost }, targetBrand);
+  const willRouteManual = shouldRouteToManualQueue({ format, requiresManualPost, autoPostOverride: !requiresManualPost }, targetBrand);
 
   const step1TitleError = (titleTouched || attemptedNext) && !title.trim() ? 'Give this post a short title first.' : '';
   const step1PlatformError = attemptedNext && platforms.length === 0 ? 'Pick at least one platform.' : '';
