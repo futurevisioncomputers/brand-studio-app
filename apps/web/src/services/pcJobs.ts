@@ -76,3 +76,19 @@ export function pcRoute(localBridgeReachable: boolean, pcSignalFresh: boolean): 
   if (pcSignalFresh) return { route: 'queue', mailOwner: false };
   return { route: 'offline', mailOwner: true };
 }
+
+/** The PC daily writer's status line in Settings, from the PC's own signal (system/pcBridge). */
+export function pcWriterStatus(
+  s: { online: boolean; seenAt: string | null; canvaConnected: boolean },
+  nowMs: number = Date.now(),
+): { tone: 'ok' | 'warn' | 'off'; text: string } {
+  const seen = Date.parse(String(s.seenAt || ''));
+  if (!Number.isFinite(seen)) return { tone: 'off', text: 'Not connected yet' };
+  const min = Math.max(0, Math.round((nowMs - seen) / 60_000));
+  const ago = min === 0 ? 'just now' : `${min} min ago`;
+  if (!s.online) return { tone: 'warn', text: `Connected · PC off or helper stopped (last seen ${ago})` };
+  return {
+    tone: 'ok',
+    text: `Connected · PC on (seen ${ago}) · ${s.canvaConnected ? 'Canva signed in' : 'Canva NOT signed in: designs wait'}`,
+  };
+}

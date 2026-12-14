@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react';
+import { isFirebaseConfigured } from '../firebase';
+import { cloudPcBridgeStatus } from '../services/cloudStore';
+import { pcWriterStatus } from '../services/pcJobs';
 import {
   ARTICLE_SYNDICATION_META,
   articleSitesFor,
@@ -88,7 +91,27 @@ export default function SettingsPage() {
     savePaidAnalyticsConfig,
   } = useStudio();
 
+  // The PC's own signal (every 5 min while the helper runs), re-read every minute while Settings is open.
+  const [pcSignal, setPcSignal] = useState<{ online: boolean; seenAt: string | null; canvaConnected: boolean } | null>(null);
   const brand = activeBrand ?? visibleBrands[0];
+  const pcStatusBrandId = brand?.id;
+  useEffect(() => {
+    if (!isFirebaseConfigured || !pcStatusBrandId) return;
+    let stopped = false;
+    const read = () =>
+      cloudPcBridgeStatus(pcStatusBrandId)
+        .then((s) => {
+          if (!stopped) setPcSignal(s);
+        })
+        .catch(() => undefined);
+    void read();
+    const t = window.setInterval(read, 60_000);
+    return () => {
+      stopped = true;
+      window.clearInterval(t);
+    };
+  }, [pcStatusBrandId]);
+  const pcStatus = pcSignal ? pcWriterStatus(pcSignal) : null;
   const hasShopify = Boolean(brand?.websiteCms.type === 'shopify_blog' || brand?.shopifyIntegration?.connected);
   const canManageConns = Boolean(brand && can('manage_connections', brand.id));
   const canEditBrand = Boolean(brand && can('edit_brand_settings', brand.id));
@@ -1962,9 +1985,22 @@ export default function SettingsPage() {
               <div className="space-y-2 border-t border-stone-200 pt-4">
                 <p className="text-sm font-extrabold text-slate-900">PC daily writer</p>
                 <p className="text-xs text-slate-500">
-                  The PC writes each brand's daily article at 09:30 IST and saves it here for approval. Connect it once;
+                  The PC writes each brand's daily article at 11:00 IST and saves it here for approval. Connect it once;
                   connecting again replaces the old key.
                 </p>
+                {pcStatus && (
+                  <p
+                    className={`rounded-xl border px-3.5 py-2 text-xs font-bold ${
+                      pcStatus.tone === 'ok'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                        : pcStatus.tone === 'warn'
+                          ? 'border-amber-200 bg-amber-50 text-amber-900'
+                          : 'border-stone-200 bg-stone-50 text-slate-700'
+                    }`}
+                  >
+                    {pcStatus.text}
+                  </p>
+                )}
                 <button
                   type="button"
                   disabled={pcWriterBusy}

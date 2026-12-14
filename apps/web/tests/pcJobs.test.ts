@@ -76,3 +76,26 @@ describe('PC-on signal in the app (fix 53 part 6)', () => {
     expect(pcRoute(false, false)).toEqual({ route: 'offline', mailOwner: true });
   });
 });
+
+describe('PC daily writer status line (owner 2026-12-14)', () => {
+  it('says whether the PC is connected, on, and signed in to Canva', async () => {
+    const { pcWriterStatus } = await import('../src/services/pcJobs');
+    const now = Date.parse('2026-12-14T07:30:00.000Z');
+    const ago = (m: number) => new Date(now - m * 60_000).toISOString();
+    expect(pcWriterStatus({ online: true, seenAt: ago(2), canvaConnected: true }, now)).toEqual({
+      tone: 'ok',
+      text: 'Connected · PC on (seen 2 min ago) · Canva signed in',
+    });
+    expect(pcWriterStatus({ online: true, seenAt: ago(0), canvaConnected: false }, now).text).toBe(
+      'Connected · PC on (seen just now) · Canva NOT signed in: designs wait',
+    );
+    expect(pcWriterStatus({ online: false, seenAt: ago(90), canvaConnected: true }, now)).toEqual({
+      tone: 'warn',
+      text: 'Connected · PC off or helper stopped (last seen 90 min ago)',
+    });
+    expect(pcWriterStatus({ online: false, seenAt: null, canvaConnected: false }, now)).toEqual({
+      tone: 'off',
+      text: 'Not connected yet',
+    });
+  });
+});
