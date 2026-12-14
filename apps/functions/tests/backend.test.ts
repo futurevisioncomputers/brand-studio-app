@@ -127,7 +127,7 @@ describe('Backend Role Enforcement & Approval Routing', () => {
 
   it('routes Instagram-music Reels to manual_queue on manager approval and allows Poster completion', () => {
     const akruti = SEED_BRANDS.find((b) => b.id === 'akruti-sarees')!;
-    const reel = { ...SEED_POSTS.find((p) => p.brandId === 'akruti-sarees')!, status: 'pending' as const };
+    const reel = { ...SEED_POSTS.find((p) => p.brandId === 'akruti-sarees')!, status: 'pending' as const, mediaUrls: ['https://cdn.example.com/reel.mp4'] };
     const approval = preparePostApproval(reel, akruti, 'u-manager', '2026-12-10T20:00:00+05:30', ['instagram']);
     expect(approval.ok).toBe(true);
     if (approval.ok) {
@@ -160,6 +160,19 @@ describe('Backend Role Enforcement & Approval Routing', () => {
       expect(forcedApproval.patch.requiresManualPost).toBe(true);
       expect(forcedApproval.patch.manualMusicCue).toContain('Trending Instagram Reels audio');
     }
+  });
+
+  it('refuses to approve or Post now a post with no picture or video (owner 2026-12-14)', () => {
+    const fv = SEED_BRANDS.find((b) => b.id === 'futurevision')!;
+    const empty = { ...SEED_POSTS[0], brandId: 'futurevision', status: 'pending' as const, mediaUrls: [] };
+    const approval = preparePostApproval(empty, fv, 'u-manager', '2026-12-15T11:30:00+05:30', ['facebook']);
+    expect(approval.ok).toBe(false);
+    if (!approval.ok) expect(approval.errors).toContain('This post has no picture or video. Add one first.');
+
+    const scheduled = { ...empty, status: 'scheduled' as const, approvedBy: 'u-manager', requiresManualPost: false };
+    const now = validatePublishNowCandidate(scheduled, { ...fv, active: true, publishingPaused: false });
+    expect(now.ok).toBe(false);
+    if (!now.ok) expect(now.error).toContain('no picture or video');
   });
 
   it('rejects approval on closed days', () => {
@@ -213,6 +226,27 @@ describe('Multi-Brand Scheduler (Fail-Closed)', () => {
     expect((saved[fvPost.id] as { status: string }).status).toBe('failed');
   });
 
+  it('never posts a due post that has no picture or video: fails it with the reason (owner 2026-12-14)', async () => {
+    const publishSpy = vi.fn();
+    const saved: Record<string, { status: string; errorAlert?: string }> = {};
+    const fv = { ...SEED_BRANDS.find((b) => b.id === 'futurevision')!, active: true, publishingPaused: false };
+    const empty = { ...SEED_POSTS[0], brandId: 'futurevision', status: 'scheduled' as const, mediaUrls: [], scheduledPlatforms: ['facebook'] as ('facebook')[] };
+    const summary = await processDuePosts(
+      [empty],
+      async () => fv,
+      async () => ({ accessToken: 'EAA_TEST_TOKEN_1234', accountId: '1', updatedAt: '2026-12-08T10:00:00Z' }),
+      async (postId, patch) => {
+        saved[postId] = patch as { status: string; errorAlert?: string };
+      },
+      { publish: publishSpy },
+      '2026-12-15T19:00:00+05:30',
+    );
+    expect(publishSpy).not.toHaveBeenCalled();
+    expect(summary.failed).toBe(1);
+    expect(saved[empty.id].status).toBe('failed');
+    expect(saved[empty.id].errorAlert).toBe('This post has no picture or video. Add one first.');
+  });
+
   it('skips brands with publishingPaused=true without invoking live publisher', async () => {
     const publishSpy = vi.fn();
     const nerdit = { ...SEED_BRANDS.find((b) => b.id === 'nerdit')!, publishingPaused: true };
@@ -242,12 +276,13 @@ describe('Multi-Brand Scheduler (Fail-Closed)', () => {
     const saves: Array<Record<string, unknown>> = [];
     const post1 = {
       ...SEED_POSTS[0],
+      mediaUrls: ['https://cdn.example.com/post1.png'],
       id: 'post-multi',
       status: 'scheduled' as const,
       platforms: ['instagram', 'facebook'] as ('instagram' | 'facebook')[],
       scheduledPlatforms: ['instagram', 'facebook'] as ('instagram' | 'facebook')[],
     };
-    const post2 = { ...SEED_POSTS[0], id: 'post-budget', status: 'scheduled' as const };
+    const post2 = { ...SEED_POSTS[0], id: 'post-budget', status: 'scheduled' as const, mediaUrls: ['https://cdn.example.com/post2.png'] };
     let tick = 1_700_000_000_000;
 
     // First post already claimed? Verify skippedClaimed skips it; second test checks immediate save + budget cap.

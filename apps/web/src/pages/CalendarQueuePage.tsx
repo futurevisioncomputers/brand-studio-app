@@ -4,6 +4,7 @@ import {
   evaluateSocialPostRules,
   resolvePlatformPostUrl,
   shouldRouteToManualQueue,
+  missingMediaError,
   toIstDatetimeLocalValue,
   toIstIsoString,
   type SocialFormat,
@@ -18,6 +19,7 @@ import {
   ExternalLink,
   CalendarCheck,
   Hand,
+  ImageOff,
   Layers,
   Link2,
   List,
@@ -138,7 +140,7 @@ export default function CalendarQueuePage() {
   const approvablePending = useMemo(
     () =>
       filtered.filter((p) => {
-        if (p.status !== 'pending' || !can('approve_schedule', p.brandId)) return false;
+        if (p.status !== 'pending' || !can('approve_schedule', p.brandId) || missingMediaError(p)) return false;
         const postBrand = allBrands.find((b) => b.id === p.brandId);
         if (!postBrand) return false;
         return evaluateSocialPostRules(p, postBrand, brandScoped).hardErrors.length === 0;
@@ -628,6 +630,7 @@ export default function CalendarQueuePage() {
           {filtered.map((post) => {
             const brand = allBrands.find((b) => b.id === post.brandId);
             const autoManual = brand ? shouldRouteToManualQueue(post, brand) : Boolean(post.requiresManualPost);
+            const noMedia = missingMediaError(post);
 
             return (
               <article
@@ -654,6 +657,14 @@ export default function CalendarQueuePage() {
                           {post.format === 'feed' ? 'Picture' : post.format}
                         </span>
                         <StatusChip status={post.status} showHelpIcons={showHelpIcons} />
+                        {noMedia && post.status !== 'posted' && post.status !== 'skipped' && (
+                          <span
+                            title={noMedia}
+                            className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-900"
+                          >
+                            <ImageOff className="h-3.5 w-3.5" /> No picture yet
+                          </span>
+                        )}
                       </div>
 
                       <h2 className="text-lg font-extrabold text-slate-900">
@@ -687,7 +698,8 @@ export default function CalendarQueuePage() {
                       <span className="inline-flex items-center gap-0.5">
                         <button
                           type="button"
-                          disabled={approvingId === post.id}
+                          disabled={approvingId === post.id || Boolean(noMedia)}
+                          title={noMedia ?? undefined}
                           onClick={() => void runApprove(post, autoManual ? undefined : false)}
                           className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-sm font-bold text-white hover:bg-teal-800 disabled:opacity-40"
                         >
@@ -719,12 +731,13 @@ export default function CalendarQueuePage() {
                     {post.status === 'manual_queue' && can('approve_schedule', post.brandId) && (
                       <button
                         type="button"
+                        disabled={Boolean(noMedia)}
                         onClick={() => {
                           updatePost(post.id, { status: 'scheduled', requiresManualPost: false, autoPostOverride: true });
                           showToast({ message: `"${post.title}" will post automatically at its time.` });
                         }}
-                        title="Take it out of Post by hand: it posts by itself at its scheduled time (no Instagram trending music)"
-                        className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 px-4 py-2 text-sm font-bold text-teal-900 hover:bg-teal-100"
+                        title={noMedia ?? 'Take it out of Post by hand: it posts by itself at its scheduled time (no Instagram trending music)'}
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 px-4 py-2 text-sm font-bold text-teal-900 hover:bg-teal-100 disabled:opacity-45"
                       >
                         <CalendarCheck className="h-4 w-4" /> Schedule automatically
                       </button>

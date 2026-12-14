@@ -1,4 +1,4 @@
-import type { BrandProfile, PlatformResult, SocialPlatform, SocialPost } from '@brand-studio/shared';
+import { missingMediaError, type BrandProfile, type PlatformResult, type SocialPlatform, type SocialPost } from '@brand-studio/shared';
 import { SCHEDULER_BUDGET_MS, computePostStatus, platformsToPublish, type SecretPayload } from './brandService';
 
 export interface PublishAdapter {
@@ -68,6 +68,15 @@ export async function processDuePosts(
     if (brand.publishingPaused) {
       processed += 1;
       skippedPaused += 1;
+      continue;
+    }
+
+    // Owner 2026-12-14: a post with no picture or video is never posted; it fails with the reason.
+    const noMedia = missingMediaError(post);
+    if (noMedia) {
+      processed += 1;
+      await savePostResult(post.id, { status: 'failed', errorAlert: noMedia, updatedAt: nowIso });
+      failed += 1;
       continue;
     }
 

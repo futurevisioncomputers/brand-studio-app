@@ -27,6 +27,7 @@ import {
   parsePluginSocialPack,
   shopifyProductToDraft,
   shouldRouteToManualQueue,
+  missingMediaError,
   toIstIsoString,
   toSlug,
   type ArticleSyndicationTarget,
@@ -1175,6 +1176,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   async function approvePost(postId: string, scheduledAt?: string, forceManualQueue?: boolean): Promise<void> {
     const target = posts.find((p) => p.id === postId);
     if (!target) return;
+    // Owner 2026-12-14: no picture or video, no approval.
+    const noMedia = missingMediaError(target);
+    if (noMedia) throw new Error(noMedia);
     const brand = brands.find((b) => b.id === target.brandId);
     const manual = forceManualQueue ?? (brand ? shouldRouteToManualQueue(target, brand) : Boolean(target.requiresManualPost));
     const resolvedManualMusicCue =

@@ -2,6 +2,7 @@ import {
   daysLeft,
   resolvePlatformPostUrl,
   shouldRouteToManualQueue,
+  missingMediaError,
   toIstIsoString,
   type BrandProfile,
   type PlatformResult,
@@ -98,6 +99,8 @@ export function preparePostApproval(
     scheduledPlatforms: targetPlatforms,
   };
   const errors = validateSocialPost(candidate, brand);
+  const noMedia = missingMediaError(candidate);
+  if (noMedia) errors.push(noMedia);
   if (targetPlatforms.length === 0) {
     errors.push('Select at least one target platform.');
   }
@@ -157,6 +160,8 @@ export function validatePublishNowCandidate(
   if (!post.approvedBy) {
     return { ok: false, status: 400, error: 'Post must be approved by a Manager before publishing.' };
   }
+  const noMedia = missingMediaError(post);
+  if (noMedia) return { ok: false, status: 400, error: noMedia };
   const ruleErrors = validateSocialPost(post, brand);
   if (ruleErrors.length > 0) {
     return { ok: false, status: 400, error: ruleErrors.join(' ') };

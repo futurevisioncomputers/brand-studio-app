@@ -43,6 +43,7 @@ import {
   scorePostForRecycling,
   shopifyProductToDraft,
   shouldRouteToManualQueue,
+  missingMediaError,
   toIstDatetimeLocalValue,
   toIstIsoString,
   toSlug,
@@ -217,6 +218,11 @@ describe('Brand facts, complete rulebooks, minGapHours, versioning & checklist s
     // Owner 2026-12-14: the post's own "Schedule automatically" beats the brand's manual-music rule.
     expect(shouldRouteToManualQueue({ format: 'reel', requiresManualPost: false, autoPostOverride: true }, akruti)).toBe(false);
     expect(shouldRouteToManualQueue({ format: 'reel', requiresManualPost: true, autoPostOverride: true }, akruti)).toBe(true);
+    // Owner 2026-12-14: no picture or video = no approve and no post (every format is visual).
+    expect(missingMediaError({ mediaUrls: [] })).toBe('This post has no picture or video. Add one first.');
+    expect(missingMediaError({ mediaUrls: ['  '] })).toBe('This post has no picture or video. Add one first.');
+    expect(missingMediaError({ mediaUrls: undefined as unknown as string[] })).not.toBeNull();
+    expect(missingMediaError({ mediaUrls: ['https://cdn.example.com/a.png'] })).toBeNull();
     expect(canPostFormatToPlatform('reel', 'linkedin')).toBe(false);
     expect(validateSocialPost({ brandId: 'akruti-sarees', title: 'AI Saree', isAiGeneratedImage: true }, akruti).length).toBeGreaterThan(0);
     expect(toSlug('  Shaurya Creation ')).toBe('shaurya-creation');

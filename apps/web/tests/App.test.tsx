@@ -51,6 +51,23 @@ describe('Brand Studio Graphical App', () => {
     expect(within(nav).queryByRole('button', { name: /^Articles$/i })).not.toBeInTheDocument();
   });
 
+  it('blocks Approve and Schedule automatically on a post with no picture or video (owner 2026-12-14)', () => {
+    render(<App />);
+    const nav = getSidebarNav();
+    const brandSelect = screen.getByLabelText(/Active brand/i);
+
+    // Future Vision's sample proposal has no media: badge shows, Approve is disabled.
+    fireEvent.change(brandSelect, { target: { value: 'futurevision' } });
+    fireEvent.click(within(nav).getByRole('button', { name: /^Calendar/i }));
+    expect(screen.getAllByText(/No picture yet/i).length).toBeGreaterThan(0);
+    for (const b of screen.getAllByRole('button', { name: /^Approve/i })) expect(b).toBeDisabled();
+
+    // Akruti's sample Reel waits in Post by hand with no video: it cannot be scheduled to post by itself.
+    fireEvent.change(brandSelect, { target: { value: 'akruti-sarees' } });
+    expect(screen.getAllByText(/No picture yet/i).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: /Schedule automatically/i })).toBeDisabled();
+  });
+
   it('supports Phase 2 ROI screens: Enquiries drawer keyword detection, Bio page & links, and Festivals/Shopify', () => {
     render(<App />);
     const nav = getSidebarNav();

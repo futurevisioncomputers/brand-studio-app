@@ -367,6 +367,16 @@ export function evaluateSocialPostRules(
 }
 
 /** Backwards-compatible wrapper returning hard errors only. */
+export const NO_MEDIA_ERROR = 'This post has no picture or video. Add one first.';
+
+/**
+ * Owner 2026-12-14: every post format (feed, carousel, story, reel) is visual, so a post with no
+ * picture or video is never approved, scheduled or posted. Drafts may still be saved without one.
+ */
+export function missingMediaError(post: Pick<SocialPost, 'mediaUrls'>): string | null {
+  return (post.mediaUrls ?? []).some((u) => String(u ?? '').trim()) ? null : NO_MEDIA_ERROR;
+}
+
 export function validateSocialPost(
   post: Partial<SocialPost>,
   brand?: BrandProfile,
