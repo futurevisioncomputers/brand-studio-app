@@ -84,3 +84,13 @@ describe('one cover job per new article (owner 2026-12-14: two jobs for one arti
     expect(coverJobForNewArticle(article, [])).toEqual({ action: 'queue' });
   });
 });
+
+describe('coverMakerNote (owner 2026-12-14)', () => {
+  it('says when the image AI made the cover, and nothing otherwise', async () => {
+    const { coverMakerNote } = await import('../src');
+    expect(coverMakerNote({ coverImageUrl: 'https://x/c.png', coverMaker: 'ai' })).toBe('Cover: AI picture (Canva failed twice)');
+    expect(coverMakerNote({ coverImageUrl: 'https://x/c.png', coverMaker: 'canva' })).toBeNull();
+    expect(coverMakerNote({ coverImageUrl: 'https://x/c.png' })).toBeNull();
+    expect(coverMakerNote({ coverMaker: 'ai' })).toBeNull();
+  });
+});

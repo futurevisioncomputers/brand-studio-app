@@ -19,7 +19,7 @@ import {
 } from '../src/runner.mjs';
 import { createCliBridgeServer, isAllowedBridgeOrigin, resolveSafePackPath } from '../src/server.mjs';
 import { parseCanvaMcpStatus } from '../src/canvaCheck.mjs';
-import { makePcCall, runPcJobOnce, sendHeartbeat } from '../src/pcLink.mjs';
+import { makeCoverRoutine, makePcCall, runPcJobOnce, sendHeartbeat } from '../src/pcLink.mjs';
 import { runAllEnabledBrands } from '../src/nightly-articles.mjs';
 import { insidePcHours, nextPcWindowStart } from '../src/pcHours.mjs';
 
@@ -882,6 +882,64 @@ describe('PC-on signal and job queue (fix 53 part 6)', () => {
     const empty = fakeCall({ 'pc-jobs-next': { ok: true, job: null } });
     expect(await runPcJobOnce({ call: empty.call, routines: {} })).toBeNull();
     expect(empty.calls).toHaveLength(1);
+  });
+});
+
+describe('AI cover routine (owner 2026-12-14)', () => {
+  const fakeCall = () => {
+    const calls: Record<string, unknown>[] = [];
+    const call = async (body: Record<string, unknown>) => {
+      calls.push(body);
+      const json = body.action === 'bridge-upload-visual' ? { ok: true, url: 'https://x/cover.png' } : { ok: true };
+      return { res: { ok: true, status: 200 }, json };
+    };
+    return { call, calls };
+  };
+
+  it('maker ai: makes the cover with makeAiCover, never the Canva pack job, and attaches it with maker ai', async () => {
+    const packsRoot = mkdtempSync(join(tmpdir(), 'bs-aicov-'));
+    try {
+      const { call, calls } = fakeCall();
+      const f = vi.fn();
+      const makeAiCover = vi.fn(async ({ packDir }: { packDir: string }) => {
+        mkdirSync(join(packDir, 'media'), { recursive: true });
+        writeFileSync(join(packDir, 'media', 'article-cover.png'), 'png');
+        writeFileSync(join(packDir, 'social-pack.json'), JSON.stringify({ maker: 'ai', posts: [], cover: { file: './media/article-cover.png' } }));
+        return { file: './media/article-cover.png' };
+      });
+      const routine = makeCoverRoutine({ call, localBase: 'http://127.0.0.1:1', fetch: f as unknown as typeof fetch, makeAiCover, packsRoot });
+      const out = await routine({ brandId: 'futurevision', input: { articleId: 'art-1', title: 'Python basics', maker: 'ai' } });
+      expect(f).not.toHaveBeenCalled();
+      expect(makeAiCover).toHaveBeenCalledTimes(1);
+      expect(makeAiCover.mock.calls[0][0]).toMatchObject({ title: 'Python basics', brandId: 'futurevision' });
+      expect(calls.map((c) => c.action)).toEqual(['bridge-upload-visual', 'bridge-attach-cover']);
+      expect(calls[1]).toEqual({ action: 'bridge-attach-cover', articleId: 'art-1', url: 'https://x/cover.png', maker: 'ai' });
+      expect(out).toEqual({ coverUrl: 'https://x/cover.png', maker: 'ai' });
+    } finally {
+      rmSync(packsRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('maker canva (or none): the Canva pack job runs as before and makeAiCover is never called', async () => {
+    const packDir = mkdtempSync(join(tmpdir(), 'bs-cvcov-'));
+    try {
+      mkdirSync(join(packDir, 'media'), { recursive: true });
+      writeFileSync(join(packDir, 'media', 'article-cover.png'), 'png');
+      writeFileSync(join(packDir, 'social-pack.json'), JSON.stringify({ cover: { file: './media/article-cover.png' } }));
+      const { call, calls } = fakeCall();
+      const f = vi.fn(async (url: string) => {
+        const body = url.endsWith('/generate-plugin-pack') ? { ok: true, jobId: 'j1', packDir } : { job: { status: 'completed', packDir } };
+        return { ok: true, json: async () => body } as unknown as Response;
+      });
+      const makeAiCover = vi.fn();
+      const routine = makeCoverRoutine({ call, localBase: 'http://b', fetch: f as unknown as typeof fetch, sleep: async () => {}, makeAiCover });
+      await routine({ brandId: 'nerdit', input: { articleId: 'art-2', title: 'Hello' } });
+      expect(makeAiCover).not.toHaveBeenCalled();
+      expect(f.mock.calls[0][0]).toBe('http://b/generate-plugin-pack');
+      expect(calls.at(-1)).toEqual({ action: 'bridge-attach-cover', articleId: 'art-2', url: 'https://x/cover.png', maker: 'canva' });
+    } finally {
+      rmSync(packDir, { recursive: true, force: true });
+    }
   });
 });
 

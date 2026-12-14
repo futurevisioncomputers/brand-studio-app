@@ -9,6 +9,7 @@ import {
   articleSitesFor,
   articleCoverIssue,
   coverJobNeeded,
+  coverMakerNote,
   madeByLabel,
   madeOnLabel,
   articleTeaserPlatforms,
@@ -868,6 +869,7 @@ export default function ArticlesPage() {
                     <h2 className="text-lg font-extrabold text-slate-900">{art.title}</h2>
                     <p className="text-xs text-slate-500">Keyword: {art.targetKeyword}</p>
                     <p className="text-xs text-slate-500">{`Made ${madeOnLabel(art.createdAt)} · ${madeByLabel(art)}`}</p>
+                    {coverMakerNote(art) && <p className="text-xs font-semibold text-amber-800">{coverMakerNote(art)}</p>}
                     {(() => {
                       const coverIssue = articleCoverIssue(art, designRequests);
                       return coverIssue ? (

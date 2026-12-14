@@ -187,3 +187,8 @@ export function coverJobForNewArticle(
   if (!open) return { action: 'queue' };
   return open.articleId ? { action: 'none' } : { action: 'link', requestId: open.id };
 }
+
+/** Owner 2026-12-14: the Articles page says when the cover came from the image AI backup (Canva failed twice). */
+export function coverMakerNote(article: Pick<BrandArticle, 'coverImageUrl' | 'coverMaker'>): string | null {
+  return article.coverImageUrl && article.coverMaker === 'ai' ? 'Cover: AI picture (Canva failed twice)' : null;
+}

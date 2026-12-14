@@ -1,5 +1,10 @@
 import { readFileSync, statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
+import { makeAiCover as realMakeAiCover } from './aiCover.mjs';
+import { APP_ROOT } from './runner.mjs';
+
+/** Brands the AI cover layout knows (logo, colours, footer). */
+const AI_COVER_BRANDS = new Set(['futurevision', 'nerdit']);
 
 /**
  * Fix 53 part 6: the PC calls out to Brand Studio; it never opens a port to the network.
@@ -96,12 +101,29 @@ export function startPcLink({ call, routines, providers, canvaConnected, version
 /**
  * The cover routine: the same Path A cover job as the app's "Make cover" (Canva check first, fresh gallery template),
  * through this bridge's own local endpoint, then the PNG is uploaded and attached to its article.
+ * Owner 2026-12-14: a job queued with maker 'ai' (Canva failed twice) skips Canva: the CLI image AI draws the
+ * picture and the PC lays out the exact title, logo and footer (makeAiCover). Posts never come here.
  */
-export function makeCoverRoutine({ call, localBase, fetch: f = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), maxWaitMs = 45 * 60 * 1000 }) {
+export function makeCoverRoutine({
+  call,
+  localBase,
+  fetch: f = fetch,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  maxWaitMs = 45 * 60 * 1000,
+  makeAiCover = realMakeAiCover,
+  packsRoot = resolve(APP_ROOT, 'packs'),
+}) {
   return async ({ brandId, input }) => {
     const articleId = String(input.articleId || '');
     const title = String(input.title || '').trim();
     if (!articleId || !title) throw new Error('A cover job needs the article id and title.');
+    const maker = input.maker === 'ai' ? 'ai' : 'canva';
+    if (maker === 'ai') {
+      if (!AI_COVER_BRANDS.has(brandId)) throw new Error(`The AI cover backup has no layout for brand "${brandId}" yet.`);
+      const packDir = resolve(packsRoot, 'ai-covers', `${brandId}-${articleId}-${Date.now().toString(36)}`.replace(/[^A-Za-z0-9_-]/g, '-'));
+      await makeAiCover({ title, brandId, packDir });
+      return uploadAndAttach({ call, brandId, articleId, packDir, maker });
+    }
     const start = await f(`${localBase}/generate-plugin-pack`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -121,21 +143,31 @@ export function makeCoverRoutine({ call, localBase, fetch: f = fetch, sleep = (m
       if (job.status === 'completed') break;
     }
     const packDir = String(job.packDir || started.packDir || '');
-    const manifest = JSON.parse(readFileSync(resolve(packDir, 'social-pack.json'), 'utf8'));
-    const coverPath = resolve(packDir, String(manifest?.cover?.file || './media/article-cover.png'));
-    if (!coverPath.startsWith(resolve(packDir) + sep)) throw new Error('The cover file is outside its pack.');
-    if (statSync(coverPath).size > 3.5 * 1024 * 1024) throw new Error('The cover PNG is over 3.5 MB.');
-    const name = `cover-${articleId}.png`.replace(/[^a-z0-9._-]/gi, '-').toLowerCase();
-    const up = await call({
-      action: 'bridge-upload-visual',
-      brandId,
-      name,
-      contentType: 'image/png',
-      dataBase64: readFileSync(coverPath).toString('base64'),
-    });
-    if (!up.res.ok || !up.json.url) throw new Error(up.json.error || 'The cover upload failed.');
-    const at = await call({ action: 'bridge-attach-cover', articleId, url: up.json.url });
-    if (!at.res.ok) throw new Error(at.json.error || 'The cover could not be attached.');
-    return { coverUrl: up.json.url };
+    return uploadAndAttach({ call, brandId, articleId, packDir, maker });
   };
+}
+
+/** Uploads the pack's cover PNG and puts it on its article, saying who made it. */
+async function uploadAndAttach({ call, brandId, articleId, packDir, maker }) {
+  const manifest = JSON.parse(readFileSync(resolve(packDir, 'social-pack.json'), 'utf8'));
+  const coverPath = resolve(packDir, String(manifest?.cover?.file || './media/article-cover.png'));
+  if (!coverPath.startsWith(resolve(packDir) + sep)) throw new Error('The cover file is outside its pack.');
+  if (statSync(coverPath).size > 3.5 * 1024 * 1024) throw new Error('The cover PNG is over 3.5 MB.');
+  const name = `cover-${articleId}.png`.replace(/[^a-z0-9._-]/gi, '-').toLowerCase();
+  const up = await call({
+    action: 'bridge-upload-visual',
+    brandId,
+    name,
+    contentType: 'image/png',
+    dataBase64: readFileSync(coverPath).toString('base64'),
+  });
+  if (!up.res.ok || !up.json.url) throw new Error(up.json.error || 'The cover upload failed.');
+  const at = await call({
+    action: 'bridge-attach-cover',
+    articleId,
+    url: up.json.url,
+    maker,
+  });
+  if (!at.res.ok) throw new Error(at.json.error || 'The cover could not be attached.');
+  return maker === 'ai' ? { coverUrl: up.json.url, maker } : { coverUrl: up.json.url };
 }
