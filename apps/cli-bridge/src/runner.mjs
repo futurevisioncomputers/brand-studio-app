@@ -28,6 +28,24 @@ export const PATH_A_ALLOWED_TOOLS = [
   'mcp__claude-in-chrome__*',
 ];
 
+/**
+ * The Path A claude arguments. On Windows the CLI is started through the shell (shell: true), which joins the
+ * arguments with spaces and splits them again: the tool list has spaces ("Bash(python *)"), so it is quoted there.
+ */
+export function pathAClaudeArgs(isWin = process.platform === 'win32') {
+  const tools = PATH_A_ALLOWED_TOOLS.join(',');
+  return [
+    '-p',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--permission-mode',
+    'acceptEdits',
+    '--allowedTools',
+    isWin ? `"${tools}"` : tools,
+  ];
+}
+
 export const PATH_A_DEFAULT_TIMEOUT_MS = 45 * 60 * 1000;
 
 export const SUPPORTED_PROVIDERS = ['codex', 'claude', 'gemini'];
@@ -604,16 +622,7 @@ export function executeWorkspaceCliJob(
     let args = [];
 
     if (provider === 'claude') {
-      args = [
-        '-p',
-        '--output-format',
-        'stream-json',
-        '--verbose',
-        '--permission-mode',
-        'acceptEdits',
-        '--allowedTools',
-        PATH_A_ALLOWED_TOOLS.join(','),
-      ];
+      args = pathAClaudeArgs(isWin);
     } else {
       rejectJob(new Error(`Path A design jobs require Claude CLI with Canva MCP plugin connected (unsupported provider: ${provider}).`));
       return;

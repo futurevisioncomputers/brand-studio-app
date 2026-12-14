@@ -8,6 +8,7 @@ import {
   buildArticleIllustratePrompt,
   buildPluginPackJobPrompt,
   buildPostDraftPrompt,
+  pathAClaudeArgs,
   parseClaudeStreamLine,
   parseCliJsonResponse,
   resolvePathAProvider,
@@ -827,5 +828,17 @@ describe('PC-on signal and job queue (fix 53 part 6)', () => {
     const empty = fakeCall({ 'pc-jobs-next': { ok: true, job: null } });
     expect(await runPcJobOnce({ call: empty.call, routines: {} })).toBeNull();
     expect(empty.calls).toHaveLength(1);
+  });
+});
+
+describe('Path A claude args on Windows (owner 2026-12-14)', () => {
+  it('the tool list stays ONE argument through the Windows shell (quoted), as-is elsewhere', () => {
+    const win = pathAClaudeArgs(true);
+    const i = win.indexOf('--allowedTools');
+    expect(win[i + 1]).toBe('"Write,Edit,Read,Bash(python *),Bash(ffmpeg *),mcp__claude_ai_Canva__*,mcp__claude-in-chrome__*"');
+    // what cmd.exe gets: args joined by spaces; the quoted value must not split at "python *)"
+    expect(win.join(' ')).toContain('--allowedTools "Write,Edit,Read,Bash(python *),Bash(ffmpeg *)');
+    const nix = pathAClaudeArgs(false);
+    expect(nix[nix.indexOf('--allowedTools') + 1]).toBe('Write,Edit,Read,Bash(python *),Bash(ffmpeg *),mcp__claude_ai_Canva__*,mcp__claude-in-chrome__*');
   });
 });
