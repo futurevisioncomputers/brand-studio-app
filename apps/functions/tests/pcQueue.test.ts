@@ -212,3 +212,35 @@ describe('helper offline warning mail (owner 2026-12-14)', () => {
     expect(pcOfflineMail(undefined).lines.join(' ')).toContain('Last seen: never.');
   });
 });
+
+describe('pickAutoDesign (daily posts, Canva only)', () => {
+  const now = Date.parse('2026-12-15T06:30:00Z'); // 12:00 IST
+  const sig = (canvaConnected: boolean) => ({ seenAt: '2026-12-15T06:25:00Z', canvaConnected }) as never;
+  const d = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    brandId: 'futurevision',
+    status: 'waiting_for_pc',
+    createdAt: '2026-12-15T05:00:00Z',
+    source: 'daily_post' as const,
+    ...over,
+  });
+
+  it('picks the oldest and skips one the PC tried under 60 minutes ago', async () => {
+    const { pickAutoDesign } = await import('../src/pcQueue');
+    const a = d('dr-a', { createdAt: '2026-12-15T04:00:00Z', lastPcTryAt: '2026-12-15T06:00:00Z' });
+    const b = d('dr-b', { createdAt: '2026-12-15T04:30:00Z' });
+    const c = d('dr-c', { createdAt: '2026-12-15T05:30:00Z', status: 'waiting_for_canva' });
+    expect(pickAutoDesign([c, a, b], sig(true), now)?.id).toBe('dr-b');
+    expect(pickAutoDesign([d('dr-x', { lastPcTryAt: '2026-12-15T05:20:00Z' })], sig(true), now)?.id).toBe('dr-x');
+  });
+
+  it('returns null when Canva is signed out, the PC is off, outside PC hours, or for covers and other sources', async () => {
+    const { pickAutoDesign } = await import('../src/pcQueue');
+    expect(pickAutoDesign([d('dr-a')], sig(false), now)).toBeNull();
+    expect(pickAutoDesign([d('dr-a')], { seenAt: '2026-12-15T05:00:00Z', canvaConnected: true } as never, now)).toBeNull();
+    expect(pickAutoDesign([d('dr-a')], { seenAt: '2026-12-15T15:00:00Z', canvaConnected: true } as never, Date.parse('2026-12-15T15:01:00Z'))).toBeNull();
+    expect(pickAutoDesign([d('dr-artcov-a1')], sig(true), now)).toBeNull();
+    expect(pickAutoDesign([d('dr-s', { source: 'sheet_brief' })], sig(true), now)).toBeNull();
+    expect(pickAutoDesign([d('dr-p', { source: 'post_picture' })], sig(true), now)?.id).toBe('dr-p');
+  });
+});

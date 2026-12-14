@@ -839,7 +839,8 @@ export interface DesignRequest {
   kind?: 'social' | 'article_cover';
   articleId?: string;
   scheduledAt?: string;
-  source: 'sheet_brief' | 'daily_post' | 'auto_generate';
+  /** post_picture (owner 2026-12-14): the Canva picture for a daily post, made by the PC on its own. */
+  source: 'sheet_brief' | 'daily_post' | 'auto_generate' | 'post_picture';
   /** Owner 2026-12-14: the tool that wrote it (Claude, Codex, Gemini, plugin pack, by hand); missing on older items. */
   generatedBy?: import('./madeBy').MadeByTool;
   createdBy: string;

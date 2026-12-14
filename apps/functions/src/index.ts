@@ -103,6 +103,10 @@ import {
   coverDonePatch,
   coverMakerOf,
   autoCoverStep,
+  designClaimStep,
+  designDonePatch,
+  pickAutoDesign,
+  type WaitingDesign,
   designStatusChangeAllowed,
   pcJobDocId,
   pcKeyAllowed,
@@ -418,8 +422,31 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
           // Nothing queued: the oldest waiting article cover becomes a job by itself (Canva on, PC hours, hourly retry).
           const [sigSnap, waitSnap] = await Promise.all([tx.get(db().doc('system/pcBridge')), tx.get(waitingQ)]);
           const waiting = waitSnap.docs.map((d) => ({ ...(d.data() as Omit<WaitingCover, 'id'>), id: d.id }));
-          const auto = pickAutoCover(waiting, sigSnap.data() as PcBridgeSignal | undefined, Date.parse(nowIso));
-          if (!auto) return null;
+          const signal = sigSnap.data() as PcBridgeSignal | undefined;
+          const auto = pickAutoCover(waiting, signal, Date.parse(nowIso));
+          if (!auto) {
+            // No cover waiting: the oldest daily post design (Canva signed in only; Canva-only, never the image AI).
+            const design = pickAutoDesign(waiting as unknown as WaitingDesign[], signal, Date.parse(nowIso));
+            if (!design) return null;
+            const designJobId = pcJobDocId('design_request', { requestId: design.id }, today) as string;
+            const designJobRef = db().doc(`pcJobs/${designJobId}`);
+            const designJobSnap = await tx.get(designJobRef);
+            const claim = designClaimStep(design, design as DesignRequestState, String(designJobSnap.data()?.status || ''), nowIso);
+            if (claim.kind !== 'job') return null;
+            const designJob: Omit<PcJob, 'id'> = {
+              type: 'design_request',
+              brandId: design.brandId,
+              input: claim.input,
+              requestedBy: 'auto',
+              auto: true,
+              createdAt: nowIso,
+              status: 'running',
+              claimedAt: nowIso,
+            };
+            tx.set(designJobRef, designJob);
+            tx.update(db().doc(`designRequests/${design.id}`), { ...claim.drPatch, jobId: designJobId, jobStartedAt: nowIso });
+            return { ...designJob, id: designJobId };
+          }
           if ('tick' in auto) {
             // Canva signed out: one Canva fail is counted, no job is made (owner 2026-12-14).
             const tick = autoCoverStep(auto, { jobStatus: '', articleExists: true, articleHasCover: false }, nowIso);
@@ -475,12 +502,20 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
           const job = snap.data() as PcJob;
           // A finished cover job closes its own design request: completed, or back to waiting (Canva-wait when
           // Canva was the reason). A request held by another job is left alone.
-          const drRef = job.type === 'cover' ? db().doc(`designRequests/dr-artcov-${job.input.articleId}`) : null;
+          const drRef =
+            job.type === 'cover'
+              ? db().doc(`designRequests/dr-artcov-${job.input.articleId}`)
+              : job.type === 'design_request' && /^[A-Za-z0-9_-]{2,120}$/.test(String(job.input.requestId || ''))
+                ? db().doc(`designRequests/${job.input.requestId}`)
+                : null;
           const drSnap = drRef ? await tx.get(drRef) : null;
           // The maker comes from the job itself: a Canva error counts a Canva fail, an AI error an AI fail.
-          const after = drSnap?.exists
-            ? coverDonePatch(jobId, error, drSnap.data() as DesignRequestState, coverMakerOf(job.input), nowIso)
-            : null;
+          // A daily post design is always Canva.
+          const after = !drSnap?.exists
+            ? null
+            : job.type === 'cover'
+              ? coverDonePatch(jobId, error, drSnap.data() as DesignRequestState, coverMakerOf(job.input), nowIso)
+              : designDonePatch(jobId, error, drSnap.data() as DesignRequestState, nowIso);
           tx.update(ref, error ? { status: 'failed', error, finishedAt: nowIso } : { status: 'done', result, finishedAt: nowIso });
           if (drRef && after) {
             tx.update(drRef, { ...after.drPatch, jobId: FieldValue.delete(), jobStartedAt: FieldValue.delete() });

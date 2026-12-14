@@ -272,6 +272,65 @@ export function coverDonePatch(
   };
 }
 
+export interface WaitingDesign {
+  id: string;
+  brandId: string;
+  status: string;
+  createdAt: string;
+  source: string;
+  kind?: string;
+  lastPcTryAt?: string;
+  packDir?: string;
+}
+
+/** Sources the PC designs by itself (daily post pictures). Sheet briefs and covers are not picked here. */
+const AUTO_DESIGN_SOURCES = new Set(['daily_post', 'post_picture']);
+
+/**
+ * Daily post designs are Canva-only: picked only with Canva signed in, a fresh PC signal and inside PC hours,
+ * oldest first, never one the PC tried in the last hour. Canva signed out = nothing (the job waits).
+ */
+export function pickAutoDesign(
+  requests: readonly WaitingDesign[],
+  signal: PcBridgeSignal | undefined,
+  nowMs: number = Date.now(),
+): WaitingDesign | null {
+  if (!signal?.canvaConnected || !pcSignalFresh(signal.seenAt, nowMs) || !insidePcHoursIst(new Date(nowMs))) return null;
+  const open = requests
+    .filter((r) => !r.id.startsWith('dr-artcov-') && r.kind !== 'article_cover' && AUTO_DESIGN_SOURCES.has(String(r.source)))
+    .filter((r) => r.status === 'waiting_for_pc' || r.status === 'waiting_for_canva')
+    .filter((r) => {
+      const t = Date.parse(String(r.lastPcTryAt || ''));
+      return !Number.isFinite(t) || nowMs - t >= AUTO_COVER_RETRY_MS;
+    })
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  return open[0] ?? null;
+}
+
+/** pc-jobs-next: a picked design request becomes a job only through the compare-and-set (never twice). */
+export function designClaimStep(
+  pick: WaitingDesign,
+  current: DesignRequestState,
+  jobStatus: string,
+  nowIso: string,
+): { kind: 'none' } | { kind: 'job'; input: { requestId: string }; drPatch: Record<string, unknown> } {
+  if (jobStatus === 'queued' || jobStatus === 'running') return { kind: 'none' };
+  if (!designStatusChangeAllowed(current, 'in_progress')) return { kind: 'none' };
+  return { kind: 'job', input: { requestId: pick.id }, drPatch: { status: 'in_progress', lastPcTryAt: nowIso, updatedAt: nowIso } };
+}
+
+/** pc-job-done for a design_request: the same rules as covers, always Canva (posts never use the image AI). */
+export function designDonePatch(
+  jobId: string,
+  error: string,
+  dr: DesignRequestState | null | undefined,
+  nowIso: string,
+): { drPatch: Record<string, unknown>; mailOwner: boolean } | null {
+  const after = coverRequestAfterDone(jobId, error, dr, 'canva');
+  if (!after) return null;
+  return { mailOwner: after.mailOwner, drPatch: { status: after.status, updatedAt: nowIso } };
+}
+
 /**
  * The server's compare-and-set for a design request. in_progress only from a waiting state, or by the job that
  * holds it (fromJobId). Leaving in_progress is refused when the caller names a job that is not the one running.

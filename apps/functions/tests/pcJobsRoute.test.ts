@@ -46,3 +46,31 @@ describe('pc-job-done for covers', () => {
     expect(coverDonePatch('j1', '', { jobId: 'other' }, 'canva', NOW)).toBeNull();
   });
 });
+
+describe('design_request jobs (daily posts)', () => {
+  const dreq = { id: 'dr-a', brandId: 'futurevision', status: 'waiting_for_pc', createdAt: '2026-12-15T05:00:00Z', source: 'daily_post' as const };
+
+  it('a request already in_progress with another job makes no job', async () => {
+    const { designClaimStep } = await import('../src/pcQueue');
+    expect(designClaimStep(dreq, { status: 'in_progress', jobId: 'pcj-other' }, '', NOW)).toEqual({ kind: 'none' });
+    expect(designClaimStep(dreq, { status: 'completed' }, '', NOW)).toEqual({ kind: 'none' });
+    expect(designClaimStep(dreq, { status: 'waiting_for_pc' }, 'running', NOW)).toEqual({ kind: 'none' });
+  });
+
+  it('a waiting request becomes an in_progress design_request job', async () => {
+    const { designClaimStep } = await import('../src/pcQueue');
+    expect(designClaimStep(dreq, { status: 'waiting_for_pc' }, '', NOW)).toEqual({
+      kind: 'job',
+      input: { requestId: 'dr-a' },
+      drPatch: { status: 'in_progress', lastPcTryAt: NOW, updatedAt: NOW },
+    });
+  });
+
+  it('pc-job-done with no error completes the request; a Canva sign-out sends it back to wait for Canva', async () => {
+    const { designDonePatch } = await import('../src/pcQueue');
+    expect(designDonePatch('j1', '', { jobId: 'j1', status: 'in_progress' }, NOW)).toMatchObject({ drPatch: { status: 'completed' }, mailOwner: false });
+    expect(designDonePatch('j1', 'Canva is not connected', { jobId: 'j1' }, NOW)).toMatchObject({ drPatch: { status: 'waiting_for_canva' }, mailOwner: true });
+    expect(designDonePatch('j1', 'export failed', { jobId: 'j1' }, NOW)).toMatchObject({ drPatch: { status: 'waiting_for_pc' } });
+    expect(designDonePatch('j1', '', { jobId: 'other' }, NOW)).toBeNull();
+  });
+});
