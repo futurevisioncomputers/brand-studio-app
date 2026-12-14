@@ -842,3 +842,13 @@ describe('Path A claude args on Windows (owner 2026-12-14)', () => {
     expect(nix[nix.indexOf('--allowedTools') + 1]).toBe('Write,Edit,Read,Bash(python *),Bash(ffmpeg *),mcp__claude_ai_Canva__*,mcp__claude-in-chrome__*');
   });
 });
+
+describe('Canva check in the background helper (owner 2026-12-14)', () => {
+  it('reads Connected whatever check mark the console prints (headless prints "√", mangled "âˆš")', () => {
+    expect(parseCanvaMcpStatus('claude.ai Canva: https://mcp.canva.com/mcp - \u221a Connected')).toBe(true);
+    expect(parseCanvaMcpStatus('claude.ai Canva: https://mcp.canva.com/mcp - âˆš Connected')).toBe(true);
+    expect(parseCanvaMcpStatus('claude.ai Canva: https://mcp.canva.com/mcp - ✗ Failed to connect')).toBe(false);
+    expect(parseCanvaMcpStatus('plugin:canva:canva: https://mcp.canva.com/mcp (HTTP) - ! Needs authentication')).toBe(false);
+    expect(parseCanvaMcpStatus('claude.ai Gmail: https://gmailmcp.googleapis.com/mcp/v1 - √ Connected')).toBe(false);
+  });
+});

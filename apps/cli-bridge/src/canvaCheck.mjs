@@ -9,7 +9,9 @@ import { spawn } from 'node:child_process';
 export function parseCanvaMcpStatus(output) {
   return String(output || '')
     .split(/\r?\n/)
-    .some((line) => /canva/i.test(line) && /[\u2713\u2714]\s*Connected/i.test(line) && !/needs authentication/i.test(line));
+    // The check mark differs by console (✔ in a terminal, √ in the background helper, or mangled bytes), so the
+    // state is read from the word after " - <mark> ": exactly "Connected" at the end of the line.
+    .some((line) => /canva/i.test(line) && /\s-\s+\S+\s+Connected\s*$/i.test(line) && !/needs authentication|failed/i.test(line));
 }
 
 /** Runs `claude mcp list` (20 s max) and reads the Canva state. Any error counts as not connected. */
