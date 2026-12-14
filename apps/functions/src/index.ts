@@ -43,6 +43,8 @@ import {
   type TrackedLink,
   type UserStatus,
   type WebsiteCmsType,
+  findAskSignals,
+  type HistoryPost,
 } from '@brand-studio/shared';
 import {
   backupPostsMediaToDrive,
@@ -198,6 +200,7 @@ import {
 } from './paidAnalytics';
 import { processDuePosts, type PublishAdapter } from './scheduler';
 import { runPostHistoryStep, type HistoryCursorState } from './postHistory';
+import { fetchAudience, fetchCommentTexts, type CommentText } from './audienceData';
 
 if (!getApps().length) {
   initializeApp();
@@ -2043,6 +2046,16 @@ export const runScheduledSocialPosts = onSchedule(
         }
       }
 
+      // 4b. What people ask (weekly) and who follows us (monthly), per brand, inside the budget.
+      for (const bd of histBrands.docs) {
+        if (Date.now() >= startMs + SCHEDULER_BUDGET_MS - 60_000) break;
+        try {
+          await runAudienceLearningStep(bd.id, new Date().toISOString(), startMs + SCHEDULER_BUDGET_MS - 60_000, loadSecretOnce);
+        } catch (err) {
+          console.warn(`Audience learning step failed for ${bd.id}:`, err instanceof Error ? err.message : err);
+        }
+      }
+
     }
   },
 );
@@ -2368,6 +2381,58 @@ export const teamApi = onRequest({ cors: true, invoker: 'public' }, async (req, 
 });
 
 const REPORT_REGEN_COOLDOWN_MS = 5 * 60_000;
+
+/** Part G, Task 18: weekly comment questions from the brand's top 50 past posts; monthly follower audience. */
+async function runAudienceLearningStep(
+  brandId: string,
+  nowIso: string,
+  deadlineMs: number,
+  loadSecret: (bId: string, platform: SocialPlatform) => Promise<SecretPayload | undefined>,
+) {
+  const metaRef = (id: string) => db().doc(`brands/${brandId}/meta/${id}`);
+  const nowMs = Date.parse(nowIso);
+  const ask = (await metaRef('askSignals').get()).data() as { updatedAt?: string } | undefined;
+  if (!ask?.updatedAt || nowMs - Date.parse(ask.updatedAt) >= 7 * 86_400_000) {
+    const top = await db()
+      .collection('postHistory')
+      .where('brandId', '==', brandId)
+      .orderBy('comments', 'desc')
+      .limit(50)
+      .get();
+    const fresh: CommentText[] = [];
+    for (const d of top.docs) {
+      if (Date.now() >= deadlineMs) return;
+      const h = d.data() as HistoryPost;
+      if (!h.comments) continue;
+      const secret = await loadSecret(brandId, h.platform);
+      if (!secret?.accessToken) continue;
+      try {
+        fresh.push(...(await fetchCommentTexts(h, secret)));
+      } catch {
+        // one post failing never stops the rest
+      }
+    }
+    const old = ((await metaRef('commentTexts').get()).data() as { rows?: CommentText[] } | undefined)?.rows || [];
+    const cutoff = nowMs - 180 * 86_400_000;
+    const seen = new Set<string>();
+    const rows = [...fresh, ...old]
+      .filter((r) => r.text && Date.parse(r.at || nowIso) >= cutoff)
+      .filter((r) => {
+        const k = `${r.at}|${r.text}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .slice(0, 2000);
+    await metaRef('commentTexts').set({ rows, updatedAt: nowIso });
+    await metaRef('askSignals').set({ signals: findAskSignals(rows.map((r) => r.text)), commentCount: rows.length, updatedAt: nowIso });
+  }
+  const aud = (await metaRef('audience').get()).data() as { fetchedAt?: string } | undefined;
+  if (!aud?.fetchedAt || nowMs - Date.parse(aud.fetchedAt) >= 30 * 86_400_000) {
+    const ig = await loadSecret(brandId, 'instagram');
+    await metaRef('audience').set(await fetchAudience({ instagram: ig ?? null }, { nowIso }));
+  }
+}
 
 async function runInsightsSync(
   brandId?: string,

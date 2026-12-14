@@ -9,3 +9,4 @@ export * from './madeBy';
 export * from './pcStatus';
 export * from './canvaWait';
 export * from './seeds';
+export * from './commentSignals';
