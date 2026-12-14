@@ -1884,12 +1884,9 @@ export default function SettingsPage() {
             <InfoTip helpId="settings.systemBridge" label="System & AI bridge" visible={showHelpIcons} />
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-950">
-            <div>
-              <p className="font-extrabold">Cloud AI Fallback: NVIDIA NIM Free Key Active (••••pMH7)</p>
-              <p className="text-emerald-800">Automatically generates daily articles &amp; posts via Kimi K3.1 / GLM 5.3 / MiniMax / Nemotron when per-brand Gemini key is omitted or throttled.</p>
-            </div>
-            <span className="rounded-full bg-white px-2.5 py-1 font-bold text-emerald-800">Live in Cloud</span>
+          <div className="rounded-2xl border border-stone-200 bg-stone-50 px-4 py-3 text-xs text-slate-700">
+            <p className="font-extrabold text-slate-900">Writing: on the PC only</p>
+            <p>Articles and posts are written on the owner's PC by Claude Code or Codex (CLI Bridge), or come from the plugin pack. The cloud writes nothing.</p>
           </div>
 
           <div

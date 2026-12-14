@@ -850,14 +850,15 @@ describe('Brand Studio Graphical App', () => {
     expect(addSubs).toBeEnabled();
     expect(screen.getByLabelText(/Campaign subject/i)).toBeInTheDocument();
 
-    // 4. Settings shows GoDaddy SMTP option & NVIDIA NIM Cloud AI status
+    // 4. Settings shows GoDaddy SMTP option; System says writing is on the PC only (fix 53: no cloud AI)
     fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
     fireEvent.click(screen.getByRole('tab', { name: /Report emails/i }));
     expect(screen.getAllByText(/GoDaddy Domain SMTP/i).length).toBeGreaterThan(0);
     // Fix 31: one daily total across all of this brand's mail (default 200).
     expect(screen.getByLabelText(/Most mails a day/i)).toHaveValue(200);
     fireEvent.click(screen.getByRole('tab', { name: /^System$/i }));
-    expect(screen.getByText(/NVIDIA NIM Free Key Active/i)).toBeInTheDocument();
+    expect(screen.getByText(/Writing: on the PC only/i)).toBeInTheDocument();
+    expect(screen.queryByText(/NVIDIA NIM/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: /Ads & Tracking/i }));
     fireEvent.change(screen.getByLabelText(/^Meta Ad Account ID$/i), { target: { value: 'act_55501' } });
     fireEvent.click(screen.getByRole('button', { name: /Save Ads & Tracking settings/i }));
