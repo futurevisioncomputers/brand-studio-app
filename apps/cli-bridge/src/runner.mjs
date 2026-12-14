@@ -26,6 +26,9 @@ export const PATH_A_ALLOWED_TOOLS = [
   'Bash(ffmpeg *)',
   'mcp__claude_ai_Canva__*',
   'mcp__claude-in-chrome__*',
+  // Owner 2026-12-14: Claude in Chrome is not connected in a background (-p) run, so browser-use drives the PC's
+  // own signed-in Chrome to open a fresh Canva gallery template. Without it every cover job failed.
+  'mcp__plugin_browser-use_browser-use__*',
 ];
 
 /**

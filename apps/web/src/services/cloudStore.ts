@@ -533,6 +533,13 @@ export async function cloudDeleteDesignRequest(requestId: string): Promise<void>
   await deleteDoc(doc(clients.db, 'designRequests', requestId));
 }
 
+/** Owner 2026-12-14: ties a cover job queued while drafting (by title) to its new article, so it is not doubled. */
+export async function cloudLinkCoverRequest(requestId: string, articleId: string): Promise<void> {
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await updateDoc(doc(clients.db, 'designRequests', requestId), { articleId, updatedAt: new Date().toISOString() });
+}
+
 export async function cloudSyncArticleStats(
   brandId: string,
   articleId?: string,

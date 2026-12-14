@@ -29,6 +29,7 @@ import {
   shouldRouteToManualQueue,
   missingMediaError,
   coverJobsForDeletedArticle,
+  coverJobForNewArticle,
   pcStatusChangeToast,
   type PcStatus,
   cleanMadeByTool,
@@ -61,7 +62,6 @@ import {
   type UserProfile,
   type UserRole,
   type WebsiteCmsType,
-  coverJobNeeded,
   coverTargetArticleId,
   nextCanvaWaitingJob,
   existingCoverRequest,
@@ -87,6 +87,7 @@ import {
   cloudCreatePost,
   cloudDeleteArticle,
   cloudDeleteDesignRequest,
+  cloudLinkCoverRequest,
   cloudDeletePost,
   cloudEmailArticleReport,
   cloudCreateTrackedLink,
@@ -566,6 +567,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [connections, setConnections] = useState<Record<string, SocialConnectionSummary[]>>(initial.connections);
   const [posts, setPosts] = useState<SocialPost[]>(initial.posts);
   const [designRequests, setDesignRequests] = useState<DesignRequest[]>(initial.designRequests ?? []);
+  // Owner 2026-12-14: the live list for duplicate checks made in the same moment, before React re-renders.
+  const designRequestsRef = useRef<DesignRequest[]>(designRequests);
+  useEffect(() => {
+    designRequestsRef.current = designRequests;
+  }, [designRequests]);
   const [articles, setArticles] = useState<BrandArticle[]>(initial.articles);
   const [trackedLinks, setTrackedLinks] = useState<TrackedLink[]>(initial.trackedLinks);
   const [enquiries, setEnquiries] = useState<Enquiry[]>(initial.enquiries);
@@ -1376,7 +1382,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setArticles((prev) => [article, ...prev]);
     runCloud(() => cloudSaveArticle(article));
     // Fix 53: every new article without a cover gets one cover-only Canva PC job, never a second one.
-    if (coverJobNeeded(article, designRequests)) {
+    // Owner 2026-12-14: read the live list (a job queued while drafting is not in this render's state yet) and link
+    // that job to the article instead of making a second one.
+    const plan = coverJobForNewArticle(article, designRequestsRef.current);
+    if (plan.action === 'link') {
+      const linked = (r: DesignRequest) => (r.id === plan.requestId ? { ...r, articleId: article.id } : r);
+      designRequestsRef.current = designRequestsRef.current.map(linked);
+      setDesignRequests((prev) => prev.map(linked));
+      runCloud(() => cloudLinkCoverRequest(plan.requestId, article.id));
+    } else if (plan.action === 'queue') {
       void queueArticleCanvaCover(article.brandId, {
         title: article.title,
         targetKeyword: article.targetKeyword,
@@ -3170,7 +3184,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const brand = brands.find((b) => b.id === brandId);
     if (!brand) throw new Error('Brand not found.');
     // Waiting, waiting for Canva, or running: never overwrite it (a cover queued while drafting counts by title).
-    const existing = existingCoverRequest({ id: input.articleId || '', brandId: brand.id, title: input.title }, designRequests);
+    const existing = existingCoverRequest({ id: input.articleId || '', brandId: brand.id, title: input.title }, designRequestsRef.current);
     if (existing) {
       return { queued: false, requestId: existing.id };
     }
@@ -3181,6 +3195,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       currentUser.uid,
       new Date().toISOString(),
     );
+    // Seen at once by the next check, before React re-renders (owner 2026-12-14: two jobs for one article).
+    designRequestsRef.current = [reqItem, ...designRequestsRef.current];
     if (isFirebaseConfigured) {
       await cloudCreateDesignRequest(reqItem);
     }

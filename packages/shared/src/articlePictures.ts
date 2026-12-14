@@ -173,3 +173,17 @@ export function articleCoverIssue(
       return 'Cover made but not attached';
   }
 }
+
+/**
+ * Owner 2026-12-14 (two cover jobs for one article): what a new article needs. A job queued by title while drafting is
+ * linked to the article (it gets the articleId), never doubled; an article with a cover or its own job needs nothing.
+ */
+export function coverJobForNewArticle(
+  article: { id: string; brandId: string; title: string; coverImageUrl?: string },
+  requests: readonly DesignRequest[],
+): { action: 'none' } | { action: 'link'; requestId: string } | { action: 'queue' } {
+  if (String(article.coverImageUrl || '').trim()) return { action: 'none' };
+  const open = existingCoverRequest(article, requests);
+  if (!open) return { action: 'queue' };
+  return open.articleId ? { action: 'none' } : { action: 'link', requestId: open.id };
+}

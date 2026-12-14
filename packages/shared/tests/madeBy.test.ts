@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { articleCoverIssue, cleanMadeByTool, madeByLabel, madeOnLabel, type DesignRequest } from '../src';
+import { articleCoverIssue, cleanMadeByTool, coverJobForNewArticle, madeByLabel, madeOnLabel, type DesignRequest } from '../src';
 
 const cover = (over: Partial<DesignRequest>): DesignRequest => ({
   id: 'dr-artcov-a1',
@@ -66,5 +66,21 @@ describe('article cover problems shown on the article card', () => {
     expect(articleCoverIssue(article, [cover({ articleId: undefined })])).toBe('Cover waiting for the PC');
     expect(articleCoverIssue(article, [cover({ articleId: 'other', id: 'dr-artcov-other' })])).toBe('No cover and no cover job');
     expect(articleCoverIssue(article, [])).toBe('No cover and no cover job');
+  });
+});
+
+describe('one cover job per new article (owner 2026-12-14: two jobs for one article)', () => {
+  const article = { id: 'a1', brandId: 'b1', title: 'Title' };
+  const byTitle = cover({ id: 'dr-artcov-x', articleId: undefined });
+
+  it('links the cover job queued while drafting (by title) instead of making a second one', () => {
+    expect(coverJobForNewArticle(article, [byTitle])).toEqual({ action: 'link', requestId: 'dr-artcov-x' });
+  });
+
+  it('makes nothing when the article has a cover or its own job, and one job otherwise', () => {
+    expect(coverJobForNewArticle({ ...article, coverImageUrl: 'https://x/c.png' }, [])).toEqual({ action: 'none' });
+    expect(coverJobForNewArticle(article, [cover({})])).toEqual({ action: 'none' });
+    expect(coverJobForNewArticle(article, [cover({ status: 'failed', articleId: undefined })])).toEqual({ action: 'queue' });
+    expect(coverJobForNewArticle(article, [])).toEqual({ action: 'queue' });
   });
 });

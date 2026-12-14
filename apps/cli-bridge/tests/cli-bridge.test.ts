@@ -9,6 +9,7 @@ import {
   buildPluginPackJobPrompt,
   buildPostDraftPrompt,
   pathAClaudeArgs,
+  PATH_A_ALLOWED_TOOLS,
   parseClaudeStreamLine,
   parseCliJsonResponse,
   resolvePathAProvider,
@@ -864,11 +865,17 @@ describe('Path A claude args on Windows (owner 2026-12-14)', () => {
   it('the tool list stays ONE argument through the Windows shell (quoted), as-is elsewhere', () => {
     const win = pathAClaudeArgs(true);
     const i = win.indexOf('--allowedTools');
-    expect(win[i + 1]).toBe('"Write,Edit,Read,Bash(python *),Bash(ffmpeg *),mcp__claude_ai_Canva__*,mcp__claude-in-chrome__*"');
+    expect(win[i + 1]).toBe('"Write,Edit,Read,Bash(python *),Bash(ffmpeg *),mcp__claude_ai_Canva__*,mcp__claude-in-chrome__*,mcp__plugin_browser-use_browser-use__*"');
     // what cmd.exe gets: args joined by spaces; the quoted value must not split at "python *)"
     expect(win.join(' ')).toContain('--allowedTools "Write,Edit,Read,Bash(python *),Bash(ffmpeg *)');
     const nix = pathAClaudeArgs(false);
-    expect(nix[nix.indexOf('--allowedTools') + 1]).toBe('Write,Edit,Read,Bash(python *),Bash(ffmpeg *),mcp__claude_ai_Canva__*,mcp__claude-in-chrome__*');
+    expect(nix[nix.indexOf('--allowedTools') + 1]).toBe('Write,Edit,Read,Bash(python *),Bash(ffmpeg *),mcp__claude_ai_Canva__*,mcp__claude-in-chrome__*,mcp__plugin_browser-use_browser-use__*');
+  });
+});
+
+describe('Chrome control in background Canva jobs (owner 2026-12-14)', () => {
+  it('lets the background Claude drive the signed-in Chrome with browser-use (Claude in Chrome is not there in -p runs)', () => {
+    expect(PATH_A_ALLOWED_TOOLS).toContain('mcp__plugin_browser-use_browser-use__*');
   });
 });
 
