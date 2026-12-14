@@ -19,7 +19,7 @@ import {
 } from '../src/runner.mjs';
 import { createCliBridgeServer, isAllowedBridgeOrigin, resolveSafePackPath } from '../src/server.mjs';
 import { parseCanvaMcpStatus } from '../src/canvaCheck.mjs';
-import { makeCoverRoutine, makePcCall, runPcJobOnce, sendHeartbeat } from '../src/pcLink.mjs';
+import { makeCoverRoutine, makeDesignRoutine, makePcCall, runPcJobOnce, sendHeartbeat } from '../src/pcLink.mjs';
 import { runAllEnabledBrands } from '../src/nightly-articles.mjs';
 import { insidePcHours, nextPcWindowStart } from '../src/pcHours.mjs';
 
@@ -940,6 +940,93 @@ describe('AI cover routine (owner 2026-12-14)', () => {
     } finally {
       rmSync(packDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('daily post design routine (owner 2026-12-14)', () => {
+  const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const writePack = (dir: string) => {
+    mkdirSync(join(dir, 'media'), { recursive: true });
+    writeFileSync(join(dir, 'media', 'slide-1.png'), PNG_BYTES);
+    writeFileSync(join(dir, 'media', 'reel.mp4'), Buffer.from('....ftypisom'));
+    writeFileSync(
+      join(dir, 'social-pack.json'),
+      JSON.stringify({ posts: [{ mediaFiles: ['./media/slide-1.png', './media/reel.mp4'], instagramCaption: 'IG', facebookText: 'FB', linkedinText: 'LI' }] }),
+    );
+  };
+  const fakeCall = () => {
+    const calls: Record<string, unknown>[] = [];
+    let n = 0;
+    const call = async (body: Record<string, unknown>) => {
+      calls.push(body);
+      const json =
+        body.action === 'bridge-upload-visual'
+          ? { ok: true, url: `https://x/m${++n}` }
+          : body.action === 'bridge-save-post'
+            ? { ok: true, postId: 'post-9' }
+            : { ok: true };
+      return { res: { ok: true, status: 200 }, json };
+    };
+    return { call, calls };
+  };
+  const input = { requestId: 'dr-a', topic: 'Python tips', format: 'carousel', source: 'daily_post' };
+
+  it('fresh request: one Canva pack job, then record-pack, uploads, save-post', async () => {
+    const packDir = mkdtempSync(join(tmpdir(), 'bs-dp-'));
+    try {
+      writePack(packDir);
+      const { call, calls } = fakeCall();
+      const f = vi.fn(async (url: string, _init?: { body?: string }) => {
+        const body = url.endsWith('/generate-plugin-pack') ? { ok: true, jobId: 'j1', packDir } : { job: { status: 'completed', packDir } };
+        return { ok: true, json: async () => body } as unknown as Response;
+      });
+      const routine = makeDesignRoutine({ call, localBase: 'http://b', fetch: f as unknown as typeof fetch, sleep: async () => {} });
+      const out = await routine({ brandId: 'futurevision', input, jobId: 'pcj-1' });
+      const packCalls = f.mock.calls.filter((c) => String(c[0]).endsWith('/generate-plugin-pack'));
+      expect(packCalls).toHaveLength(1);
+      expect(JSON.parse(String(packCalls[0][1]?.body))).toEqual({ brandId: 'futurevision', topicPrompt: 'Python tips', postCount: 1, format: 'carousel' });
+      expect(calls.map((c) => c.action)).toEqual(['bridge-record-pack', 'bridge-upload-visual', 'bridge-upload-visual', 'bridge-save-post']);
+      expect(calls[0]).toMatchObject({ requestId: 'dr-a', jobId: 'pcj-1', packDir, files: ['./media/slide-1.png', './media/reel.mp4'] });
+      expect(calls[1]).toMatchObject({ purpose: 'post', contentType: 'image/png' });
+      expect(calls[2]).toMatchObject({ purpose: 'post', contentType: 'video/mp4' });
+      expect(calls[3]).toEqual({
+        action: 'bridge-save-post',
+        requestId: 'dr-a',
+        jobId: 'pcj-1',
+        mediaUrls: ['https://x/m1', 'https://x/m2'],
+        captions: { instagramCaption: 'IG', facebookText: 'FB', linkedinText: 'LI' },
+        provider: 'claude',
+      });
+      expect(out).toEqual({ postId: 'post-9' });
+    } finally {
+      rmSync(packDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rerun with a recorded pack: never makes it again, only uploads and saves', async () => {
+    const packDir = mkdtempSync(join(tmpdir(), 'bs-dp-'));
+    try {
+      writePack(packDir);
+      const { call, calls } = fakeCall();
+      const f = vi.fn();
+      const routine = makeDesignRoutine({ call, localBase: 'http://b', fetch: f as unknown as typeof fetch, sleep: async () => {} });
+      await routine({ brandId: 'futurevision', input: { ...input, packDir }, jobId: 'pcj-2' });
+      expect(f).not.toHaveBeenCalled();
+      expect(calls.map((c) => c.action)).toEqual(['bridge-upload-visual', 'bridge-upload-visual', 'bridge-save-post']);
+    } finally {
+      rmSync(packDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a recorded pack that is gone throws and is never re-made', async () => {
+    const { call, calls } = fakeCall();
+    const f = vi.fn();
+    const routine = makeDesignRoutine({ call, localBase: 'http://b', fetch: f as unknown as typeof fetch, sleep: async () => {} });
+    await expect(routine({ brandId: 'futurevision', input: { ...input, packDir: join(tmpdir(), 'no-such-pack-xyz') }, jobId: 'pcj-3' })).rejects.toThrow(
+      'The recorded pack is gone',
+    );
+    expect(f).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
   });
 });
 

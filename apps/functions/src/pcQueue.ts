@@ -319,6 +319,14 @@ export function designClaimStep(
   return { kind: 'job', input: { requestId: pick.id }, drPatch: { status: 'in_progress', lastPcTryAt: nowIso, updatedAt: nowIso } };
 }
 
+/** What a design_request job tells the PC, taken from the request doc only (never from the button that queued it). */
+export function designJobFields(dr: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!dr) return {};
+  const str = (k: string, max = 500) => (typeof dr[k] === 'string' && dr[k] ? { [k]: String(dr[k]).slice(0, max) } : {});
+  const files = Array.isArray(dr.packFiles) ? { packFiles: (dr.packFiles as unknown[]).map(String).slice(0, 40) } : {};
+  return { ...str('topic', 1000), ...str('format', 20), ...str('source', 40), ...str('postId', 120), ...str('packDir', 400), ...files };
+}
+
 /** pc-job-done for a design_request: the same rules as covers, always Canva (posts never use the image AI). */
 export function designDonePatch(
   jobId: string,

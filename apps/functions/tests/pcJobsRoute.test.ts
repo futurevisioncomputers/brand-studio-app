@@ -137,3 +137,17 @@ describe('PC saves posts (bridge-record-pack, bridge-save-post)', () => {
     expect(plan).toEqual({ kind: 'update', postId: 'post-7', patch: { mediaUrls: [media], status: 'pending', scheduledAt: '2026-12-17T05:00:00.000Z', updatedAt: NOW } });
   });
 });
+
+describe('designJobFields', () => {
+  it('passes only the request fields the PC needs', async () => {
+    const { designJobFields } = await import('../src/pcQueue');
+    expect(designJobFields({ topic: 'T', format: 'reel', source: 'daily_post', packDir: 'D:/p', packFiles: ['a.png'], createdBy: 'x', status: 'waiting_for_pc' })).toEqual({
+      topic: 'T',
+      format: 'reel',
+      source: 'daily_post',
+      packDir: 'D:/p',
+      packFiles: ['a.png'],
+    });
+    expect(designJobFields(undefined)).toEqual({});
+  });
+});

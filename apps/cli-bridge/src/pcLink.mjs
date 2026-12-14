@@ -1,5 +1,5 @@
-import { readFileSync, statSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { extname, resolve, sep } from 'node:path';
 import { makeAiCover as realMakeAiCover } from './aiCover.mjs';
 import { APP_ROOT } from './runner.mjs';
 
@@ -124,25 +124,14 @@ export function makeCoverRoutine({
       await makeAiCover({ title, brandId, packDir });
       return uploadAndAttach({ call, brandId, articleId, packDir, maker });
     }
-    const start = await f(`${localBase}/generate-plugin-pack`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ brandId, topicPrompt: title, postCount: 1, coverOnly: true, articleTitle: title }),
+    const packDir = await runCanvaPackJob({
+      f,
+      localBase,
+      sleep,
+      maxWaitMs,
+      what: 'cover',
+      body: { brandId, topicPrompt: title, postCount: 1, coverOnly: true, articleTitle: title },
     });
-    const started = await start.json().catch(() => ({}));
-    if (!start.ok || !started.ok || !started.jobId) throw new Error(started.error || 'The cover job did not start.');
-    const t0 = Date.now();
-    let job;
-    for (;;) {
-      if (Date.now() - t0 > maxWaitMs) throw new Error('The cover job ran past 45 minutes.');
-      await sleep(5000);
-      const jr = await f(`${localBase}/jobs/${encodeURIComponent(started.jobId)}`);
-      job = (await jr.json().catch(() => ({}))).job;
-      if (!job) throw new Error('The bridge lost the cover job.');
-      if (job.status === 'failed') throw new Error(job.error || 'The cover job failed.');
-      if (job.status === 'completed') break;
-    }
-    const packDir = String(job.packDir || started.packDir || '');
     return uploadAndAttach({ call, brandId, articleId, packDir, maker });
   };
 }
@@ -170,4 +159,105 @@ async function uploadAndAttach({ call, brandId, articleId, packDir, maker }) {
   });
   if (!at.res.ok) throw new Error(at.json.error || 'The cover could not be attached.');
   return maker === 'ai' ? { coverUrl: up.json.url, maker } : { coverUrl: up.json.url };
+}
+
+/** Starts one Path A Canva pack job on this bridge and waits for it. Returns its pack folder. */
+async function runCanvaPackJob({ f, localBase, sleep, maxWaitMs, what, body }) {
+  const start = await f(`${localBase}/generate-plugin-pack`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const started = await start.json().catch(() => ({}));
+  if (!start.ok || !started.ok || !started.jobId) throw new Error(started.error || `The ${what} job did not start.`);
+  const t0 = Date.now();
+  let job;
+  for (;;) {
+    if (Date.now() - t0 > maxWaitMs) throw new Error(`The ${what} job ran past ${Math.round(maxWaitMs / 60000)} minutes.`);
+    await sleep(5000);
+    const jr = await f(`${localBase}/jobs/${encodeURIComponent(started.jobId)}`);
+    job = (await jr.json().catch(() => ({}))).job;
+    if (!job) throw new Error(`The bridge lost the ${what} job.`);
+    if (job.status === 'failed') throw new Error(job.error || `The ${what} job failed.`);
+    if (job.status === 'completed') break;
+  }
+  return String(job.packDir || started.packDir || '');
+}
+
+const POST_MEDIA_TYPES = { '.png': 'image/png', '.gif': 'image/gif', '.mp4': 'video/mp4' };
+
+/** A file named by the pack, only inside the pack folder. */
+function packFile(packDir, rel) {
+  const root = resolve(packDir);
+  const target = resolve(root, String(rel || ''));
+  if (!target.startsWith(root + sep)) throw new Error(`Blocked path outside pack directory: "${rel}"`);
+  return target;
+}
+
+/**
+ * Owner 2026-12-14: a daily post's picture or Reel, made in Canva by the PC on its own (design_request jobs).
+ * The pack folder is recorded on the request first, so a rerun (the post upload or save failed) only uploads
+ * and saves again: the design is never made twice. A recorded pack that is gone fails the job; it is not re-made.
+ * Canva signed out: /generate-plugin-pack refuses with "Canva is not connected" and the request waits for Canva.
+ */
+export function makeDesignRoutine({
+  call,
+  localBase,
+  fetch: f = fetch,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  maxWaitMs = 45 * 60 * 1000,
+}) {
+  return async ({ brandId, input, jobId }) => {
+    const requestId = String(input.requestId || '');
+    const topic = String(input.topic || '').trim();
+    if (!requestId || !jobId) throw new Error('A design job needs its request id.');
+    let packDir = String(input.packDir || '').trim();
+    if (packDir) {
+      if (!existsSync(resolve(packDir, 'social-pack.json'))) throw new Error('The recorded pack is gone; it is not made again.');
+    } else {
+      if (!topic) throw new Error('A design job needs its topic.');
+      const format = String(input.format || 'carousel');
+      packDir = await runCanvaPackJob({ f, localBase, sleep, maxWaitMs, what: 'post design', body: { brandId, topicPrompt: topic, postCount: 1, format } });
+    }
+    const manifest = JSON.parse(readFileSync(resolve(packDir, 'social-pack.json'), 'utf8'));
+    const post = (Array.isArray(manifest) ? manifest : manifest?.posts || [])[0];
+    if (!post) throw new Error('The pack has no post.');
+    const files = (Array.isArray(post.mediaFiles) ? post.mediaFiles : []).map((x) => String(x || '').trim()).filter(Boolean);
+    if (files.length === 0) throw new Error('The pack post has no media files.');
+    if (!input.packDir) {
+      const rec = await call({ action: 'bridge-record-pack', requestId, jobId, packDir, files });
+      refused(rec, 'Recording the pack');
+    }
+    const mediaUrls = [];
+    for (const [i, rel] of files.entries()) {
+      const target = packFile(packDir, rel);
+      const ext = extname(target).toLowerCase();
+      const contentType = POST_MEDIA_TYPES[ext];
+      if (!contentType) throw new Error(`The pack file "${rel}" is not a PNG, GIF or MP4.`);
+      const up = await call({
+        action: 'bridge-upload-visual',
+        purpose: 'post',
+        brandId,
+        name: `post-${requestId}-${i + 1}${ext}`.replace(/[^a-z0-9._-]/gi, '-').toLowerCase(),
+        contentType,
+        dataBase64: readFileSync(target).toString('base64'),
+      });
+      if (!up.res.ok || !up.json.url) throw new Error(up.json.error || 'A post media upload failed.');
+      mediaUrls.push(up.json.url);
+    }
+    const saved = await call({
+      action: 'bridge-save-post',
+      requestId,
+      jobId,
+      mediaUrls,
+      captions: {
+        instagramCaption: String(post.instagramCaption || ''),
+        facebookText: String(post.facebookText || ''),
+        linkedinText: String(post.linkedinText || ''),
+      },
+      provider: 'claude',
+    });
+    if (!saved.res.ok || !saved.json.postId) throw new Error(saved.json.error || 'The post could not be saved.');
+    return { postId: saved.json.postId };
+  };
 }

@@ -105,6 +105,7 @@ import {
   autoCoverStep,
   designClaimStep,
   designDonePatch,
+  designJobFields,
   pickAutoDesign,
   type WaitingDesign,
   designStatusChangeAllowed,
@@ -396,6 +397,14 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
           const jobs = snap.docs.map((d) => ({ ...(d.data() as Omit<PcJob, 'id'>), id: d.id }));
           const pick = claimPcJob(jobs, Date.parse(nowIso));
           if (pick) {
+            if (pick.type === 'design_request') {
+              // The request's own fields go with the job, read from the request doc, never from the button.
+              const reqId = String(pick.input.requestId || '');
+              const reqSnap = /^[A-Za-z0-9_-]{2,120}$/.test(reqId) ? await tx.get(db().doc(`designRequests/${reqId}`)) : null;
+              tx.update(db().doc(`pcJobs/${pick.id}`), { status: 'running', claimedAt: nowIso });
+              const input = { ...pick.input, ...designJobFields(reqSnap?.data()) };
+              return { ...pick, input, status: 'running' as const, claimedAt: nowIso };
+            }
             if (pick.type !== 'cover') {
               tx.update(db().doc(`pcJobs/${pick.id}`), { status: 'running', claimedAt: nowIso });
               return { ...pick, status: 'running' as const, claimedAt: nowIso };
@@ -446,7 +455,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
             };
             tx.set(designJobRef, designJob);
             tx.update(db().doc(`designRequests/${design.id}`), { ...claim.drPatch, jobId: designJobId, jobStartedAt: nowIso });
-            return { ...designJob, id: designJobId };
+            return { ...designJob, id: designJobId, input: { ...claim.input, ...designJobFields(design as unknown as Record<string, unknown>) } };
           }
           if ('tick' in auto) {
             // Canva signed out: one Canva fail is counted, no job is made (owner 2026-12-14).

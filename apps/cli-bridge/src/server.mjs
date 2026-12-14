@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DEFAULT_BRAND_API, WRITER_TOKEN_PATH, readWriterToken, runAllEnabledFromCli } from './nightly-articles.mjs';
-import { makeCoverRoutine, makePcCall, startPcLink } from './pcLink.mjs';
+import { makeCoverRoutine, makeDesignRoutine, makePcCall, startPcLink } from './pcLink.mjs';
 import { PC_HOURS_NOTE, insidePcHours, nextPcWindowStart } from './pcHours.mjs';
 import { createCanvaChecker, runCanvaMcpCheck } from './canvaCheck.mjs';
 import {
@@ -765,6 +765,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           return { saved: (r.saved ?? []).join(',') || 'none', failed: (r.failed ?? []).length, note: r.skipped || '' };
         },
         cover: makeCoverRoutine({ call, localBase }),
+        design_request: makeDesignRoutine({ call, localBase }),
       },
     });
   });
