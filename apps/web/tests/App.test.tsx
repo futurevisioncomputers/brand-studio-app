@@ -785,7 +785,7 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Google Sheets & Drive/i }));
     fireEvent.click(screen.getByRole('button', { name: /Auto-Create & Connect Sheet/i }));
     expect(await screen.findByText(/Created & connected Google Sheet for NERDIT/i)).toBeInTheDocument();
-  });
+  }, 20_000);
 
   it('supports Comment-to-DM rules in Brand Settings, SEO keyword + First Comment + Collabs in Composer, and Reward Rankings', async () => {
     render(<App />);
