@@ -1,4 +1,5 @@
 import { useState, type ChangeEvent } from 'react';
+import { mediumImportOnly } from '../services/siteRows';
 import { pcRoute } from '../services/pcJobs';
 import {
   ARTICLE_SYNDICATION_META,
@@ -1058,7 +1059,9 @@ export default function ArticlesPage() {
                     const liveUrl = art.syndicationLinks?.[t];
                     const siteMeta = art.syndicationMeta?.[t];
                     const siteStats = siteMeta?.stats;
-                    const siteFailed = !liveUrl && siteMeta?.status === 'failed';
+                    // Medium with no API key is posted with Medium Import: shown as that, never as Failed.
+                    const useMediumImport = !liveUrl && mediumImportOnly(t, siteMeta);
+                    const siteFailed = !liveUrl && siteMeta?.status === 'failed' && !useMediumImport;
                     const sitePendingLocal = !liveUrl && siteMeta?.status === 'pending_local_chrome';
                     const sitePosting = !liveUrl && siteMeta?.status === 'posting';
                     const socialConnected =
@@ -1093,7 +1096,7 @@ export default function ArticlesPage() {
                                   ? 'bg-emerald-100 text-emerald-800'
                                   : siteFailed
                                     ? 'bg-rose-100 text-rose-800'
-                                    : sitePosting || sitePendingLocal
+                                    : sitePosting || sitePendingLocal || useMediumImport
                                       ? 'bg-amber-100 text-amber-800'
                                       : apiConfigured
                                         ? 'bg-teal-100 text-teal-800'
@@ -1104,7 +1107,9 @@ export default function ArticlesPage() {
                             >
                               {liveUrl
                                 ? '✓ Posted'
-                                : siteFailed
+                                : useMediumImport
+                                  ? 'Use Medium Import'
+                                  : siteFailed
                                   ? 'Failed'
                                   : sitePosting
                                     ? 'Posting…'

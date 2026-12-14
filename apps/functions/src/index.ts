@@ -87,6 +87,7 @@ import {
   pickLiveChecks,
   picturesRefusal,
   syndicateAllowed,
+  apiPostTargets,
   updatableTargets,
   type ClaimResult,
 } from './articleLive';
@@ -1057,9 +1058,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
         const editable = updatableTargets(article.syndicationMeta);
         requestedTargets = targetParam === 'all' ? editable : editable.filter((t) => t === targetParam);
       } else if (targetParam === 'all') {
-        for (const t of Object.keys(deps.secretsMap) as ArticleSyndicationTarget[]) {
-          if (deps.secretsMap[t]?.enabled) requestedTargets.push(t);
-        }
+        requestedTargets.push(...apiPostTargets(deps.secretsMap));
         const [liSnap, pinSnap] = await Promise.all([
           db().doc(`brands/${brandId}/socialSecrets/linkedin`).get(),
           db().doc(`brands/${brandId}/socialSecrets/pinterest`).get(),
@@ -2797,9 +2796,8 @@ async function completeArticleGoLive(
   if (brand.autoCrossPostOnPublish) {
     try {
       const deps = await loadCrossPostDeps(brand);
-      const targets = filterSupportedArticleTargets(brand.articleTargets).filter(
-        (t) => deps.secretsMap[t]?.enabled && deps.secretsMap[t]?.autoPostOnPublish,
-      );
+      const onPublish = apiPostTargets(deps.secretsMap, { onPublish: true });
+      const targets = filterSupportedArticleTargets(brand.articleTargets).filter((t) => onPublish.includes(t));
       syndicationResults = await crossPostArticleTargets(brand, articleRef, targets, deps);
     } catch (err) {
       console.warn(`Auto cross-post failed for ${article.id}:`, err instanceof Error ? err.message : err);

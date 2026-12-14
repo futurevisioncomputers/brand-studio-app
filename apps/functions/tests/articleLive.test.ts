@@ -11,6 +11,7 @@ import {
   syndicateAllowed,
   updatableTargets,
   crossPostSite,
+  apiPostTargets,
 } from '../src/articleLive';
 
 // Fixes 43, 44, 47 (path-A fix list, owner 2026-12-12): publishing ends in `waiting_live`; only a live check sets
@@ -318,5 +319,19 @@ describe('crossPostSite (one site, both lists)', () => {
     const h2 = harness({ noNerdit: true });
     await crossPostSite({ ...base, target: 'telegraph' as never, nerdit: h2.nerdit, local: h2.local, post: h2.post });
     expect(h2.calls[0]).toBe('local.claim:false');
+  });
+});
+
+describe('Medium has no API key: never tried by API, never "Failed" (owner 2026-12-14)', () => {
+  const at = '2026-12-14T00:00:00.000Z';
+  it('Cross-post all and auto-post skip Medium without a key; other sites and Medium with a legacy key stay', () => {
+    const map = {
+      medium: { target: 'medium' as const, enabled: true, autoPostOnPublish: true, updatedAt: at },
+      devto: { target: 'devto' as const, enabled: true, autoPostOnPublish: true, apiKey: 'k', updatedAt: at },
+      tumblr: { target: 'tumblr' as const, enabled: false, updatedAt: at },
+    };
+    expect(apiPostTargets(map)).toEqual(['devto']);
+    expect(apiPostTargets({ ...map, medium: { ...map.medium, accessToken: 'legacy' } })).toEqual(['medium', 'devto']);
+    expect(apiPostTargets({ ...map, devto: { ...map.devto, autoPostOnPublish: false } }, { onPublish: true })).toEqual([]);
   });
 });

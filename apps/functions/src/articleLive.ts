@@ -268,3 +268,19 @@ export function nerditCopyClient(endpointUrl: string, writerKey: string, f: Fetc
     },
   };
 }
+
+/**
+ * Owner 2026-12-14: the sites "Cross-post all" (and auto-post on publish) send by API. Medium gives no new API keys,
+ * so Medium without a saved (legacy) key is never tried: it is posted with Medium Import, not marked Failed.
+ */
+export function apiPostTargets(
+  secretsMap: Partial<Record<ArticleSyndicationTarget, { enabled?: boolean; autoPostOnPublish?: boolean; apiKey?: string; accessToken?: string }>>,
+  o: { onPublish?: boolean } = {},
+): ArticleSyndicationTarget[] {
+  return (Object.keys(secretsMap) as ArticleSyndicationTarget[]).filter((t) => {
+    const s = secretsMap[t];
+    if (!s?.enabled || (o.onPublish && !s.autoPostOnPublish)) return false;
+    if (t === 'medium' && !String(s.apiKey || s.accessToken || '').trim()) return false;
+    return true;
+  });
+}
