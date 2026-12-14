@@ -3,6 +3,10 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { DEFAULT_BRAND_API, WRITER_TOKEN_PATH, readWriterToken, runAllEnabledFromCli } from './nightly-articles.mjs';
+import { makeCoverRoutine, makePcCall, startPcLink } from './pcLink.mjs';
+import { PC_HOURS_NOTE, insidePcHours, nextPcWindowStart } from './pcHours.mjs';
+import { createCanvaChecker, runCanvaMcpCheck } from './canvaCheck.mjs';
 import {
   APP_ROOT,
   CANVA_CATALOG_PATH,
@@ -12,7 +16,6 @@ import {
   buildArticleDraftPrompt,
   buildArticleIllustratePrompt,
   buildAutoCampaignPrompt,
-  buildFallbackArticleDiagrams,
   buildPluginPackJobPrompt,
   buildPostDraftPrompt,
   detectAvailableProviders,
@@ -20,7 +23,8 @@ import {
   executeWorkspaceCliJob,
   parseCliJsonResponse,
   recordUsedCanvaTemplates,
-  renderArticleVisuals,
+  makeArticleVisuals,
+  renderArticleMotions,
   resolvePathAProvider,
   resolveProvider,
   runNerditCraftAudit,
@@ -28,6 +32,13 @@ import {
 } from './runner.mjs';
 
 const DEFAULT_PORT = Number(process.env.PORT || 4319);
+const BRIDGE_VERSION = (() => {
+  try {
+    return String(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version || '0.0.0');
+  } catch {
+    return '0.0.0';
+  }
+})();
 const DEFAULT_HOST = process.env.HOST || '127.0.0.1';
 
 const DEFAULT_ALLOWED_ORIGINS = [
@@ -129,8 +140,19 @@ export function createCliBridgeServer(deps = {}) {
   const runCli = deps.executeLocalCliPrompt ?? executeLocalCliPrompt;
   const runWorkspaceJob = deps.executeWorkspaceCliJob ?? executeWorkspaceCliJob;
   const auditCraft = deps.runNerditCraftAudit ?? runNerditCraftAudit;
-  const renderVisuals = deps.renderArticleVisuals ?? renderArticleVisuals;
+  const renderMotions = deps.renderArticleMotions ?? renderArticleMotions;
+  // Fix 53 part 5: a Canva design job runs only when the Canva connector is signed in.
+  const canvaConnected = createCanvaChecker(deps.checkCanvaConnected ?? runCanvaMcpCheck);
+
+  /** Fix 53: the article's animated visuals, with one retry (runner.mjs makeArticleVisuals). */
+  function makeVisuals(provider, body, markdown, motions, packDir) {
+    return makeArticleVisuals({ provider, body, markdown, motions, packDir, runCli, renderMotions });
+  }
   const usedTemplatesPath = deps.usedTemplatesPath ?? CANVA_USED_TEMPLATES_PATH;
+  // Fix 53: where the PC daily writer's token is kept (git-ignored), handed over by the app's Settings.
+  const writerTokenPath = deps.writerTokenPath ?? WRITER_TOKEN_PATH;
+  // Fix 55: the clock for PC hours (tests set it).
+  const now = typeof deps.now === 'function' ? deps.now : () => new Date();
   const checkCanvaPack =
     deps.validateCanvaPackManifest ??
     ((pack, currentDir = '') =>
@@ -179,6 +201,24 @@ export function createCliBridgeServer(deps = {}) {
     }
 
     const url = new URL(req.url || '/', 'http://127.0.0.1');
+
+    if (req.method === 'POST' && url.pathname === '/writer-token') {
+      const body = await readJsonBody(req);
+      const token = String(body.token || '').trim();
+      if (!/^bsw_[0-9a-f]{64}$/.test(token)) {
+        sendJson(res, 400, { ok: false, error: 'Not a PC writer token.' });
+        return;
+      }
+      writeFileSync(writerTokenPath, `${token}\n`, 'utf8');
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/canva-status') {
+      // Fix 53 part 5: the app asks this while designs wait for Canva (answer kept for 4 minutes).
+      sendJson(res, 200, { ok: true, canvaConnected: await canvaConnected() });
+      return;
+    }
 
     if (req.method === 'GET' && url.pathname === '/health') {
       const availableProviders = getProviders();
@@ -236,15 +276,7 @@ export function createCliBridgeServer(deps = {}) {
           .toLowerCase()
           .replace(/[^a-z0-9-]+/g, '-') || 'brand';
         const articlePackDir = resolve(packsRoot, 'cli-articles', `${brandSlug}-${Date.now().toString(36)}`);
-        const rawDiagrams = Array.isArray(parsed.diagrams) && parsed.diagrams.length > 0
-          ? parsed.diagrams
-          : buildFallbackArticleDiagrams({
-              brandId: body.brandId,
-              brandName: body.brandName,
-              title: body.title,
-              markdown,
-            });
-        const rendered = await renderVisuals(articlePackDir, rawDiagrams);
+        const rendered = await makeVisuals(provider, body, markdown, parsed.motions, articlePackDir);
         const craftAudit = await auditCraft({ articleMarkdown: markdown });
         sendJson(res, 200, {
           ok: true,
@@ -255,6 +287,8 @@ export function createCliBridgeServer(deps = {}) {
             ? parsed.secondaryKeywords.map((x) => String(x)).filter(Boolean)
             : [],
           visualFiles: rendered.visualFiles,
+          visualsRefused: rendered.refused,
+          ...(rendered.visualFiles.length < 2 ? { visualsError: rendered.error || 'Fewer than 2 animated visuals passed.' } : {}),
           craftAudit,
         });
         return;
@@ -278,45 +312,48 @@ export function createCliBridgeServer(deps = {}) {
         const availableProviders = getProviders();
         const requested = typeof body.provider === 'string' ? body.provider : process.env.CLI_PROVIDER;
         const provider = pickProvider(requested, availableProviders);
-        let rawDiagrams = [];
-        let usedProvider = provider || 'fallback';
-        if (provider) {
-          try {
-            const prompt = buildArticleIllustratePrompt(body);
-            const raw = await runCli(provider, prompt, 120_000);
-            const parsed = parseCliJsonResponse(raw);
-            if (Array.isArray(parsed.diagrams) && parsed.diagrams.length > 0) {
-              rawDiagrams = parsed.diagrams;
-            }
-          } catch {
-            // Fall through cleanly to deterministic SVG diagrams built from the article H2 structure.
-          }
+        if (!provider) {
+          sendJson(res, 503, { ok: false, error: 'No matching local AI CLI is installed on PATH (codex, claude, or gemini).' });
+          return;
         }
-        if (rawDiagrams.length === 0) {
-          usedProvider = provider ? `${provider}+fallback` : 'svg-fallback';
-          rawDiagrams = buildFallbackArticleDiagrams({
-            brandId: body.brandId,
-            brandName: body.brandName,
-            title: body.title,
-            markdown,
-          });
+        let motions = [];
+        try {
+          const raw = await runCli(provider, buildArticleIllustratePrompt(body), 120_000);
+          const parsed = parseCliJsonResponse(raw);
+          if (Array.isArray(parsed.motions)) motions = parsed.motions;
+        } catch (err) {
+          console.warn(`Make pictures: the CLI answer could not be read (${provider}): ${err instanceof Error ? err.message : err}`);
         }
         const brandSlug = String(body.brandId || body.brandName || 'brand')
           .toLowerCase()
           .replace(/[^a-z0-9-]+/g, '-') || 'brand';
         const articlePackDir = resolve(packsRoot, 'cli-articles', `${brandSlug}-illus-${Date.now().toString(36)}`);
-        const rendered = await renderVisuals(articlePackDir, rawDiagrams);
+        const rendered = await makeVisuals(provider, body, markdown, motions, articlePackDir);
+        if (rendered.visualFiles.length < 2) {
+          sendJson(res, 422, {
+            ok: false,
+            provider,
+            visualFiles: rendered.visualFiles,
+            refused: rendered.refused,
+            error: `${rendered.visualFiles.length} animated visuals passed; an article needs at least 2. ${rendered.refused
+              .slice(0, 3)
+              .map((r) => r.reason)
+              .join(' ')}`.trim(),
+          });
+          return;
+        }
         sendJson(res, 200, {
           ok: true,
-          provider: usedProvider,
+          provider,
           packDir: articlePackDir,
           visualFiles: rendered.visualFiles,
+          refused: rendered.refused,
         });
         return;
       } catch (err) {
         sendJson(res, 400, {
           ok: false,
-          error: err instanceof Error ? err.message : 'Failed to generate SVG/graph visuals via plugin.',
+          error: err instanceof Error ? err.message : 'Failed to make the animated visuals.',
         });
         return;
       }
@@ -347,15 +384,13 @@ export function createCliBridgeServer(deps = {}) {
             .toLowerCase()
             .replace(/[^a-z0-9-]+/g, '-') || 'brand';
           articlePackDir = resolve(packsRoot, 'cli-articles', `${brandSlug}-${Date.now().toString(36)}`);
-          const rawDiagrams = Array.isArray(article.diagrams) && article.diagrams.length > 0
-            ? article.diagrams
-            : buildFallbackArticleDiagrams({
-                brandId: body.brandId,
-                brandName: body.brandName,
-                title: article.title || body.topicPrompt,
-                markdown: article.markdown,
-              });
-          const rendered = await renderVisuals(articlePackDir, rawDiagrams);
+          const rendered = await makeVisuals(
+            provider,
+            { ...body, title: article.title || body.topicPrompt },
+            article.markdown,
+            article.motions,
+            articlePackDir,
+          );
           visualFiles = rendered.visualFiles;
         }
         const craftAudit = await auditCraft({
@@ -402,6 +437,16 @@ export function createCliBridgeServer(deps = {}) {
           sendJson(res, 503, {
             ok: false,
             error: 'Path A Canva jobs require Claude CLI (`claude`) with Canva + Chrome connectors.',
+          });
+          return;
+        }
+        // Fix 53 part 5: check Canva first (fresh, no cache). Not connected: no job, no folder, no work; the
+        // design waits for Canva. It never falls back to another maker and does not use fix 40's 45 minutes.
+        if (!(await canvaConnected({ force: true }))) {
+          sendJson(res, 409, {
+            ok: false,
+            waitingForCanva: true,
+            error: 'Canva is not connected on the PC. The design waits and is made once Canva is signed in.',
           });
           return;
         }
@@ -583,6 +628,21 @@ export function createCliBridgeServer(deps = {}) {
           return;
         }
 
+        // Fix 47: the Local Poster is NERDIT's article poster. It posts NerdIT articles only, so other brands are refused.
+        if (String(body.websiteCmsType || '').trim() !== 'nerdit_firestore') {
+          sendJson(res, 409, { ok: false, error: 'The Local Poster posts NerdIT articles only (website type NERDIT).' });
+          return;
+        }
+        // Fix 55: an automatic start outside PC hours stays queued; the poster's own 11:00 run posts pending articles.
+        if (String(body.trigger || '') === 'auto' && !insidePcHours(now())) {
+          sendJson(res, 409, {
+            ok: false,
+            queued: true,
+            startsAt: nextPcWindowStart(now()).toISOString(),
+            error: `${PC_HOURS_NOTE}: the Local Poster's 11:00 IST run posts it.`,
+          });
+          return;
+        }
         const posterScript = resolve(
           WORKSPACE_ROOT,
           'nerdit-plugin-json-generator/skills/nerdit-article-poster/scripts/scheduled_run.ps1',
@@ -685,5 +745,26 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       `Brand Studio Local CLI Bridge listening on http://${DEFAULT_HOST}:${DEFAULT_PORT} ` +
         `(provider: ${provider ?? 'NONE'}, available: [${available.join(', ')}], zero API keys)`,
     );
+    // Fix 53 part 6: with the PC key saved, the PC reports it is on (every 5 min) and runs queued jobs (every minute).
+    const token = readWriterToken();
+    if (!token) {
+      console.log('No PC key yet: the PC-on signal and the job queue start after "Connect PC daily writer" in Settings.');
+      return;
+    }
+    const call = makePcCall({ apiUrl: String(process.env.BRAND_STUDIO_API_URL || DEFAULT_BRAND_API), token });
+    const localBase = `http://127.0.0.1:${DEFAULT_PORT}`;
+    startPcLink({
+      call,
+      version: BRIDGE_VERSION,
+      providers: () => detectAvailableProviders(),
+      canvaConnected: createCanvaChecker(),
+      routines: {
+        write_article: async () => {
+          const r = await runAllEnabledFromCli({ manual: true });
+          return { saved: (r.saved ?? []).join(',') || 'none', failed: (r.failed ?? []).length, note: r.skipped || '' };
+        },
+        cover: makeCoverRoutine({ call, localBase }),
+      },
+    });
   });
 }

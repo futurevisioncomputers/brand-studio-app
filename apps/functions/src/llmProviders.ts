@@ -114,6 +114,10 @@ export async function callOpenAiCompatible(
   }
 }
 
+/** Fix 27: at most this many NVIDIA models per call, and no new call with less than 2 minutes left. */
+export const NVIDIA_MAX_MODELS = 2;
+export const NVIDIA_MIN_BUDGET_MS = 120_000;
+
 /** Tries NVIDIA NIM models in priority order until one returns clean text or all fail. */
 export async function callNvidiaWithFallback(
   apiKey: string,
@@ -124,15 +128,23 @@ export async function callNvidiaWithFallback(
     maxTokens?: number;
     timeoutMs?: number;
     fetch?: FetchLike;
+    /** Most models to try (fix 27). Default 2, so one busy call never eats the scheduler's budget. */
+    maxModels?: number;
+    /** Epoch ms the caller must finish by. No new model is tried with less than 2 minutes left (fix 27). */
+    deadlineMs?: number;
   } = {},
 ): Promise<LlmTextResponse | LlmErrorResponse> {
   const cleanKey = String(apiKey || '').trim();
   if (!cleanKey) return { ok: false, error: 'NVIDIA API key is missing.' };
 
-  const candidates = opts.models ?? NVIDIA_ARTICLE_MODELS;
+  const candidates = (opts.models ?? NVIDIA_ARTICLE_MODELS).slice(0, Math.max(1, opts.maxModels ?? NVIDIA_MAX_MODELS));
   const failures: string[] = [];
 
   for (const item of candidates) {
+    if (opts.deadlineMs !== undefined && opts.deadlineMs - Date.now() < NVIDIA_MIN_BUDGET_MS) {
+      failures.push('Stopped: less than 2 minutes of the run budget left');
+      break;
+    }
     const res = await callOpenAiCompatible({
       apiKey: cleanKey,
       model: item.model,
@@ -185,6 +197,9 @@ export async function generateStructuredJsonWithCloudFallback<T>(
           }),
         },
       );
+      if (!gemRes.ok) {
+        console.warn(`AI failure: provider gemini, model gemini-2.5-flash, HTTP ${gemRes.status}: ${(await gemRes.text().catch(() => '')).slice(0, 300)}`);
+      }
       if (gemRes.ok) {
         const raw = await gemRes.text();
         const gemBody = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
@@ -200,9 +215,10 @@ export async function generateStructuredJsonWithCloudFallback<T>(
             data: JSON.parse(cleaned) as T,
           };
         }
+        console.warn('AI failure: provider gemini, model gemini-2.5-flash, the reply was not JSON.');
       }
-    } catch {
-      // Fall through cleanly to NVIDIA NIM waterfall below.
+    } catch (err) {
+      console.warn(`AI failure: provider gemini, model gemini-2.5-flash: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -233,9 +249,13 @@ export async function generateStructuredJsonWithCloudFallback<T>(
             data: JSON.parse(cleaned) as T,
           };
         }
-      } catch {
-        // Return null cleanly so deterministic synthesis handles the fallback.
+        console.warn(`AI failure: provider nvidia, model ${nvRes.model}, the reply was not JSON.`);
+      } catch (err) {
+        console.warn(`AI failure: provider nvidia, model ${nvRes.model}: ${err instanceof Error ? err.message : String(err)}`);
       }
+    } else {
+      // One line per model tried: "<label> (<status>): <error>".
+      console.warn(`AI failure: provider nvidia, models tried: ${nvRes.error}`);
     }
   }
 

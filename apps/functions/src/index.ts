@@ -1,4 +1,5 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { getStorage } from 'firebase-admin/storage';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { onRequest } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
@@ -7,6 +8,7 @@ import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import {
   ARTICLE_SYNDICATION_META,
+  articleSitesFor,
   ARTICLE_SYNDICATION_TARGETS,
   SEED_ARTICLES,
   SEED_BRANDS,
@@ -21,6 +23,7 @@ import {
   detectReferrerChannel,
   filterSupportedArticleTargets,
   istDayAndTime,
+  canvaWaitingMail,
   projectPublicBioData,
   toSlug,
   validateArticleAgainstRulebook,
@@ -43,7 +46,6 @@ import {
 } from '@brand-studio/shared';
 import {
   backupPostsMediaToDrive,
-  buildDailyScheduledArticle,
   buildDailyScheduledPost,
   createProvisionedBrandSpreadsheet,
   ensureSpreadsheetTabs,
@@ -77,7 +79,50 @@ import {
   type SyndicationOAuthTarget,
   type SyndicationTargetSecret,
 } from './articleSyndication';
+import {
+  checkArticleLive,
+  claimMetaSite,
+  crossPostSite,
+  nerditCopyClient,
+  pickLiveChecks,
+  picturesRefusal,
+  syndicateAllowed,
+  apiPostTargets,
+  updatableTargets,
+  type ClaimResult,
+} from './articleLive';
 import { HttpError, requireAction, verifyBearerToken } from './auth';
+import {
+  claimPcJob,
+  cleanHeartbeat,
+  cleanPcJobRequest,
+  coverClaimAction,
+  coverRequestAfterDone,
+  designStatusChangeAllowed,
+  pcJobDocId,
+  pcKeyAllowed,
+  pcSignalFresh,
+  pickAutoCover,
+  type PcBridgeSignal,
+  type PcJob,
+  type WaitingCover,
+} from './pcQueue';
+import {
+  LOCAL_WRITER,
+  bridgeTokenMatches,
+  buildLocalDailyArticle,
+  dailyArticleCoverRequest,
+  checkLocalArticle,
+  claimDailyOnce,
+  canvaWaitingMailDue,
+  dailyWriterPlan,
+  hashBridgeToken,
+  localDailyArticleId,
+  newBridgeToken,
+  offlineMailDue,
+  offlineMailLines,
+  sheetBriefsToDesignRequests,
+} from './localWriter';
 import {
   assertNotAdminSelfLockout,
   buildFirstAdminProfile,
@@ -98,19 +143,38 @@ import {
   createPublicBioCache,
   deliverApprovalReminderEmail,
   deliverArticleCrossPostReportEmail,
+  deliverOwnerAlertEmail,
+  dailyMailCapFor,
   deliverReportEmail,
+  parseDailyMailCap,
   dispatchNewsletterToSubscribers,
+  subscriberConsentFields,
   evaluatePeriodicSchedulerTasks,
   renderWeeklyDigestEmailHtml,
   runIsolatedMonthlyReports,
   sanitizeEmailSignatureHtml,
+  mailUsageStep,
   sendConfiguredEmail,
+  type MailQuota,
   syncInsightsForPosts,
   type ArticleCrossPostSiteRow,
   type PeriodicSchedulerState,
   type ReportEmailSecret,
 } from './insights';
 import { livePublishAdapter } from './livePublisher';
+import {
+  SHARED_ARTICLE_ACCOUNTS_DOC,
+  accountFieldsFromBody,
+  accountSourceFor,
+  effectiveSecretsMap,
+  offeredSecretsMap,
+  pickAccountFields,
+  rowSummary,
+  sharedAccountPatch,
+  type AccountSource,
+} from './articleAccounts';
+import { checkVisualUpload, cleanMotionVisuals, visualDownloadUrl, visualUrlPrefix } from './pcVisuals';
+import { checkWebsiteOwner, websiteTargetDocId, websiteTargetKey, type WebsiteTargetStore } from './websiteTargets';
 import { processInstagramCommentAutomationsForBrand, testInstagramCommentPermissions } from './commentAutomation';
 import {
   dailyClickDocId,
@@ -287,6 +351,248 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       return;
     }
 
+    // Fix 53: the owner's PC writer (nightly-articles.mjs) asks for today's plan and saves each article with its own
+    // token (header X-Brand-Bridge-Token, hash in systemSecrets/cliBridge). It can only read the plan and save
+    // proposed articles that still need approval.
+    const bridgeToken = String(req.headers['x-brand-bridge-token'] || '').trim();
+    if (bridgeToken) {
+      const secretSnap = await db().doc('systemSecrets/cliBridge').get();
+      const tokenHash = String((secretSnap.data() as { tokenHash?: string } | undefined)?.tokenHash || '');
+      if (!bridgeTokenMatches(bridgeToken, tokenHash)) throw new HttpError(401, 'PC writer token is not valid.');
+      // Fix 53 part 6: the PC key may call only the PC actions; everything else is refused for it.
+      const pcAction = String(req.body?.action || '');
+      if (!pcKeyAllowed(pcAction)) throw new HttpError(403, 'The PC key may not do this.');
+      const nowIso = new Date().toISOString();
+      const today = istDayAndTime(nowIso)?.dateKey || nowIso.slice(0, 10);
+
+      if (pcAction === 'bridge-heartbeat') {
+        // Fix 53 part 6: the PC-on signal, every 5 minutes. Online = seenAt under 10 minutes old.
+        await db().doc('system/pcBridge').set(cleanHeartbeat(req.body ?? {}, nowIso));
+        res.status(200).json({ ok: true, seenAt: nowIso });
+        return;
+      }
+
+      if (pcAction === 'pc-jobs-next') {
+        // Fix 53 part 6: claim one job in a transaction, so two bridges asking at once never get the same job.
+        const q = db().collection('pcJobs').where('status', 'in', ['queued', 'running']).orderBy('createdAt').limit(25);
+        const waitingQ = db().collection('designRequests').where('status', 'in', ['waiting_for_pc', 'waiting_for_canva']).limit(100);
+        const claimed = await db().runTransaction(async (tx) => {
+          const snap = await tx.get(q);
+          const jobs = snap.docs.map((d) => ({ ...(d.data() as Omit<PcJob, 'id'>), id: d.id }));
+          const pick = claimPcJob(jobs, Date.parse(nowIso));
+          if (pick) {
+            if (pick.type !== 'cover') {
+              tx.update(db().doc(`pcJobs/${pick.id}`), { status: 'running', claimedAt: nowIso });
+              return { ...pick, status: 'running' as const, claimedAt: nowIso };
+            }
+            // Never twice: a cover on the article, a finished request, or another job holding it ends this job unrun.
+            // A stale reclaim of this same job (its own jobId on the request) runs again.
+            const artSnap = await tx.get(db().doc(`articles/${pick.input.articleId}`));
+            const drRef = db().doc(`designRequests/dr-artcov-${pick.input.articleId}`);
+            const drSnap = await tx.get(drRef);
+            const action = coverClaimAction(pick.id, {
+              articleExists: artSnap.exists,
+              articleHasCover: Boolean(artSnap.data()?.coverImageUrl),
+              dr: drSnap.exists ? (drSnap.data() as { status?: string; jobId?: string }) : null,
+            });
+            if (action === 'skip') {
+              tx.update(db().doc(`pcJobs/${pick.id}`), { status: 'done', result: { note: 'cover already made or being made' }, finishedAt: nowIso });
+              return null;
+            }
+            if (drSnap.exists) tx.update(drRef, { status: 'in_progress', jobId: pick.id, jobStartedAt: nowIso, lastPcTryAt: nowIso, updatedAt: nowIso });
+            tx.update(db().doc(`pcJobs/${pick.id}`), { status: 'running', claimedAt: nowIso });
+            // The title comes from the article itself, never from the button that queued the job.
+            const title = String(artSnap.data()?.title || '');
+            return { ...pick, input: { ...pick.input, title }, status: 'running' as const, claimedAt: nowIso };
+          }
+          // Nothing queued: the oldest waiting article cover becomes a job by itself (Canva on, PC hours, hourly retry).
+          const [sigSnap, waitSnap] = await Promise.all([tx.get(db().doc('system/pcBridge')), tx.get(waitingQ)]);
+          const waiting = waitSnap.docs.map((d) => ({ ...(d.data() as Omit<WaitingCover, 'id'>), id: d.id }));
+          const next = pickAutoCover(waiting, sigSnap.data() as PcBridgeSignal | undefined, Date.parse(nowIso));
+          if (!next?.articleId) return null;
+          const jobId = pcJobDocId('cover', { articleId: next.articleId }, today) as string;
+          const jobRef = db().doc(`pcJobs/${jobId}`);
+          const [jobSnap, artSnap] = await Promise.all([tx.get(jobRef), tx.get(db().doc(`articles/${next.articleId}`))]);
+          const drRef = db().doc(`designRequests/${next.id}`);
+          const prevStatus = String(jobSnap.data()?.status || '');
+          if (prevStatus === 'queued' || prevStatus === 'running') return null;
+          if (!artSnap.exists || artSnap.data()?.coverImageUrl) {
+            tx.update(drRef, { status: 'completed', updatedAt: nowIso });
+            return null;
+          }
+          const job: Omit<PcJob, 'id'> = {
+            type: 'cover',
+            brandId: next.brandId,
+            input: { articleId: next.articleId },
+            requestedBy: 'auto',
+            auto: true,
+            createdAt: nowIso,
+            status: 'running',
+            claimedAt: nowIso,
+          };
+          tx.set(jobRef, job);
+          tx.update(drRef, { status: 'in_progress', jobId, jobStartedAt: nowIso, lastPcTryAt: nowIso, updatedAt: nowIso });
+          return { ...job, id: jobId, input: { ...job.input, title: String(artSnap.data()?.title || '') } };
+        });
+        res.status(200).json({ ok: true, job: claimed });
+        return;
+      }
+
+      if (pcAction === 'pc-job-done') {
+        const jobId = String(req.body?.jobId || '').trim();
+        if (!/^[A-Za-z0-9_-]{4,120}$/.test(jobId)) throw new HttpError(400, 'jobId is required.');
+        const ref = db().doc(`pcJobs/${jobId}`);
+        const error = req.body?.error ? String(req.body.error).replace(/[\r\n<>]+/g, ' ').trim().slice(0, 300) : '';
+        const rawResult = req.body?.result && typeof req.body.result === 'object' ? (req.body.result as Record<string, unknown>) : {};
+        const result: Record<string, string> = {};
+        for (const [k, v] of Object.entries(rawResult).slice(0, 10)) {
+          if (/^[A-Za-z]{1,40}$/.test(k) && (typeof v === 'string' || typeof v === 'number')) result[k] = String(v).slice(0, 500);
+        }
+        const updated = await db().runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists || snap.data()?.status !== 'running') return false;
+          const job = snap.data() as PcJob;
+          // A finished cover job closes its own design request: completed, or back to waiting (Canva-wait when
+          // Canva was the reason). A request held by another job is left alone.
+          const drRef = job.type === 'cover' ? db().doc(`designRequests/dr-artcov-${job.input.articleId}`) : null;
+          const drSnap = drRef ? await tx.get(drRef) : null;
+          const after = drSnap?.exists ? coverRequestAfterDone(jobId, error, drSnap.data() as { jobId?: string }) : null;
+          tx.update(ref, error ? { status: 'failed', error, finishedAt: nowIso } : { status: 'done', result, finishedAt: nowIso });
+          if (drRef && after) {
+            tx.update(drRef, { status: after.status, jobId: FieldValue.delete(), jobStartedAt: FieldValue.delete(), updatedAt: nowIso });
+          }
+          return { brandId: job.brandId, mailOwner: Boolean(after?.mailOwner) };
+        });
+        if (!updated) throw new HttpError(409, 'That job is not running.');
+        // Away from the PC too: Canva not connected = the one-a-day owner mail.
+        if (updated.mailOwner) await mailCanvaWaitingOnce(updated.brandId).catch(() => undefined);
+        res.status(200).json({ ok: true });
+        return;
+      }
+
+      if (pcAction === 'bridge-attach-cover') {
+        // Fix 53 part 6: a cover made by a queued job, uploaded with bridge-upload-visual, goes on its article.
+        const articleId = String(req.body?.articleId || '').trim();
+        const url = String(req.body?.url || '').trim();
+        if (!/^[A-Za-z0-9_-]{2,120}$/.test(articleId)) throw new HttpError(400, 'articleId is required.');
+        const artRef = db().doc(`articles/${articleId}`);
+        const artSnap = await artRef.get();
+        if (!artSnap.exists) throw new HttpError(404, 'Article not found.');
+        const art = artSnap.data() as BrandArticle;
+        if (!url.startsWith(visualUrlPrefix(getStorage().bucket().name, art.brandId))) {
+          throw new HttpError(400, "The cover must be one of this brand's uploaded visuals.");
+        }
+        if (art.coverImageUrl) {
+          res.status(200).json({ ok: true, attached: false, message: 'The article already has a cover.' });
+          return;
+        }
+        await artRef.update({ coverImageUrl: url, updatedAt: nowIso });
+        const coverReqRef = db().doc(`designRequests/dr-artcov-${articleId}`);
+        if ((await coverReqRef.get()).exists) await coverReqRef.update({ status: 'completed', updatedAt: nowIso });
+        res.status(200).json({ ok: true, attached: true });
+        return;
+      }
+
+      if (req.body?.action === 'bridge-daily-plan') {
+        const brandsSnap = await db().collection('brands').where('autoGenerateDailyArticle', '==', true).get();
+        const brands = brandsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BrandProfile, 'id'>) }));
+        const existingByBrand = new Map<string, BrandArticle[]>();
+        const savedToday = new Set<string>();
+        for (const b of brands) {
+          if (!b.active) continue;
+          const [todaySnap, artsSnap] = await Promise.all([
+            db().doc(`articles/${localDailyArticleId(b.id, today)}`).get(),
+            db().collection('articles').where('brandId', '==', b.id).get(),
+          ]);
+          if (todaySnap.exists) savedToday.add(b.id);
+          existingByBrand.set(b.id, artsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BrandArticle, 'id'>) })));
+        }
+        const plan = dailyWriterPlan(brands, existingByBrand, savedToday, nowIso);
+        for (const id of plan.noFreshTopic) {
+          await recordWriterFailure(id, today, 'No fresh topic: every planned topic was used in the last 60 days. Add topics in Settings.');
+        }
+        res.status(200).json({ ok: true, istDate: today, briefs: plan.briefs, noFreshTopic: plan.noFreshTopic });
+        return;
+      }
+
+      if (req.body?.action === 'bridge-writer-failed') {
+        const failedBrandId = String(req.body?.brandId || '').trim();
+        if (!/^[a-z0-9-]{2,64}$/.test(failedBrandId)) throw new HttpError(400, 'brandId is required.');
+        const error = String(req.body?.error || 'unknown error').replace(/[\r\n<>]+/g, ' ').trim().slice(0, 200);
+        await recordWriterFailure(failedBrandId, today, error);
+        res.status(200).json({ ok: true });
+        return;
+      }
+
+      if (req.body?.action === 'bridge-upload-visual') {
+        // Fix 53: one animated visual (GIF) or its still (PNG) for today's article, into the brand's visuals folder.
+        let checked: ReturnType<typeof checkVisualUpload>;
+        try {
+          checked = checkVisualUpload(req.body ?? {}, today);
+        } catch (err) {
+          throw new HttpError(400, err instanceof Error ? err.message : 'Bad visual.');
+        }
+        const upBrand = await db().doc(`brands/${String(req.body?.brandId)}`).get();
+        if (!upBrand.exists) throw new HttpError(404, 'Brand not found.');
+        const bucket = getStorage().bucket();
+        const downloadToken = randomUUID();
+        await bucket.file(checked.path).save(checked.bytes, {
+          contentType: checked.contentType,
+          resumable: false,
+          metadata: { cacheControl: 'public, max-age=31536000', metadata: { firebaseStorageDownloadTokens: downloadToken } },
+        });
+        res.status(200).json({ ok: true, url: visualDownloadUrl(bucket.name, checked.path, downloadToken) });
+        return;
+      }
+
+      if (req.body?.action === 'bridge-save-article') {
+        const saveBrandId = String(req.body?.brandId || '').trim();
+        const brandSnap = saveBrandId ? await db().doc(`brands/${saveBrandId}`).get() : null;
+        if (!brandSnap?.exists) throw new HttpError(404, 'Brand not found.');
+        const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+        if (!brand.active) throw new HttpError(409, `${brand.name} is paused.`);
+        const input = {
+          title: String(req.body?.title || ''),
+          markdown: String(req.body?.markdown || ''),
+          kind: String(req.body?.kind || ''),
+          targetKeyword: String(req.body?.targetKeyword || ''),
+          secondaryKeywords: Array.isArray(req.body?.secondaryKeywords) ? req.body.secondaryKeywords.map(String) : [],
+        };
+        const refusal = checkLocalArticle(brand, input);
+        if (refusal) throw new HttpError(422, refusal);
+        const built = buildLocalDailyArticle(brand, input, nowIso);
+        // Fix 53: the PC's animated visuals, only from this brand's own visuals folder.
+        const motionVisuals = cleanMotionVisuals(req.body?.motionVisuals, visualUrlPrefix(getStorage().bucket().name, brand.id));
+        const article = motionVisuals.length ? { ...built, motionVisuals } : built;
+        const artRef = db().doc(`articles/${article.id}`);
+        const created = await db().runTransaction(async (tx) => {
+          if ((await tx.get(artRef)).exists) return false;
+          tx.create(artRef, article);
+          return true;
+        });
+        if (!created) throw new HttpError(409, `Today's ${brand.name} article is already saved.`);
+        // Fix 53: the cover-only Canva job, tied to this article by id (no captions: never a social post).
+        const coverReq = dailyArticleCoverRequest(article, nowIso);
+        await db().doc(`designRequests/${coverReq.id}`).set(coverReq);
+        res.status(200).json({ ok: true, articleId: article.id, message: `Saved "${article.title}" for approval.` });
+        return;
+      }
+      throw new HttpError(400, 'Unsupported PC writer action.');
+    }
+
+    if (req.method === 'POST' && req.body?.action === 'create-bridge-token') {
+      // Admins only. The token is returned once; only its hash is stored (deny-all systemSecrets).
+      const { user } = await requireAction(req.headers.authorization, 'manage_users');
+      const token = newBridgeToken();
+      await db().doc('systemSecrets/cliBridge').set({
+        tokenHash: hashBridgeToken(token),
+        createdAt: new Date().toISOString(),
+        createdBy: user.uid,
+      });
+      res.status(200).json({ ok: true, token });
+      return;
+    }
+
     const brandId = String(req.body?.brandId || '');
     if (!brandId) throw new HttpError(400, 'brandId is required.');
 
@@ -336,8 +642,12 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
 
       const now = new Date().toISOString();
+      const cmsSecretRef = db().doc(`brands/${brandId}/integrationSecrets/websiteCms`);
+      const prevCmsSnap = await cmsSecretRef.get();
+      const prevTargetKey = prevCmsSnap.exists ? websiteTargetKey(prevCmsSnap.data() as WebsiteCmsSecret) : '';
       if (type === 'none') {
-        await db().doc(`brands/${brandId}/integrationSecrets/websiteCms`).delete().catch(() => {});
+        await cmsSecretRef.delete().catch(() => {});
+        await releaseWebsiteTarget(prevTargetKey, brandId);
         await brandSnap.ref.set(
           { websiteCms: { type: 'none', autoCanonical: false, configured: false }, updatedAt: now },
           { merge: true },
@@ -370,6 +680,17 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       if (type === 'custom_webhook' && !endpointUrl.startsWith('https://')) {
         throw new HttpError(400, 'Custom CMS webhook URL must start with https://');
       }
+
+      // Fix 52: one website, one brand. Another brand's website target is refused here and again at publish.
+      const targetKey = websiteTargetKey({ type: type as WebsiteCmsSecret['type'], endpointUrl, repo, postsDir, shopDomain, blogId });
+      const ownerCheck = await checkWebsiteOwner(websiteTargetStore, brandId, targetKey);
+      if (!ownerCheck.ok) {
+        throw new HttpError(
+          409,
+          `This website is already connected to ${ownerCheck.ownerBrandIds.join(', ')}. Each brand publishes only to its own website: disconnect it there first.`,
+        );
+      }
+      if (prevTargetKey && prevTargetKey !== targetKey) await releaseWebsiteTarget(prevTargetKey, brandId);
 
       const secretDoc: WebsiteCmsSecret = {
         type: type as WebsiteCmsSecret['type'],
@@ -430,25 +751,39 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
         }
         const prev = existingMap[target];
         const enabled = req.body?.enabled !== false;
-        const nextSecret: SyndicationTargetSecret = {
+        // Fix 26: switching a site on needs it to be offered to this brand (switching off is always allowed).
+        if (enabled && !articleSitesFor(brandData).includes(target)) {
+          throw new HttpError(400, `${ARTICLE_SYNDICATION_META[target].label} is not offered to ${brandData.name}.`);
+        }
+        // Fix 52: "Shared account" (default) or "This brand's own account". Keys typed on a shared row go to the
+        // shared account (admins only); the brand's own keys stay saved, unused, until the row is switched back.
+        const accountChoice = req.body?.account === 'own' ? true : req.body?.account === 'shared' ? false : prev?.useOwnAccount;
+        const typed = accountFieldsFromBody(req.body);
+        const source: AccountSource =
+          accountChoice === true
+            ? 'own'
+            : accountChoice === false
+              ? 'shared'
+              : accountSourceFor({ ...(prev ?? { target, enabled, updatedAt: now }), ...typed });
+        const switches = {
           target,
           enabled,
           autoPostOnPublish: req.body?.autoPostOnPublish !== undefined ? Boolean(req.body.autoPostOnPublish) : Boolean(prev?.autoPostOnPublish ?? enabled),
-          ...((req.body?.apiKey ? { apiKey: String(req.body.apiKey).trim() } : prev?.apiKey ? { apiKey: prev.apiKey } : {})),
-          ...((req.body?.accessToken ? { accessToken: String(req.body.accessToken).trim() } : prev?.accessToken ? { accessToken: prev.accessToken } : {})),
-          ...((req.body?.publicationId !== undefined ? { publicationId: String(req.body.publicationId).trim() } : prev?.publicationId ? { publicationId: prev.publicationId } : {})),
-          ...((req.body?.siteUrl !== undefined ? { siteUrl: String(req.body.siteUrl).trim() } : prev?.siteUrl ? { siteUrl: prev.siteUrl } : {})),
-          ...((req.body?.blogId !== undefined ? { blogId: String(req.body.blogId).trim() } : prev?.blogId ? { blogId: prev.blogId } : {})),
-          ...((req.body?.username !== undefined ? { username: String(req.body.username).trim() } : prev?.username ? { username: prev.username } : {})),
-          ...((req.body?.appPassword ? { appPassword: String(req.body.appPassword).trim() } : prev?.appPassword ? { appPassword: prev.appPassword } : {})),
-          ...((req.body?.clientId ? { clientId: String(req.body.clientId).trim() } : prev?.clientId ? { clientId: prev.clientId } : {})),
-          ...((req.body?.clientSecret ? { clientSecret: String(req.body.clientSecret).trim() } : prev?.clientSecret ? { clientSecret: prev.clientSecret } : {})),
-          ...((req.body?.refreshToken ? { refreshToken: String(req.body.refreshToken).trim() } : prev?.refreshToken ? { refreshToken: prev.refreshToken } : {})),
-          ...((req.body?.accountLabel !== undefined ? { accountLabel: String(req.body.accountLabel).trim() } : prev?.accountLabel ? { accountLabel: prev.accountLabel } : {})),
+          ...(accountChoice !== undefined ? { useOwnAccount: accountChoice } : {}),
           updatedAt: now,
         };
+        const nextSecret: SyndicationTargetSecret =
+          source === 'own'
+            ? { ...pickAccountFields(prev), ...typed, ...switches }
+            : { ...pickAccountFields(prev), ...switches, useOwnAccount: false };
+        const sharedTyped = source === 'shared' && Object.keys(typed).length > 0;
+        if (sharedTyped) {
+          await requireAction(req.headers.authorization, 'manage_users');
+          await db().doc(SHARED_ARTICLE_ACCOUNTS_DOC).set({ [target]: { ...typed, target, enabled: true, updatedAt: now } }, { merge: true });
+        }
         await secretRef.set({ [target]: nextSecret }, { merge: true });
-        nextSummaries[target] = maskSyndicationSummary(target, nextSecret);
+        nextSummaries[target] = rowSummary(target, nextSecret, await readSharedArticleAccounts());
+        if (sharedTyped) await refreshSharedRowSummaries(target, brandId);
       }
 
       const brandPatch: Record<string, unknown> = {
@@ -501,13 +836,19 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       const existingSnap = await secretRef.get();
       const existingMap = (existingSnap.exists ? existingSnap.data() : {}) as BrandSyndicationSecretsMap;
       const prev = existingMap[target];
-      const clientId = String(req.body?.clientId || prev?.clientId || '').trim();
-      const clientSecret = String(req.body?.clientSecret || prev?.clientSecret || '').trim();
+      // Fix 52: a shared row connects the shared account (admins only); an own row connects this brand's account.
+      const useShared = req.body?.account === 'shared' || (req.body?.account !== 'own' && accountSourceFor(prev) === 'shared');
+      const appPrev = useShared ? (await readSharedArticleAccounts())[target] : prev;
+      const clientId = String(req.body?.clientId || appPrev?.clientId || '').trim();
+      const clientSecret = String(req.body?.clientSecret || appPrev?.clientSecret || '').trim();
       if (!clientId || !clientSecret) {
         throw new HttpError(400, `Save ${target} OAuth Client ID and Client Secret first.`);
       }
 
-      await secretRef.set(
+      if (useShared) {
+        await requireAction(req.headers.authorization, 'manage_users');
+        await db().doc(SHARED_ARTICLE_ACCOUNTS_DOC).set({ [target]: { target, enabled: true, clientId, clientSecret, updatedAt: now } }, { merge: true });
+      } else await secretRef.set(
         {
           [target]: {
             ...(prev ?? { target, enabled: true, autoPostOnPublish: true }),
@@ -525,6 +866,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       await db().doc(`oauthStates/${state}`).set({
         brandId,
         target,
+        shared: useShared,
         redirectUri: callbackUrl,
         uid: user.uid,
         createdAt: now,
@@ -537,24 +879,115 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
     }
 
     if (req.body?.action === 'generate-daily-article') {
-      const { user } = await requireAction(req.headers.authorization, 'propose_draft', brandId);
-      const brandSnap = await db().doc(`brands/${brandId}`).get();
-      if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
-      const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+      // Fix 53: the cloud writes no articles. The PC writer (CLI Bridge) writes the daily article.
+      throw new HttpError(410, 'Cloud writing was removed: use the CLI Bridge.');
+    }
 
-      const [articlesSnap, wsSecret, nvidiaApiKey] = await Promise.all([
-        db().collection('articles').where('brandId', '==', brandId).get(),
-        loadGoogleWorkspaceSecret(brandId),
-        loadNvidiaApiKey(),
-      ]);
-      const existingArticles = articlesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BrandArticle, 'id'>) }));
-      const article = await buildDailyScheduledArticle(brand, existingArticles, {
-        geminiApiKey: wsSecret?.geminiApiKey,
-        nvidiaApiKey: nvidiaApiKey ?? undefined,
-        createdBy: user.uid,
+    if (req.body?.action === 'pc-bridge-status') {
+      // Fix 53 part 6: the app reads the PC's own signal, not whether this browser can reach 127.0.0.1.
+      await requireAction(req.headers.authorization, 'view_reports', brandId);
+      const sig = (await db().doc('system/pcBridge').get()).data() as PcBridgeSignal | undefined;
+      res.status(200).json({
+        ok: true,
+        online: pcSignalFresh(sig?.seenAt),
+        seenAt: sig?.seenAt ?? null,
+        canvaConnected: sig?.canvaConnected === true,
+        providers: sig?.providers ?? [],
       });
-      await db().doc(`articles/${article.id}`).set(article);
-      res.status(200).json({ ok: true, article, message: `Generated "${article.title}" and scheduled for approval.` });
+      return;
+    }
+
+    if (req.body?.action === 'pc-job-create') {
+      // Fix 53 part 6: from a phone or another PC, a button queues a job; the PC claims it with pc-jobs-next.
+      const { user } = await requireAction(req.headers.authorization, 'propose_draft', brandId);
+      let cleaned: ReturnType<typeof cleanPcJobRequest>;
+      const createIso = new Date().toISOString();
+      try {
+        cleaned = cleanPcJobRequest(String(req.body?.type || ''), req.body?.input);
+      } catch (err) {
+        throw new HttpError(400, err instanceof Error ? err.message : 'Bad PC job.');
+      }
+      // The article must be this brand's: a job never touches another brand's article or design request.
+      if (cleaned.input.articleId) {
+        const artSnap = await db().doc(`articles/${cleaned.input.articleId}`).get();
+        if (!artSnap.exists || artSnap.data()?.brandId !== brandId) throw new HttpError(404, 'Article not found for this brand.');
+      }
+      // One job per article or design request, one write per IST day: the same press twice never makes it twice.
+      const jobId =
+        pcJobDocId(cleaned.type, cleaned.input, istDayAndTime(createIso)?.dateKey || createIso.slice(0, 10)) ??
+        `pcj-${cleaned.type}-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
+      const ref = db().doc(`pcJobs/${jobId}`);
+      const nowIso = new Date().toISOString();
+      const job = await db().runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        const prev = snap.data() as PcJob | undefined;
+        if (prev && (prev.status === 'queued' || prev.status === 'running')) return { ...prev, id: jobId };
+        const fresh: Omit<PcJob, 'id'> = {
+          type: cleaned.type,
+          brandId,
+          input: cleaned.input,
+          requestedBy: user.uid,
+          createdAt: nowIso,
+          status: 'queued',
+        };
+        tx.set(ref, fresh);
+        return { ...fresh, id: jobId };
+      });
+      res.status(200).json({ ok: true, job, message: 'Queued: your PC will do this.' });
+      return;
+    }
+
+    if (req.body?.action === 'pc-job-get') {
+      await requireAction(req.headers.authorization, 'view_reports', brandId);
+      const jobId = String(req.body?.jobId || '').trim();
+      if (!/^[A-Za-z0-9_-]{4,120}$/.test(jobId)) throw new HttpError(400, 'jobId is required.');
+      const snap = await db().doc(`pcJobs/${jobId}`).get();
+      if (!snap.exists || snap.data()?.brandId !== brandId) throw new HttpError(404, 'Job not found.');
+      res.status(200).json({ ok: true, job: { ...(snap.data() as Omit<PcJob, 'id'>), id: snap.id } });
+      return;
+    }
+
+    if (req.body?.action === 'bridge-offline-alert') {
+      const { user } = await requireAction(req.headers.authorization, 'propose_draft', brandId);
+      // Fix 53 part 6: only when the PC's own signal is stale. A phone that cannot reach 127.0.0.1 is not "offline".
+      const pcSig = (await db().doc('system/pcBridge').get()).data() as PcBridgeSignal | undefined;
+      if (pcSignalFresh(pcSig?.seenAt)) {
+        res.status(200).json({ ok: true, sent: false, message: 'The PC is online: the job can be queued.' });
+        return;
+      }
+      const what = String(req.body?.what || 'write content').replace(/[\r\n<>]+/g, ' ').trim().slice(0, 80);
+      const brandRef = db().doc(`brands/${brandId}`);
+      const nowIso = new Date().toISOString();
+      const claim = await db().runTransaction(async (tx) => {
+        const snap = await tx.get(brandRef);
+        if (!snap.exists) throw new HttpError(404, 'Brand not found.');
+        const b = { id: snap.id, ...(snap.data() as Omit<BrandProfile, 'id'>) };
+        const c = claimDailyOnce(b.bridgeOfflineAlertSentAt, nowIso);
+        if (c.claim) tx.update(brandRef, { bridgeOfflineAlertSentAt: c.dayKey });
+        return { ...c, brand: b };
+      });
+      if (!claim.claim) {
+        res.status(200).json({ ok: true, sent: false, message: 'The owner was already told today.' });
+        return;
+      }
+      const sent = await mailOwnerAlert(claim.brand, {
+        subject: `${claim.brand.name}: someone tried to write while the CLI Bridge was offline`,
+        lines: [
+          `${user.displayName || user.email || user.uid} tried to ${what} for ${claim.brand.name}.`,
+          `When: ${istDayAndTime(nowIso)?.dateKey} ${istDayAndTime(nowIso)?.hhmm} IST.`,
+          'The CLI Bridge on the PC was offline, so nothing was written. It starts by itself when the PC is logged in.',
+        ],
+      });
+      if (!sent) await brandRef.update({ bridgeOfflineAlertSentAt: claim.brand.bridgeOfflineAlertSentAt ?? FieldValue.delete() });
+      res.status(200).json({ ok: true, sent, message: sent ? 'The owner was told by mail.' : 'The mail could not be sent.' });
+      return;
+    }
+
+    if (req.body?.action === 'canva-waiting-alert') {
+      // Fix 53 part 5: a Canva job found Canva not connected. ONE mail per IST day, counting every waiting design.
+      await requireAction(req.headers.authorization, 'propose_draft', brandId);
+      const r = await mailCanvaWaitingOnce(brandId);
+      res.status(200).json({ ok: true, ...r, ...(r.sent ? {} : { message: 'The owner was already told today.' }) });
       return;
     }
 
@@ -603,26 +1036,29 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       const force = Boolean(req.body?.force);
       if (!articleId) throw new HttpError(400, 'articleId is required.');
 
-      const [brandSnap, articleSnap, synSecretSnap, ghSecretSnap] = await Promise.all([
+      const [brandSnap, articleSnap] = await Promise.all([
         db().doc(`brands/${brandId}`).get(),
         db().doc(`articles/${articleId}`).get(),
-        db().doc(`brands/${brandId}/integrationSecrets/syndicationTargets`).get(),
-        db().doc(`brands/${brandId}/integrationSecrets/githubActions`).get(),
       ]);
       if (!brandSnap.exists || !articleSnap.exists) throw new HttpError(404, 'Brand or article not found.');
 
       const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
       const article = { id: articleSnap.id, ...(articleSnap.data() as Omit<BrandArticle, 'id'>) };
       if (article.brandId !== brandId) throw new HttpError(403, 'Article does not belong to this brand.');
+      // Fix 44: copies point at the article's URL, so they wait until the article is live on its website.
+      if (!syndicateAllowed(article.status)) throw new HttpError(409, 'Publish to the website first.');
+      // Fix 53: new copies need the cover and pictures; updating copies already posted stays allowed.
+      const copyRefusal = force ? null : picturesRefusal(article);
+      if (copyRefusal) throw new HttpError(409, copyRefusal);
 
-      const secretsMap = (synSecretSnap.exists ? synSecretSnap.data() : {}) as BrandSyndicationSecretsMap;
-      const ghToken = String((ghSecretSnap.data() as { ghToken?: string } | undefined)?.ghToken || process.env.CROSSPOST_GH_TOKEN || '').trim();
-      const googleSecret = await loadGoogleWorkspaceSecret(brandId);
-      const requestedTargets: ArticleSyndicationTarget[] = [];
-      if (targetParam === 'all') {
-        for (const t of Object.keys(secretsMap) as ArticleSyndicationTarget[]) {
-          if (secretsMap[t]?.enabled) requestedTargets.push(t);
-        }
+      const deps = await loadCrossPostDeps(brand);
+      let requestedTargets: ArticleSyndicationTarget[] = [];
+      if (force) {
+        // Update all copies: only copies Brand Studio posted on a site that can edit a post in place.
+        const editable = updatableTargets(article.syndicationMeta);
+        requestedTargets = targetParam === 'all' ? editable : editable.filter((t) => t === targetParam);
+      } else if (targetParam === 'all') {
+        requestedTargets.push(...apiPostTargets(deps.secretsMap));
         const [liSnap, pinSnap] = await Promise.all([
           db().doc(`brands/${brandId}/socialSecrets/linkedin`).get(),
           db().doc(`brands/${brandId}/socialSecrets/pinterest`).get(),
@@ -647,85 +1083,51 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
           ok: true,
           results: [],
           syndicationLinks: article.syndicationLinks ?? {},
-          message: 'No API syndication targets enabled for this brand yet.',
+          syndicationMeta: article.syndicationMeta ?? {},
+          message: force ? 'No posted copies that can be updated in place.' : 'No API syndication targets enabled for this brand yet.',
         });
         return;
       }
 
-      const nextLinks: Partial<Record<ArticleSyndicationTarget, string>> = { ...(article.syndicationLinks ?? {}) };
-      const nextMeta: NonNullable<BrandArticle['syndicationMeta']> = { ...(article.syndicationMeta ?? {}) };
-      const results: SyndicationExecutionResult[] = [];
-      for (const t of requestedTargets) {
-        if (!force && nextLinks[t]) {
-          results.push({ target: t, ok: true, skipped: true, url: nextLinks[t], message: `${t} already posted.` });
-          continue;
-        }
-        try {
-          const outcome = await syndicateOneTargetWithSocialFallback(
-            brand,
-            article,
-            t,
-            secretsMap,
-            googleSecret,
-            ghToken,
-          );
-          results.push(outcome);
-          const nowStamp = new Date().toISOString();
-          if (outcome.ok && outcome.url) {
-            nextLinks[t] = outcome.url;
-            nextMeta[t] = {
-              ...nextMeta[t],
-              ...(outcome.externalId ? { externalId: outcome.externalId } : {}),
-              url: outcome.url,
-              status: 'posted',
-              postedAt: nextMeta[t]?.postedAt || nowStamp,
-              error: '',
-              ...(outcome.mediaCache ? { media: outcome.mediaCache } : {}),
-              updatedAt: nowStamp,
-            };
-          } else if (!outcome.ok) {
-            nextMeta[t] = {
-              ...nextMeta[t],
-              status: 'failed',
-              error: outcome.message,
-              updatedAt: nowStamp,
-            };
-          }
-          if (outcome.secretPatch) {
-            await mergeSyndicationTargetSecret(brand.id, t, outcome.secretPatch);
-          }
-        } catch (err) {
-          const errMsg = err instanceof Error ? err.message : `Failed on ${t}.`;
-          results.push({ target: t, ok: false, message: errMsg });
-          nextMeta[t] = {
-            ...nextMeta[t],
-            status: 'failed',
-            error: errMsg,
-            updatedAt: new Date().toISOString(),
-          };
-        }
-      }
-
-      const nowIso = new Date().toISOString();
-      const anyPosted = Object.keys(nextLinks).length > 0;
-      await articleSnap.ref.update({
-        syndicationLinks: nextLinks,
-        syndicationMeta: nextMeta,
-        ...(anyPosted && article.status === 'published_site' ? { status: 'syndicated' } : {}),
-        updatedAt: nowIso,
-      });
-
+      const results = await crossPostArticleTargets(brand, articleSnap.ref, requestedTargets, deps, { force });
+      const after = await readArticleDoc(articleSnap.ref);
       const okCount = results.filter((r) => r.ok && !r.skipped).length;
       const failMsgs = results.filter((r) => !r.ok).map((r) => `${r.target}: ${r.message}`);
       res.status(200).json({
         ok: true,
         results,
-        syndicationLinks: nextLinks,
-        syndicationMeta: nextMeta,
+        status: after.status,
+        syndicationLinks: after.syndicationLinks ?? {},
+        syndicationMeta: after.syndicationMeta ?? {},
         message:
           okCount > 0
-            ? `Cross-posted to ${okCount} site(s).${failMsgs.length ? ` Issues: ${failMsgs.join(' | ')}` : ''}`
+            ? `${force ? 'Updated' : 'Cross-posted to'} ${okCount} site(s).${failMsgs.length ? ` Issues: ${failMsgs.join(' | ')}` : ''}`
             : failMsgs[0] || 'No new cross-posts run.',
+      });
+      return;
+    }
+
+    if (req.body?.action === 'check-article-live') {
+      await requireAction(req.headers.authorization, 'publish_article', brandId);
+      const articleId = String(req.body?.articleId || '').trim();
+      if (!articleId) throw new HttpError(400, 'articleId is required.');
+      const [brandSnap, articleSnap] = await Promise.all([
+        db().doc(`brands/${brandId}`).get(),
+        db().doc(`articles/${articleId}`).get(),
+      ]);
+      if (!brandSnap.exists || !articleSnap.exists) throw new HttpError(404, 'Brand or article not found.');
+      const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+      if ((articleSnap.data() as BrandArticle).brandId !== brandId) throw new HttpError(403, 'Article does not belong to this brand.');
+      const outcome = await checkAndCompleteArticleLive(brand, articleSnap.ref);
+      const after = await readArticleDoc(articleSnap.ref);
+      res.status(200).json({
+        ok: true,
+        ...outcome,
+        syndicationLinks: after.syndicationLinks ?? {},
+        syndicationMeta: after.syndicationMeta ?? {},
+        liveCheckedAt: after.liveCheckedAt,
+        liveCheckResult: after.liveCheckResult,
+        message: outcome.live ? 'Live on the website. Copies started.' : `Not live yet: ${outcome.reason}`,
       });
       return;
     }
@@ -762,7 +1164,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       const emailCfg = emailSecretSnap.exists ? (emailSecretSnap.data() as ReportEmailSecret) : null;
       const recipients = resolveBrandEmailRecipients(brand, emailCfg);
       const rows = buildArticleCrossPostSiteRows(brand, article);
-      const delivery = await deliverArticleCrossPostReportEmail(brand, article, rows, recipients, emailCfg);
+      const delivery = await deliverArticleCrossPostReportEmail(brand, article, rows, recipients, emailCfg, brandMailQuota(brand));
       if (delivery.status === 'sent') {
         await articleSnap.ref.update({ crossPostReportSentAt: new Date().toISOString() });
       }
@@ -1200,12 +1602,30 @@ export const runScheduledSocialPosts = onSchedule(
         if (Date.now() >= startMs + SCHEDULER_BUDGET_MS) break;
         const artData = artDoc.data() as BrandArticle;
         if (!artData.scheduledPublishAt || artData.scheduledPublishAt > nowIso) continue;
+        // Fix 53: held until its cover and pictures are made; it goes out on the next run after that.
+        if (picturesRefusal(artData)) continue;
         const b = await loadBrandOnce(artData.brandId);
         if (!b || !b.active || b.websiteCms.type === 'none') continue;
         try {
           await executePublishArticle(b, artDoc, artData.approvedBy || 'scheduler-articles');
         } catch (err) {
           console.warn(`Scheduled article publish failed for ${artDoc.id}:`, err instanceof Error ? err.message : err);
+        }
+      }
+    }
+
+    // 2.7 Waiting Articles -> Live check (fix 43): each at most once an hour, at most 10 per run, inside the budget.
+    if (Date.now() < startMs + SCHEDULER_BUDGET_MS) {
+      const waitingSnap = await db().collection('articles').where('status', '==', 'waiting_live').limit(50).get();
+      const waiting = waitingSnap.docs.map((d) => ({ ref: d.ref, ...(d.data() as BrandArticle), id: d.id }));
+      for (const art of pickLiveChecks(waiting, nowIso)) {
+        if (Date.now() >= startMs + SCHEDULER_BUDGET_MS) break;
+        const b = await loadBrandOnce(art.brandId);
+        if (!b || !b.active) continue;
+        try {
+          await checkAndCompleteArticleLive(b, art.ref);
+        } catch (err) {
+          console.warn(`Live check failed for ${art.id}:`, err instanceof Error ? err.message : err);
         }
       }
     }
@@ -1248,7 +1668,7 @@ export const runScheduledSocialPosts = onSchedule(
               const p = d.data() as SocialPost;
               return { title: p.title, format: p.format, scheduledAt: p.scheduledAt };
             }),
-          });
+          }, brandMailQuota(b));
           if (delivery.status === 'sent') {
             const batch = db().batch();
             for (const d of dueArts) batch.update(d.ref, { approvalReminderSentAt: nowIso });
@@ -1259,6 +1679,41 @@ export const runScheduledSocialPosts = onSchedule(
           console.warn(`Approval reminder email failed for ${b.id}:`, err instanceof Error ? err.message : err);
         }
       }
+    }
+
+    // 2.9 PC writer check (fix 53): from 13:00 IST (fix 55), one mail per brand per IST day when today's article is missing.
+    if (Date.now() < startMs + SCHEDULER_BUDGET_MS) {
+      const dailyBrandsSnap = await db().collection('brands').where('autoGenerateDailyArticle', '==', true).get();
+      const today = istDayAndTime(nowIso)?.dateKey || nowIso.slice(0, 10);
+      for (const bd of dailyBrandsSnap.docs) {
+        if (Date.now() >= startMs + SCHEDULER_BUDGET_MS) break;
+        const b = { id: bd.id, ...(bd.data() as Omit<BrandProfile, 'id'>) };
+        // Cheap checks first: before 13:00 or already mailed today needs no article read.
+        if (!offlineMailDue(b, false, nowIso)) continue;
+        try {
+          const exists = (await db().doc(`articles/${localDailyArticleId(b.id, today)}`).get()).exists;
+          if (!offlineMailDue(b, exists, nowIso)) continue;
+          const claimed = await db().runTransaction(async (tx) => {
+            const snap = await tx.get(bd.ref);
+            const c = claimDailyOnce((snap.data() as BrandProfile | undefined)?.bridgeOfflineMailSentAt, nowIso);
+            if (c.claim) tx.update(bd.ref, { bridgeOfflineMailSentAt: c.dayKey });
+            return c.claim;
+          });
+          if (!claimed) continue;
+          const sent = await mailOwnerAlert(b, {
+            subject: `Today's ${b.name} article was not written`,
+            lines: offlineMailLines(b, b.dailyWriterFailure, nowIso),
+          });
+          if (!sent) await bd.ref.update({ bridgeOfflineMailSentAt: b.bridgeOfflineMailSentAt ?? FieldValue.delete() });
+        } catch (err) {
+          console.warn(`PC writer check failed for ${b.id}:`, err instanceof Error ? err.message : err);
+        }
+      }
+    }
+
+    // 2.95 Newsletter chunks (fix 28): the next 50 of each campaign still sending.
+    if (Date.now() < startMs + SCHEDULER_BUDGET_MS) {
+      await continueNewsletterCampaigns(startMs + SCHEDULER_BUDGET_MS);
     }
 
     // 3. One-job periodic tasks (once-a-day insights sync & isolated per-brand monthly reports)
@@ -1316,49 +1771,7 @@ export const runScheduledSocialPosts = onSchedule(
           if (Date.now() >= startMs + SCHEDULER_BUDGET_MS) break;
           const b = { id: bd.id, ...(bd.data() as Omit<BrandProfile, 'id'>) };
 
-          // 3A. Daily automatic article generation (independent of Google Sheets) -> status: 'proposed' + scheduledPublishAt for approval
-          if (b.autoGenerateDailyArticle) {
-            try {
-              const brandArtsSnap = await db().collection('articles').where('brandId', '==', b.id).get();
-              const existingArts = brandArtsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BrandArticle, 'id'>) }));
-              const alreadyToday = existingArts.some(
-                (a) => a.createdBy === 'scheduler-daily-article' && a.createdAt.startsWith(istDateKey),
-              );
-              if (!alreadyToday) {
-                const [wsSec, nvidiaApiKey] = await Promise.all([
-                  loadGoogleWorkspaceSecret(b.id),
-                  loadNvidiaApiKey(),
-                ]);
-                const dailyArticle = await buildDailyScheduledArticle(b, existingArts, {
-                  geminiApiKey: wsSec?.geminiApiKey,
-                  nvidiaApiKey: nvidiaApiKey ?? undefined,
-                  istDateKey,
-                });
-                await db().doc(`articles/${dailyArticle.id}`).set(dailyArticle);
-                const coverReq: DesignRequest = {
-                  id: `dr-artcov-${dailyArticle.id}`,
-                  brandId: b.id,
-                  topic: `16:9 Canva Blog Cover: ${dailyArticle.title}`,
-                  format: 'feed',
-                  targetKeyword: dailyArticle.targetKeyword,
-                  captions: {
-                    instagramCaption: `${dailyArticle.title} — ${b.name}`,
-                    facebookText: `${dailyArticle.title} — ${b.name}`,
-                    linkedinText: `${dailyArticle.title} — ${b.name}`,
-                  },
-                  status: 'waiting_for_pc',
-                  ...(dailyArticle.scheduledPublishAt ? { scheduledAt: dailyArticle.scheduledPublishAt } : {}),
-                  source: 'auto_generate',
-                  createdBy: 'scheduler-daily-article',
-                  createdAt: nowIso,
-                  updatedAt: nowIso,
-                };
-                await db().doc(`designRequests/${coverReq.id}`).set(coverReq);
-              }
-            } catch (err) {
-              console.warn(`Daily article auto-generation failed for ${b.id}:`, err instanceof Error ? err.message : err);
-            }
-          }
+          // 3A. The daily article is written by the PC writer (fix 53); step 2.9 mails the owner when it is missing.
 
           if (!b.googleWorkspace?.connected) continue;
           try {
@@ -1374,33 +1787,15 @@ export const runScheduledSocialPosts = onSchedule(
               await ensureSpreadsheetTabs(token, b.googleWorkspace.spreadsheetId, fetch, secret);
               const readyBriefs = await readReadyBriefsFromSheet(token, b.googleWorkspace.spreadsheetId, fetch);
               if (readyBriefs.length > 0) {
-                const existingSnap = await db().collection('socialPosts').where('brandId', '==', b.id).get();
-                const existingPosts = existingSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
-                const driveFiles = b.googleWorkspace.driveFolderId
-                  ? await listDriveMediaFiles(token, b.googleWorkspace.driveFolderId, fetch, secret)
-                  : [];
-                const nvidiaApiKey = await loadNvidiaApiKey();
-                const gen = await generateAutomatedCampaignContent({
-                  brand: b,
-                  existingPosts,
-                  topicPrompt: readyBriefs[0].topic,
-                  postCount: readyBriefs.length,
-                  includeArticle: true,
-                  createdBy: 'scheduler-nightly',
-                  driveFiles,
-                  sheetBriefs: readyBriefs,
-                  geminiApiKey: secret.geminiApiKey,
-                  nvidiaApiKey: nvidiaApiKey ?? undefined,
-                });
+                // Fix 53: no cloud text. Each brief waits for the PC, where the CLI writes captions and Canva makes media.
+                const requests = sheetBriefsToDesignRequests(b, readyBriefs, nowIso);
                 const batch = db().batch();
-                for (const p of gen.posts) batch.set(db().doc(`socialPosts/${p.id}`), p);
-                for (const dr of gen.designRequests) batch.set(db().doc(`designRequests/${dr.id}`), dr);
-                for (const a of gen.articles) batch.set(db().doc(`articles/${a.id}`), a);
+                for (const dr of requests) batch.set(db().doc(`designRequests/${dr.id}`), dr, { merge: true });
                 await batch.commit();
                 await markBriefRowsGenerated(
                   token,
                   b.googleWorkspace.spreadsheetId,
-                  readyBriefs.slice(0, gen.posts.length + gen.designRequests.length).map((r) => r.rowNumber),
+                  readyBriefs.map((r) => r.rowNumber),
                   fetch,
                 );
               }
@@ -1577,6 +1972,8 @@ export const runScheduledSocialPosts = onSchedule(
                 }),
               },
               emailCfg,
+              fetch,
+              { quota: brandMailQuota(b) },
             );
           } catch (err) {
             console.warn(`Weekly digest failed for ${b.id}:`, err instanceof Error ? err.message : err);
@@ -2081,6 +2478,7 @@ async function generateAndPersistMonthlyReport(
       snapshot,
       brand.reportRecipients ?? [],
       emailConfig,
+      brandMailQuota(brand),
     );
     snapshot.emailStatus = delivery.status;
     if (delivery.sentTo.length > 0) snapshot.emailedTo = delivery.sentTo;
@@ -2138,7 +2536,13 @@ async function mergeSyndicationTargetSecret(
   brandId: string,
   target: ArticleSyndicationTarget,
   patch: Partial<SyndicationTargetSecret>,
+  source: AccountSource = 'own',
 ) {
+  if (source === 'shared') {
+    // Fix 52: a refreshed token of the shared account goes back to the shared account, never into a brand's row.
+    await db().doc(SHARED_ARTICLE_ACCOUNTS_DOC).set({ [target]: { ...sharedAccountPatch(patch), target } }, { merge: true });
+    return;
+  }
   const secretRef = db().doc(`brands/${brandId}/integrationSecrets/syndicationTargets`);
   const snap = await secretRef.get();
   const existingMap = (snap.exists ? snap.data() : {}) as BrandSyndicationSecretsMap;
@@ -2157,7 +2561,7 @@ async function mergeSyndicationTargetSecret(
   await secretRef.set({ [target]: merged }, { merge: true });
   await db().doc(`brands/${brandId}`).set(
     {
-      syndicationTargets: { [target]: maskSyndicationSummary(target, merged) },
+      syndicationTargets: { [target]: rowSummary(target, merged, await readSharedArticleAccounts()) },
       updatedAt: merged.updatedAt,
     },
     { merge: true },
@@ -2173,6 +2577,7 @@ async function syndicateOneTargetWithSocialFallback(
   secretsMap: BrandSyndicationSecretsMap,
   googleSecret: GoogleWorkspaceSecret | null,
   githubToken?: string,
+  accountSource: AccountSource = 'own',
 ): Promise<SyndicationExecutionResult> {
   if ((t === 'linkedin' || t === 'pinterest') && !secretsMap[t]?.apiKey && !secretsMap[t]?.accessToken) {
     const socialSnap = await db().doc(`brands/${brand.id}/socialSecrets/${t}`).get();
@@ -2218,7 +2623,405 @@ async function syndicateOneTargetWithSocialFallback(
     googleWorkspaceSecret: googleSecret,
     githubToken,
     onGoogleRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(brand.id, patch),
-    onTargetRefresh: (patch) => mergeSyndicationTargetSecret(brand.id, t, patch),
+    onTargetRefresh: (patch) => mergeSyndicationTargetSecret(brand.id, t, patch, accountSource),
+  });
+}
+
+/** How copies of this brand's articles are posted, claimed and recorded (fixes 44, 47). */
+interface CrossPostDeps {
+  /** Fix 52: per site, the brand's own account or the shared one (see `effectiveSecretsMap`). */
+  secretsMap: BrandSyndicationSecretsMap;
+  accountSources: Partial<Record<ArticleSyndicationTarget, AccountSource>>;
+  googleSecret: GoogleWorkspaceSecret | null;
+  ghToken: string;
+  /** NERDIT's copy list, for NerdIT articles; null where the article's own `syndicationMeta` is the only list. */
+  nerdit: ReturnType<typeof nerditCopyClient> | null;
+}
+
+async function loadCrossPostDeps(brand: BrandProfile): Promise<CrossPostDeps> {
+  const [synSecretSnap, ghSecretSnap, cmsSnap, sharedMap] = await Promise.all([
+    db().doc(`brands/${brand.id}/integrationSecrets/syndicationTargets`).get(),
+    db().doc(`brands/${brand.id}/integrationSecrets/githubActions`).get(),
+    db().doc(`brands/${brand.id}/integrationSecrets/websiteCms`).get(),
+    readSharedArticleAccounts(),
+  ]);
+  const effective = effectiveSecretsMap((synSecretSnap.exists ? synSecretSnap.data() : {}) as BrandSyndicationSecretsMap, sharedMap);
+  let nerdit: CrossPostDeps['nerdit'] = null;
+  if (brand.websiteCms.type === 'nerdit_firestore') {
+    const cms = cmsSnap.exists ? (cmsSnap.data() as WebsiteCmsSecret) : null;
+    const endpoint = (cms?.endpointUrl || brand.websiteCms.endpointUrl || '').trim();
+    const key = (cms?.apiKey || '').trim();
+    if (!endpoint.startsWith('https://') || !key) {
+      throw new HttpError(400, 'Copies of NerdIT articles need the NERDIT articleAction URL and writer key in Settings → Website.');
+    }
+    nerdit = nerditCopyClient(endpoint, key);
+  }
+  return {
+    // Fix 26: a site this brand is not offered (Telegraph, Medium; developer sites for non-tech brands) never posts.
+    secretsMap: offeredSecretsMap(brand, effective.map) as BrandSyndicationSecretsMap,
+    accountSources: offeredSecretsMap(brand, effective.sources),
+    googleSecret: await loadGoogleWorkspaceSecret(brand.id),
+    ghToken: String((ghSecretSnap.data() as { ghToken?: string } | undefined)?.ghToken || process.env.CROSSPOST_GH_TOKEN || '').trim(),
+    nerdit,
+  };
+}
+
+type SyndicationMetaEntry = NonNullable<NonNullable<BrandArticle['syndicationMeta']>[ArticleSyndicationTarget]>;
+
+async function readArticleDoc(ref: FirebaseFirestore.DocumentReference): Promise<BrandArticle> {
+  const snap = await ref.get();
+  return { id: snap.id, ...(snap.data() as Omit<BrandArticle, 'id'>) };
+}
+
+/**
+ * Posts each site once through `crossPostSite` (fixes 44, 47): the claim on the article's own `syndicationMeta` is a
+ * Firestore transaction, and NerdIT articles are also claimed on NERDIT's list. Writes use field paths, so other
+ * sites' entries and each site's media cache stay as they are.
+ */
+async function crossPostArticleTargets(
+  brand: BrandProfile,
+  articleRef: FirebaseFirestore.DocumentReference,
+  targets: readonly ArticleSyndicationTarget[],
+  deps: CrossPostDeps,
+  o: { force?: boolean } = {},
+): Promise<SyndicationExecutionResult[]> {
+  const results: SyndicationExecutionResult[] = [];
+  for (const t of targets) {
+    const article = await readArticleDoc(articleRef);
+    const prev = article.syndicationMeta?.[t];
+    const edit = Boolean(o.force && prev?.status === 'posted' && prev.externalId);
+    const field = (name: string) => `syndicationMeta.${t}.${name}`;
+    let before: SyndicationMetaEntry | undefined;
+    const r = await crossPostSite<SyndicationExecutionResult>({
+      target: t,
+      slug: article.slug || toSlug(article.title),
+      edit,
+      ...(prev?.url ? { prevUrl: prev.url } : {}),
+      ...(article.syndicationLinks?.[t] ? { legacyUrl: article.syndicationLinks[t] } : {}),
+      nerdit: deps.nerdit,
+      post: () =>
+        syndicateOneTargetWithSocialFallback(brand, article, t, deps.secretsMap, deps.googleSecret, deps.ghToken, deps.accountSources[t]),
+      local: {
+        claim: (asEdit) => {
+          const nowIso = new Date().toISOString();
+          return db().runTransaction(async (tx): Promise<ClaimResult> => {
+            const s = await tx.get(articleRef);
+            before = (s.data() as BrandArticle | undefined)?.syndicationMeta?.[t];
+            const c = claimMetaSite(before, nowIso, { force: asEdit });
+            if ('skip' in c) return { ok: false, reason: c.skip, ...(c.url ? { url: c.url } : {}) };
+            tx.update(articleRef, { [field('status')]: 'posting', [field('claimedAt')]: nowIso, [field('updatedAt')]: nowIso });
+            return { ok: true };
+          });
+        },
+        restore: async () => {
+          await articleRef.update(
+            before
+              ? {
+                  [field('status')]: before.status ?? FieldValue.delete(),
+                  [field('claimedAt')]: before.claimedAt ?? FieldValue.delete(),
+                  [field('updatedAt')]: before.updatedAt ?? FieldValue.delete(),
+                }
+              : { [`syndicationMeta.${t}`]: FieldValue.delete() },
+          );
+        },
+        posted: async (res) => {
+          const ts = new Date().toISOString();
+          await articleRef.update({
+            [`syndicationLinks.${t}`]: res.url,
+            [field('status')]: 'posted',
+            [field('url')]: res.url,
+            ...(res.externalId ? { [field('externalId')]: res.externalId } : {}),
+            [field('postedAt')]: prev?.postedAt || ts,
+            [field('error')]: '',
+            [field('claimedAt')]: FieldValue.delete(),
+            ...(res.mediaCache ? { [field('media')]: res.mediaCache } : {}),
+            [field('updatedAt')]: ts,
+          });
+        },
+        failed: async (message, keepPosted) => {
+          await articleRef.update({
+            ...(keepPosted ? {} : { [field('status')]: 'failed' }),
+            [field('error')]: message,
+            [field('updatedAt')]: new Date().toISOString(),
+          });
+        },
+        note: async (message) => {
+          await articleRef.update({ [field('error')]: message });
+        },
+      },
+    });
+    const outcome: SyndicationExecutionResult = { ...r, message: r.message ?? '' };
+    if (outcome.secretPatch) await mergeSyndicationTargetSecret(brand.id, t, outcome.secretPatch, deps.accountSources[t]);
+    results.push(outcome);
+  }
+
+  if (results.some((r) => r.ok && r.url && !r.skipped)) {
+    const fresh = await readArticleDoc(articleRef);
+    if (fresh.status === 'published_site') {
+      await articleRef.update({ status: 'syndicated', updatedAt: new Date().toISOString() });
+    }
+  }
+  return results;
+}
+
+/** Sites the Local Poster posts in the owner's Chrome (some are not API targets, so plain names). */
+const LOCAL_CHROME_TARGETS: readonly string[] = ['medium', 'substack', 'dailydev', 'pinterest', 'linkedin'];
+
+/**
+ * The live check passed (fix 43): move `waiting_live` to `published_site` once (a transaction, so two checks at the
+ * same time do it once), then everything that uses the live URL: IndexNow, auto cross-posting, Local Poster rows,
+ * the email report and the promo post.
+ */
+async function completeArticleGoLive(
+  brand: BrandProfile,
+  articleRef: FirebaseFirestore.DocumentReference,
+  liveReason: string,
+): Promise<{ moved: boolean; syndicationResults: SyndicationExecutionResult[]; promoPostId?: string }> {
+  const nowIso = new Date().toISOString();
+  const moved = await db().runTransaction(async (tx) => {
+    const s = await tx.get(articleRef);
+    if ((s.data() as BrandArticle | undefined)?.status !== 'waiting_live') return false;
+    tx.update(articleRef, { status: 'published_site', liveCheckedAt: nowIso, liveCheckResult: liveReason, updatedAt: nowIso });
+    return true;
+  });
+  if (!moved) return { moved: false, syndicationResults: [] };
+
+  let article = await readArticleDoc(articleRef);
+  const liveUrl = article.canonicalUrl || '';
+  if (brand.indexNowKey && liveUrl && brand.websiteCms.type !== 'nerdit_firestore') {
+    await pingIndexNow(liveUrl, brand.indexNowKey).catch(() => {});
+  }
+
+  let syndicationResults: SyndicationExecutionResult[] = [];
+  if (brand.autoCrossPostOnPublish) {
+    try {
+      const deps = await loadCrossPostDeps(brand);
+      const onPublish = apiPostTargets(deps.secretsMap, { onPublish: true });
+      const targets = filterSupportedArticleTargets(brand.articleTargets).filter((t) => onPublish.includes(t));
+      syndicationResults = await crossPostArticleTargets(brand, articleRef, targets, deps);
+    } catch (err) {
+      console.warn(`Auto cross-post failed for ${article.id}:`, err instanceof Error ? err.message : err);
+    }
+    article = await readArticleDoc(articleRef);
+    const markers: Record<string, string> = {};
+    const offered = articleSitesFor(brand);
+    for (const t of filterSupportedArticleTargets(brand.articleTargets).filter((x) => offered.includes(x))) {
+      if (LOCAL_CHROME_TARGETS.includes(t) && !article.syndicationLinks?.[t] && !article.syndicationMeta?.[t]?.status) {
+        markers[`syndicationMeta.${t}.status`] = 'pending_local_chrome';
+        markers[`syndicationMeta.${t}.updatedAt`] = nowIso;
+      }
+    }
+    if (Object.keys(markers).length > 0) {
+      await articleRef.update(markers);
+      article = await readArticleDoc(articleRef);
+    }
+  }
+
+  // Per-site cross-post report to the brand's report email.
+  try {
+    const emailSnap = await db().doc(`brands/${brand.id}/integrationSecrets/reportEmail`).get();
+    const emailCfg = emailSnap.exists ? (emailSnap.data() as ReportEmailSecret) : null;
+    const recipients = resolveBrandEmailRecipients(brand, emailCfg);
+    if (emailCfg && recipients.length > 0) {
+      const rows = buildArticleCrossPostSiteRows(brand, article);
+      const delivery = await deliverArticleCrossPostReportEmail(brand, article, rows, recipients, emailCfg, brandMailQuota(brand));
+      if (delivery.status === 'sent') {
+        await articleRef.update({ crossPostReportSentAt: new Date().toISOString() });
+      }
+    }
+  } catch (err) {
+    console.warn(`Article cross-post email report failed for ${article.id}:`, err instanceof Error ? err.message : err);
+  }
+
+  let promoPostId: string | undefined;
+  const candidatePromoId = `post-art-${article.id}`;
+  const promoRef = db().doc(`socialPosts/${candidatePromoId}`);
+  const existingPromo = await promoRef.get();
+  if (!existingPromo.exists && liveUrl) {
+    const pinEnabled = Boolean(article.coverImageUrl && brand.autoQueueArticlePinterest !== false);
+    const promoPlatforms: SocialPlatform[] = pinEnabled ? ['linkedin', 'facebook', 'pinterest'] : ['linkedin', 'facebook'];
+    const promo: Omit<SocialPost, 'id'> = {
+      brandId: brand.id,
+      title: `Article: ${article.title}`,
+      format: 'feed',
+      status: 'pending',
+      platforms: promoPlatforms,
+      searchKeyword: article.targetKeyword,
+      ...(article.coverImageUrl ? { imageAltTexts: [`${article.title} — ${article.targetKeyword}`] } : {}),
+      instagramCaption: `${article.title}\n\nRead full guide: ${liveUrl}`,
+      facebookText: `${article.title}\n\nRead full guide at ${liveUrl}`,
+      linkedinText: `${article.title} — practical guide on ${brand.name}.\n\n${liveUrl}`,
+      ...(pinEnabled
+        ? {
+            pinterestTitle: article.title.slice(0, 100),
+            pinterestText: `${article.title} (${article.targetKeyword}). Read the complete guide at ${liveUrl}`,
+          }
+        : {}),
+      firstComment: `Full guide with examples: ${liveUrl}`,
+      mediaUrls: article.coverImageUrl ? [article.coverImageUrl] : [],
+      url: liveUrl,
+      rulebookVersion: brand.creative.rulebook.version,
+      isAiGeneratedImage: false,
+      results: {},
+      createdBy: article.approvedBy || article.createdBy,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await promoRef.set(promo);
+    promoPostId = candidatePromoId;
+  }
+
+  return { moved: true, syndicationResults, ...(promoPostId ? { promoPostId } : {}) };
+}
+
+/** Live check for one waiting article (button and scheduler): records the result, and goes live when it passes. */
+async function checkAndCompleteArticleLive(brand: BrandProfile, articleRef: FirebaseFirestore.DocumentReference) {
+  const article = await readArticleDoc(articleRef);
+  if (article.status !== 'waiting_live') {
+    return { live: syndicateAllowed(article.status), status: article.status, reason: 'Not waiting to go live.' };
+  }
+  const check = await checkArticleLive(article.canonicalUrl || '');
+  if (!check.live) {
+    await articleRef.update({ liveCheckedAt: new Date().toISOString(), liveCheckResult: check.reason });
+    return { live: false, status: 'waiting_live' as const, reason: check.reason };
+  }
+  const done = await completeArticleGoLive(brand, articleRef, check.reason);
+  const after = await readArticleDoc(articleRef);
+  return { live: true, status: after.status, reason: check.reason, ...done };
+}
+
+const NEWSLETTER_UNSUB_URL = 'https://asia-south1-fv-brand-studio.cloudfunctions.net/unsubscribeMail';
+
+/** Fix 28: 'sending' while subscribers are left for the scheduler; then sent / partial / draft as before. */
+function newsletterStatus(c: Pick<MailCampaign, 'sentCount' | 'failedCount'>, remaining: number): MailCampaign['status'] {
+  if (remaining > 0) return 'sending';
+  return c.failedCount === 0 ? 'sent' : c.sentCount > 0 ? 'partial' : 'draft';
+}
+
+/** Fix 28: the scheduler sends the next chunk of each newsletter still sending, skipping everyone already sent. */
+async function continueNewsletterCampaigns(deadlineMs: number) {
+  const campsSnap = await db().collection('mailCampaigns').where('status', '==', 'sending').limit(5).get();
+  for (const campDoc of campsSnap.docs) {
+    if (Date.now() >= deadlineMs) break;
+    const camp = { ...(campDoc.data() as MailCampaign), id: campDoc.id };
+    try {
+      const [brandSnap, secretSnap, subsSnap, sentSnap] = await Promise.all([
+        db().doc(`brands/${camp.brandId}`).get(),
+        db().doc(`brands/${camp.brandId}/integrationSecrets/reportEmail`).get(),
+        db().collection('mailSubscribers').where('brandId', '==', camp.brandId).get(),
+        campDoc.ref.collection('sent').get(),
+      ]);
+      if (!brandSnap.exists || !secretSnap.exists) continue;
+      const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+      const tag = (camp.tagFilter || '').toLowerCase();
+      const subs = subsSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<MailSubscriber, 'id'>) }))
+        .filter((s) => !tag || s.tags.some((t) => t.toLowerCase() === tag));
+      const outcome = await dispatchNewsletterToSubscribers(
+        brand,
+        camp,
+        subs,
+        secretSnap.data() as ReportEmailSecret,
+        NEWSLETTER_UNSUB_URL,
+        fetch,
+        {
+          alreadySent: new Set(sentSnap.docs.map((d) => d.id)),
+          recordSent: (subId, status) => campDoc.ref.collection('sent').doc(subId).set({ status, at: new Date().toISOString() }).then(() => undefined),
+          quota: brandMailQuota(brand),
+        },
+      );
+      const next = { sentCount: camp.sentCount + outcome.sentCount, failedCount: camp.failedCount + outcome.failedCount };
+      await campDoc.ref.update({ ...next, status: newsletterStatus(next, outcome.remaining), sentAt: new Date().toISOString() });
+    } catch (err) {
+      console.warn(`Newsletter chunk failed for ${camp.id}:`, err instanceof Error ? err.message : err);
+    }
+  }
+}
+
+/**
+ * Fix 31: the brand's daily mail count across reports, alerts, tests and newsletters, kept in `mailUsage/{brandId}`
+ * (Admin SDK only; a new IST day starts at 0). One transaction per message or newsletter chunk.
+ */
+function brandMailQuota(brand: Pick<BrandProfile, 'id' | 'mailConfig'>): MailQuota {
+  const cap = dailyMailCapFor(brand);
+  return async (n, allOrNothing) => {
+    const nowIso = new Date().toISOString();
+    const day = istDayAndTime(nowIso)?.dateKey || nowIso.slice(0, 10);
+    const ref = db().doc(`mailUsage/${brand.id}`);
+    return db().runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const step = mailUsageStep(snap.exists ? (snap.data() as { day: string; count: number }) : undefined, day, n, cap, allOrNothing);
+      if (step.granted > 0) tx.set(ref, { ...step.next, cap, updatedAt: nowIso });
+      return step.granted;
+    });
+  };
+}
+
+/** Fix 53: counts today's PC writer failures on the brand, for the 13:00 IST offline mail. */
+async function recordWriterFailure(brandId: string, day: string, error: string) {
+  const ref = db().doc(`brands/${brandId}`);
+  await db().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return;
+    const prev = (snap.data() as BrandProfile).dailyWriterFailure;
+    tx.update(ref, { dailyWriterFailure: { day, count: prev?.day === day ? prev.count + 1 : 1, error } });
+  });
+}
+
+/** Fix 52: the shared article-site accounts (Admin SDK only; the rules deny every browser). */
+async function readSharedArticleAccounts(): Promise<BrandSyndicationSecretsMap> {
+  const snap = await db().doc(SHARED_ARTICLE_ACCOUNTS_DOC).get();
+  return (snap.exists ? snap.data() : {}) as BrandSyndicationSecretsMap;
+}
+
+/** After the shared account of a site changes, every brand row that uses it shows the new state. */
+async function refreshSharedRowSummaries(target: ArticleSyndicationTarget, skipBrandId = '') {
+  const [sharedMap, brandsSnap] = await Promise.all([readSharedArticleAccounts(), db().collection('brands').select().get()]);
+  for (const b of brandsSnap.docs) {
+    if (b.id === skipBrandId) continue;
+    const rowSnap = await db().doc(`brands/${b.id}/integrationSecrets/syndicationTargets`).get();
+    const row = ((rowSnap.exists ? rowSnap.data() : {}) as BrandSyndicationSecretsMap)[target];
+    if (!row || accountSourceFor(row) !== 'shared') continue;
+    await b.ref.set({ syndicationTargets: { [target]: rowSummary(target, row, sharedMap) } }, { merge: true });
+  }
+}
+
+/** Fix 52: who owns each website target, in `websiteTargets/{sha256(key)}` (Admin SDK only). */
+const websiteTargetStore: WebsiteTargetStore = {
+  owner: async (key) => {
+    const snap = await db().doc(`websiteTargets/${websiteTargetDocId(key)}`).get();
+    return snap.exists ? String((snap.data() as { brandId?: string }).brandId || '') || null : null;
+  },
+  othersUsing: async (key, brandId) => {
+    const brandsSnap = await db().collection('brands').select('websiteCms').get();
+    const out: string[] = [];
+    for (const b of brandsSnap.docs) {
+      const type = (b.data() as Partial<BrandProfile>).websiteCms?.type;
+      if (b.id === brandId || !type || type === 'none') continue;
+      const cms = await db().doc(`brands/${b.id}/integrationSecrets/websiteCms`).get();
+      if (cms.exists && websiteTargetKey(cms.data() as WebsiteCmsSecret) === key) out.push(b.id);
+    }
+    return out;
+  },
+  claim: async (key, brandId) => {
+    const ref = db().doc(`websiteTargets/${websiteTargetDocId(key)}`);
+    return db().runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const owner = snap.exists ? String((snap.data() as { brandId?: string }).brandId || '') : '';
+      if (owner && owner !== brandId) return false;
+      if (!owner) tx.set(ref, { brandId, key, claimedAt: new Date().toISOString() });
+      return true;
+    });
+  },
+};
+
+/** Frees a website target this brand owned (disconnect, or a change to another website). */
+async function releaseWebsiteTarget(key: string, brandId: string) {
+  if (!key) return;
+  const ref = db().doc(`websiteTargets/${websiteTargetDocId(key)}`);
+  await db().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (snap.exists && (snap.data() as { brandId?: string }).brandId === brandId) tx.delete(ref);
   });
 }
 
@@ -2228,178 +3031,100 @@ async function executePublishArticle(
   actorUid: string,
 ) {
   const article = { id: articleSnap.id, ...(articleSnap.data() as Omit<BrandArticle, 'id'>) };
+  // Fix 53: never published (button, scheduler, NERDIT draft) without its cover and 2 animated pictures.
+  const noPictures = picturesRefusal(article);
+  if (noPictures) throw new HttpError(409, noPictures);
   const validation = validateArticleAgainstRulebook(article, brand);
   if (validation.hardErrors.length > 0) {
     throw new HttpError(400, validation.hardErrors.join(' '));
   }
 
-  const [secretSnap, synSecretSnap, ghSecretSnap] = await Promise.all([
-    db().doc(`brands/${brand.id}/integrationSecrets/websiteCms`).get(),
-    db().doc(`brands/${brand.id}/integrationSecrets/syndicationTargets`).get(),
-    db().doc(`brands/${brand.id}/integrationSecrets/githubActions`).get(),
-  ]);
+  const secretSnap = await db().doc(`brands/${brand.id}/integrationSecrets/websiteCms`).get();
   const secret = secretSnap.exists ? (secretSnap.data() as WebsiteCmsSecret) : null;
-  const ghToken = String((ghSecretSnap.data() as { ghToken?: string } | undefined)?.ghToken || process.env.CROSSPOST_GH_TOKEN || '').trim();
+  if (secret) {
+    // Fix 52: a brand's articles go only to that brand's own website.
+    const ownerCheck = await checkWebsiteOwner(websiteTargetStore, brand.id, websiteTargetKey(secret));
+    if (!ownerCheck.ok) {
+      throw new HttpError(
+        409,
+        `This website connection belongs to ${ownerCheck.ownerBrandIds.join(', ')}. ${brand.name} articles publish only to ${brand.name}'s own website: fix it in Settings, Website.`,
+      );
+    }
+  }
   const result = await publishArticleViaConnector(brand, article, secret);
-  const nowIso = new Date().toISOString();
 
-  const nextLinks: Partial<Record<ArticleSyndicationTarget, string>> = { ...(article.syndicationLinks ?? {}) };
-  const nextMeta: NonNullable<BrandArticle['syndicationMeta']> = { ...(article.syndicationMeta ?? {}) };
-  const syndicationResults: SyndicationExecutionResult[] = [];
-
-  if (brand.indexNowKey && result.canonicalUrl && !result.viaDraftImport) {
-    await pingIndexNow(result.canonicalUrl, brand.indexNowKey).catch(() => {});
-  }
-
-  if (brand.autoCrossPostOnPublish && !result.viaDraftImport) {
-    const secretsMap = (synSecretSnap.exists ? synSecretSnap.data() : {}) as BrandSyndicationSecretsMap;
-    const googleSecret = await loadGoogleWorkspaceSecret(brand.id);
-    const articleWithUrl: BrandArticle = { ...article, canonicalUrl: result.canonicalUrl };
-    for (const t of filterSupportedArticleTargets(brand.articleTargets)) {
-      const tSecret = secretsMap[t];
-      if (!tSecret?.enabled || !tSecret.autoPostOnPublish || nextLinks[t]) continue;
-      try {
-        const outcome = await syndicateOneTargetWithSocialFallback(
-          brand,
-          articleWithUrl,
-          t,
-          secretsMap,
-          googleSecret,
-          ghToken,
-        );
-        syndicationResults.push(outcome);
-        if (outcome.ok && outcome.url) {
-          nextLinks[t] = outcome.url;
-          nextMeta[t] = {
-            ...nextMeta[t],
-            ...(outcome.externalId ? { externalId: outcome.externalId } : {}),
-            url: outcome.url,
-            status: 'posted',
-            postedAt: nextMeta[t]?.postedAt || nowIso,
-            error: '',
-            ...(outcome.mediaCache ? { media: outcome.mediaCache } : {}),
-            updatedAt: nowIso,
-          };
-        } else if (!outcome.ok) {
-          nextMeta[t] = {
-            ...nextMeta[t],
-            status: 'failed',
-            error: outcome.message,
-            updatedAt: nowIso,
-          };
-        }
-        if (outcome.secretPatch) {
-          await mergeSyndicationTargetSecret(brand.id, t, outcome.secretPatch);
-        }
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : `Failed on ${t}`;
-        syndicationResults.push({ target: t, ok: false, message: errMsg });
-        nextMeta[t] = {
-          ...nextMeta[t],
-          status: 'failed',
-          error: errMsg,
-          updatedAt: nowIso,
-        };
-      }
-    }
-    for (const t of filterSupportedArticleTargets(brand.articleTargets)) {
-      if (!nextLinks[t] && !nextMeta[t]?.status && ['medium', 'substack', 'dailydev', 'pinterest', 'linkedin'].includes(t)) {
-        nextMeta[t] = {
-          ...nextMeta[t],
-          status: 'pending_local_chrome',
-          updatedAt: nowIso,
-        };
-      }
-    }
-  }
-
-  const hasSyndicated = Object.keys(nextLinks).length > Object.keys(article.syndicationLinks ?? {}).length;
-  const articlePatch: Record<string, unknown> = {
-    status: hasSyndicated ? 'syndicated' : 'published_site',
+  // Fix 43: nothing uses the URL until the page is live, so publishing ends in waiting_live.
+  await articleSnap.ref.update({
+    status: 'waiting_live',
     canonicalUrl: result.canonicalUrl,
-    syndicationLinks: nextLinks,
-    syndicationMeta: nextMeta,
-    ...(result.externalId && brand.websiteCms.type === 'shopify_blog'
-      ? { shopifyArticleId: result.externalId }
-      : {}),
+    ...(result.externalId && brand.websiteCms.type === 'shopify_blog' ? { shopifyArticleId: result.externalId } : {}),
     approvedBy: article.approvedBy || actorUid,
-    updatedAt: nowIso,
-  };
-  await articleSnap.ref.update(articlePatch);
+    liveCheckedAt: FieldValue.delete(),
+    liveCheckResult: FieldValue.delete(),
+    updatedAt: new Date().toISOString(),
+  });
 
-  // Send per-site cross-post status report via configured brand email when publishing/syndicating.
-  try {
-    const emailSnap = await db().doc(`brands/${brand.id}/integrationSecrets/reportEmail`).get();
-    const emailCfg = emailSnap.exists ? (emailSnap.data() as ReportEmailSecret) : null;
-    const recipients = resolveBrandEmailRecipients(brand, emailCfg);
-    if (emailCfg && recipients.length > 0 && !result.viaDraftImport) {
-      const updatedArticle: BrandArticle = {
-        ...article,
-        canonicalUrl: result.canonicalUrl,
-        syndicationLinks: nextLinks,
-        syndicationMeta: nextMeta,
-      };
-      const rows = buildArticleCrossPostSiteRows(brand, updatedArticle);
-      const delivery = await deliverArticleCrossPostReportEmail(brand, updatedArticle, rows, recipients, emailCfg);
-      if (delivery.status === 'sent') {
-        await articleSnap.ref.update({ crossPostReportSentAt: new Date().toISOString() });
-      }
-    }
-  } catch (err) {
-    console.warn(`Article cross-post email report failed for ${article.id}:`, err instanceof Error ? err.message : err);
-  }
-
-  let promoPostId: string | undefined;
+  // CMS and webhook sites are often live at once: check now. A miss is not stamped, so the next scheduler run
+  // (within 15 minutes) checks again; a NERDIT draft waits for the owner's Publish in the NERDIT admin.
+  let goLive: Awaited<ReturnType<typeof completeArticleGoLive>> | null = null;
+  let liveReason = '';
   if (!result.viaDraftImport) {
-    const candidatePromoId = `post-art-${article.id}`;
-    const promoRef = db().doc(`socialPosts/${candidatePromoId}`);
-    const existingPromo = await promoRef.get();
-    if (!existingPromo.exists) {
-      const pinEnabled = Boolean(article.coverImageUrl && brand.autoQueueArticlePinterest !== false);
-      const promoPlatforms: SocialPlatform[] = pinEnabled ? ['linkedin', 'facebook', 'pinterest'] : ['linkedin', 'facebook'];
-      const promo: Omit<SocialPost, 'id'> = {
-        brandId: brand.id,
-        title: `Article: ${article.title}`,
-        format: 'feed',
-        status: 'pending',
-        platforms: promoPlatforms,
-        searchKeyword: article.targetKeyword,
-        ...(article.coverImageUrl ? { imageAltTexts: [`${article.title} — ${article.targetKeyword}`] } : {}),
-        instagramCaption: `${article.title}\n\nRead full guide: ${result.canonicalUrl}`,
-        facebookText: `${article.title}\n\nRead full guide at ${result.canonicalUrl}`,
-        linkedinText: `${article.title} — practical guide on ${brand.name}.\n\n${result.canonicalUrl}`,
-        ...(pinEnabled
-          ? {
-              pinterestTitle: article.title.slice(0, 100),
-              pinterestText: `${article.title} (${article.targetKeyword}). Read the complete guide at ${result.canonicalUrl}`,
-            }
-          : {}),
-        firstComment: `Full guide with examples: ${result.canonicalUrl}`,
-        mediaUrls: article.coverImageUrl ? [article.coverImageUrl] : [],
-        url: result.canonicalUrl,
-        rulebookVersion: brand.creative.rulebook.version,
-        isAiGeneratedImage: false,
-        results: {},
-        createdBy: actorUid,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-      await promoRef.set(promo);
-      promoPostId = candidatePromoId;
-    }
+    const check = await checkArticleLive(result.canonicalUrl);
+    liveReason = check.reason;
+    if (check.live) goLive = await completeArticleGoLive(brand, articleSnap.ref, check.reason);
+    else await articleSnap.ref.update({ liveCheckResult: check.reason });
   }
 
-  const okAuto = syndicationResults.filter((r) => r.ok && r.url).length;
+  const after = await readArticleDoc(articleSnap.ref);
+  const syndicationResults = goLive?.syndicationResults ?? [];
+  const okAuto = syndicationResults.filter((r) => r.ok && r.url && !r.skipped).length;
+  const waiting = after.status === 'waiting_live';
+  const waitNote = result.viaDraftImport
+    ? ' Waiting until it is live: publish it in the NERDIT admin. Copies start after that.'
+    : ` Waiting until it is live (${liveReason || 'the website is updating'}). Copies start after that.`;
   return {
     ok: true,
+    status: after.status,
     canonicalUrl: result.canonicalUrl,
     viaDraftImport: Boolean(result.viaDraftImport),
-    syndicationLinks: nextLinks,
-    syndicationMeta: nextMeta,
+    syndicationLinks: after.syndicationLinks ?? {},
+    syndicationMeta: after.syndicationMeta ?? {},
     syndicationResults,
-    message: okAuto > 0 ? `${result.message} Auto-cross-posted to ${okAuto} site(s).` : result.message,
-    ...(promoPostId ? { promoPostId } : {}),
+    message: `${result.message}${waiting ? waitNote : okAuto > 0 ? ` Live. Auto-cross-posted to ${okAuto} site(s).` : ' Live.'}`,
+    ...(goLive?.promoPostId ? { promoPostId: goLive.promoPostId } : {}),
   };
+}
+
+/** Mails the brand's report recipients (the owner). False when mail is not set up or the send failed. */
+/** Fix 53 part 5: Canva not connected = ONE owner mail per IST day, counting every waiting design. */
+async function mailCanvaWaitingOnce(brandId: string): Promise<{ sent: boolean; waiting: number }> {
+  const brandSnap = await db().doc(`brands/${brandId}`).get();
+  if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+  const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+  const waitingSnap = await db().collection('designRequests').where('status', '==', 'waiting_for_canva').select().get();
+  const markRef = db().doc('system/canvaWaiting');
+  const nowIso = new Date().toISOString();
+  const due = await db().runTransaction(async (tx) => {
+    const mark = await tx.get(markRef);
+    const prev = mark.exists ? (mark.data()?.mailSentDay as string | undefined) : undefined;
+    const d = canvaWaitingMailDue(prev, waitingSnap.size, nowIso);
+    if (d.send) tx.set(markRef, { mailSentDay: d.dayKey, waitingCount: waitingSnap.size, updatedAt: nowIso }, { merge: true });
+    return { ...d, prev };
+  });
+  if (!due.send) return { sent: false, waiting: waitingSnap.size };
+  const sent = await mailOwnerAlert(brand, canvaWaitingMail(waitingSnap.size));
+  if (!sent) await markRef.set({ mailSentDay: due.prev ?? FieldValue.delete() }, { merge: true });
+  return { sent, waiting: waitingSnap.size };
+}
+
+async function mailOwnerAlert(brand: BrandProfile, alert: { subject: string; lines: string[] }): Promise<boolean> {
+  const emailSnap = await db().doc(`brands/${brand.id}/integrationSecrets/reportEmail`).get();
+  const emailCfg = emailSnap.exists ? (emailSnap.data() as ReportEmailSecret) : null;
+  const recipients = resolveBrandEmailRecipients(brand, emailCfg);
+  if (!emailCfg || recipients.length === 0) return false;
+  const delivery = await deliverOwnerAlertEmail(brand, recipients, emailCfg, alert, brandMailQuota(brand));
+  if (delivery.status !== 'sent') console.warn(`Owner alert mail for ${brand.id}: ${delivery.status} ${delivery.error || ''}`);
+  return delivery.status === 'sent';
 }
 
 function resolveBrandEmailRecipients(brand: BrandProfile, cfg: ReportEmailSecret | null): string[] {
@@ -2672,6 +3397,8 @@ export const insightsApi = onRequest(
             ? Boolean(req.body.monthlyReportEnabled)
             : (prevSecret?.monthlyReportEnabled ?? true);
 
+        // Fix 31: the brand's daily total across all its mail ("Most mails a day").
+        const dailyCap = parseDailyMailCap(req.body?.dailyCap, existingBrand.mailConfig?.dailyCap);
         const fromEmailInput = String(req.body?.fromEmail || '').trim();
         const fromNameInput = String(req.body?.fromName || '').trim();
         const replyToInput = String(req.body?.replyTo || '').trim();
@@ -2731,6 +3458,7 @@ export const insightsApi = onRequest(
             weeklyReportEnabled,
             dailyDigestEnabled,
             monthlyReportEnabled,
+            ...(dailyCap ? { dailyCap } : {}),
             configured: true,
           };
         } else if (signatureInput !== undefined) {
@@ -2815,6 +3543,8 @@ export const insightsApi = onRequest(
             }${testSig ? `<div style="margin-top:16px;padding-top:12px;border-top:1px solid #e2e8f0;">${testSig}</div>` : ''}`,
           },
           cfg,
+          fetch,
+          { quota: brandMailQuota(brand) },
         );
         if (delivery.status !== 'sent') {
           throw new HttpError(400, delivery.error || 'Mail delivery failed or channel is not configured yet.');
@@ -2840,10 +3570,12 @@ export const insightsApi = onRequest(
       }
 
       if (action === 'upsert-subscribers') {
-        await requireAction(req.headers.authorization, 'edit_brand_settings', brandId);
+        const { user } = await requireAction(req.headers.authorization, 'edit_brand_settings', brandId);
         const rows = Array.isArray(req.body?.entries) ? (req.body.entries as { email?: string; name?: string; tags?: string[] }[]) : [];
         if (rows.length === 0) throw new HttpError(400, 'Provide at least one subscriber email.');
         const nowIso = new Date().toISOString();
+        // Fix 30: DPDP needs specific consent for marketing mail; it is recorded on each subscriber.
+        const consent = subscriberConsentFields(req.body, user.uid, nowIso);
         const existingSnap = await db().collection('mailSubscribers').where('brandId', '==', brandId).get();
         const byEmail = new Map<string, string>();
         for (const d of existingSnap.docs) {
@@ -2863,6 +3595,7 @@ export const insightsApi = onRequest(
               {
                 ...(item.name ? { name: item.name.trim() } : {}),
                 ...(tags.length > 0 ? { tags } : {}),
+                ...consent,
               },
               { merge: true },
             );
@@ -2877,6 +3610,7 @@ export const insightsApi = onRequest(
               status: 'subscribed',
               unsubscribeToken: randomBytes(12).toString('hex'),
               subscribedAt: nowIso,
+              ...consent,
             };
             batch.set(db().doc(`mailSubscribers/${id}`), sub);
             added += 1;
@@ -2954,19 +3688,26 @@ export const insightsApi = onRequest(
           createdAt: nowIso,
         };
 
-        const unsubBaseUrl = 'https://asia-south1-fv-brand-studio.cloudfunctions.net/unsubscribeMail';
-        const outcome = await dispatchNewsletterToSubscribers(brand, campaign, targetSubs, cfg, unsubBaseUrl);
+        // Fix 28: the campaign exists before the first mail; each send is recorded; the scheduler sends the rest.
+        const campRef = db().doc(`mailCampaigns/${campId}`);
+        await campRef.set(campaign);
+        const outcome = await dispatchNewsletterToSubscribers(brand, campaign, targetSubs, cfg, NEWSLETTER_UNSUB_URL, fetch, {
+          recordSent: (subId, status) => campRef.collection('sent').doc(subId).set({ status, at: new Date().toISOString() }).then(() => undefined),
+          quota: brandMailQuota(brand),
+        });
         campaign.sentCount = outcome.sentCount;
         campaign.failedCount = outcome.failedCount;
-        campaign.status = outcome.failedCount === 0 ? 'sent' : outcome.sentCount > 0 ? 'partial' : 'draft';
+        campaign.status = newsletterStatus(campaign, outcome.remaining);
         campaign.sentAt = new Date().toISOString();
-        await db().doc(`mailCampaigns/${campId}`).set(campaign);
+        await campRef.set(campaign);
         await brandSnap.ref.set({ mailConfig: { ...(brand.mailConfig ?? {}), lastSentAt: campaign.sentAt } }, { merge: true });
 
         res.status(200).json({
-          ok: outcome.sentCount > 0,
+          ok: outcome.sentCount > 0 || outcome.capped,
           campaign,
-          errors: outcome.errors,
+          errors: outcome.capped
+            ? [...outcome.errors, `Daily mail limit (${dailyMailCapFor(brand)} a day) reached: the rest send automatically tomorrow.`]
+            : outcome.errors,
         });
         return;
       }
@@ -3183,6 +3924,8 @@ export const workspaceApi = onRequest(
     try {
       if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
       const action = String(req.body?.action || '');
+      // Fix 53: articles and posts are written only by the CLI Bridge or the plugin pack.
+      if (action === 'auto-generate') throw new HttpError(410, 'Cloud writing was removed: use the CLI Bridge.');
       const brandId = String(req.body?.brandId || '').trim();
       if (!brandId) throw new HttpError(400, 'brandId is required.');
 
@@ -3333,7 +4076,8 @@ export const workspaceApi = onRequest(
         const snap = await db().collection('designRequests').where('brandId', '==', brandId).get();
         const designRequests = snap.docs
           .map((d) => ({ ...(d.data() as Record<string, unknown> & { status?: string }), id: d.id }))
-          .filter((r) => String(r.status || '') === 'waiting_for_pc');
+          // Fix 40: running jobs are listed too, so a reload shows them busy and resumes waiting.
+          .filter((r) => ['waiting_for_pc', 'in_progress'].includes(String(r.status || '')));
         res.status(200).json({ ok: true, designRequests });
         return;
       }
@@ -3342,99 +4086,35 @@ export const workspaceApi = onRequest(
         await requireAction(req.headers.authorization, 'propose_draft', brandId);
         const requestId = String(req.body?.requestId || '').trim();
         const status = String(req.body?.status || '').trim();
-        if (!requestId || !['waiting_for_pc', 'completed', 'failed'].includes(status)) {
-          throw new HttpError(400, 'requestId and valid status (waiting_for_pc|completed|failed) are required.');
+        if (!requestId || !['waiting_for_pc', 'waiting_for_canva', 'in_progress', 'completed', 'failed'].includes(status)) {
+          throw new HttpError(400, 'requestId and valid status (waiting_for_pc|waiting_for_canva|in_progress|completed|failed) are required.');
         }
+        // Fix 40: a running Canva PC job is stored on the request, so a reload resumes it and it is never started twice.
+        const jobId = String(req.body?.jobId || '').trim();
+        if (status === 'in_progress' && !/^[A-Za-z0-9_-]{4,80}$/.test(jobId)) {
+          throw new HttpError(400, 'in_progress needs the PC jobId.');
+        }
+        // Final review: a server compare-and-set, so two tabs (or a tab and the PC queue) never both start one design.
+        const fromJobId = String(req.body?.fromJobId || '').trim() || undefined;
         const ref = db().doc(`designRequests/${requestId}`);
-        const snap = await ref.get();
-        if (!snap.exists || String(snap.data()?.brandId || '') !== brandId) {
-          throw new HttpError(404, 'Design request not found for this brand.');
-        }
         const nowIso = new Date().toISOString();
-        await ref.update({ status, updatedAt: nowIso });
-        res.status(200).json({ ok: true, requestId, status, updatedAt: nowIso });
-        return;
-      }
-
-      if (action === 'auto-generate') {
-        const { user } = await requireAction(req.headers.authorization, 'propose_draft', brandId);
-        const brandSnap = await db().doc(`brands/${brandId}`).get();
-        if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
-        const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
-
-        const existingSnap = await db().collection('socialPosts').where('brandId', '==', brandId).get();
-        const existingPosts = existingSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
-
-        const secret = await loadGoogleWorkspaceSecret(brandId);
-        let accessToken: string | null = null;
-        let driveFiles: DriveFileInfo[] = [];
-        let sheetBriefs: SheetBriefRow[] = [];
-
-        if ((secret && (secret.accessToken || secret.refreshToken)) || brand.googleWorkspace?.spreadsheetId) {
-          try {
-            const effectiveSecret: GoogleWorkspaceSecret = secret ?? {
-              authMode: 'service_account',
-              updatedAt: new Date().toISOString(),
-            };
-            accessToken = await resolveGoogleWorkspaceAccessToken(effectiveSecret, {
-              allowServiceAccountFallback: true,
-              onSecretRefresh: (patch) => saveRefreshedWorkspaceSecretDoc(brandId, patch),
-            });
-            if (brand.googleWorkspace?.driveFolderId) {
-              driveFiles = await listDriveMediaFiles(accessToken, brand.googleWorkspace.driveFolderId, fetch, effectiveSecret);
-            }
-            if (brand.googleWorkspace?.spreadsheetId) {
-              await ensureSpreadsheetTabs(accessToken, brand.googleWorkspace.spreadsheetId, fetch, effectiveSecret);
-              sheetBriefs = await readReadyBriefsFromSheet(accessToken, brand.googleWorkspace.spreadsheetId, fetch);
-            }
-          } catch (err) {
-            console.warn('Optional Workspace read skipped during auto-generate:', err instanceof Error ? err.message : err);
+        await db().runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists || String(snap.data()?.brandId || '') !== brandId) {
+            throw new HttpError(404, 'Design request not found for this brand.');
           }
-        }
-
-        const nvidiaApiKey = await loadNvidiaApiKey();
-        const generated = await generateAutomatedCampaignContent({
-          brand,
-          existingPosts,
-          topicPrompt: String(req.body?.topicPrompt || ''),
-          postCount: Number(req.body?.postCount || 3),
-          includeArticle: req.body?.includeArticle !== false,
-          createdBy: user.uid,
-          driveFiles,
-          sheetBriefs,
-          geminiApiKey: secret?.geminiApiKey,
-          nvidiaApiKey: nvidiaApiKey ?? undefined,
+          if (!designStatusChangeAllowed(snap.data() as { status?: string; jobId?: string }, status, jobId, fromJobId)) {
+            throw new HttpError(409, 'This design is already being made on the PC.');
+          }
+          tx.update(ref, {
+            status,
+            updatedAt: nowIso,
+            ...(status === 'in_progress'
+              ? { jobId, jobStartedAt: nowIso }
+              : { jobId: FieldValue.delete(), jobStartedAt: FieldValue.delete() }),
+          });
         });
-
-        const batch = db().batch();
-        for (const p of generated.posts) {
-          batch.set(db().doc(`socialPosts/${p.id}`), p);
-        }
-        for (const dr of generated.designRequests) {
-          batch.set(db().doc(`designRequests/${dr.id}`), dr);
-        }
-        for (const a of generated.articles) {
-          batch.set(db().doc(`articles/${a.id}`), a);
-        }
-        await batch.commit();
-
-        if (accessToken && brand.googleWorkspace?.spreadsheetId && sheetBriefs.length > 0) {
-          const consumedRows = sheetBriefs
-            .slice(0, generated.posts.length + generated.designRequests.length)
-            .map((b) => b.rowNumber);
-          await markBriefRowsGenerated(accessToken, brand.googleWorkspace.spreadsheetId, consumedRows, fetch).catch(() => {});
-        }
-        if (brand.googleWorkspace?.connected && brand.googleWorkspace.spreadsheetId) {
-          await runGoogleSheetsSyncForBrand(brand).catch(() => {});
-        }
-
-        res.status(200).json({
-          ok: true,
-          engine: generated.engine,
-          posts: generated.posts,
-          designRequests: generated.designRequests,
-          articles: generated.articles,
-        });
+        res.status(200).json({ ok: true, requestId, status, updatedAt: nowIso });
         return;
       }
 
@@ -3470,7 +4150,7 @@ export const articleOAuth = onRequest(
     try {
       const stateSnap = await stateRef.get();
       const entry = stateSnap.exists
-        ? (stateSnap.data() as { brandId?: string; target?: SyndicationOAuthTarget; redirectUri?: string; createdAt?: string })
+        ? (stateSnap.data() as { brandId?: string; target?: SyndicationOAuthTarget; shared?: boolean; redirectUri?: string; createdAt?: string })
         : undefined;
       await stateRef.delete().catch(() => {});
 
@@ -3488,7 +4168,7 @@ export const articleOAuth = onRequest(
       }
 
       const secretSnap = await db().doc(`brands/${brandId}/integrationSecrets/syndicationTargets`).get();
-      const secretsMap = (secretSnap.exists ? secretSnap.data() : {}) as BrandSyndicationSecretsMap;
+      const secretsMap = (entry.shared ? await readSharedArticleAccounts() : secretSnap.exists ? secretSnap.data() : {}) as BrandSyndicationSecretsMap;
       const appCfg = secretsMap[target];
       if (!appCfg?.clientId || !appCfg?.clientSecret) {
         htmlErr('OAuth Client ID and Client Secret were not saved on this target.', brandId);
@@ -3501,12 +4181,20 @@ export const articleOAuth = onRequest(
         String(req.query.code || ''),
         entry.redirectUri || SYNDICATION_OAUTH_REDIRECT,
       );
-      await mergeSyndicationTargetSecret(brandId, target, {
-        ...tokenPatch,
-        enabled: true,
-        autoPostOnPublish: true,
-        updatedAt: new Date().toISOString(),
-      });
+      const connectedAt = new Date().toISOString();
+      if (entry.shared) {
+        // Fix 52: the token belongs to the shared account; this brand's row is turned on and uses it.
+        await mergeSyndicationTargetSecret(brandId, target, { ...tokenPatch, updatedAt: connectedAt }, 'shared');
+        await mergeSyndicationTargetSecret(brandId, target, { enabled: true, autoPostOnPublish: true, useOwnAccount: false, updatedAt: connectedAt });
+        await refreshSharedRowSummaries(target);
+      } else {
+        await mergeSyndicationTargetSecret(brandId, target, {
+          ...tokenPatch,
+          enabled: true,
+          autoPostOnPublish: true,
+          updatedAt: connectedAt,
+        });
+      }
       res.redirect(
         302,
         `https://fv-brand-studio.web.app/?settings=website&brandId=${encodeURIComponent(brandId)}&connected=${encodeURIComponent(target)}`,
@@ -3518,12 +4206,34 @@ export const articleOAuth = onRequest(
 );
 
 /** Public RFC-8058 one-click newsletter unsubscribe handler. */
+const escapeHtmlText = (s: string) =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+/** Fix 29: the page a reader sees when opening the link; only its button (a POST) unsubscribes. */
+function unsubscribeConfirmHtml(brandId: string, subId: string, token: string): string {
+  const action = `?brandId=${encodeURIComponent(brandId)}&subId=${encodeURIComponent(subId)}&token=${encodeURIComponent(token)}`;
+  return [
+    '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Unsubscribe</title></head>',
+    '<body style="font-family:sans-serif;padding:40px;text-align:center;">',
+    '<h2>Unsubscribe from these emails?</h2>',
+    `<form method="post" action="${escapeHtmlText(action)}">`,
+    '<input type="hidden" name="List-Unsubscribe" value="One-Click">',
+    '<button type="submit" style="font-size:16px;padding:12px 24px;border-radius:10px;border:0;background:#0f2747;color:#fff;">Unsubscribe</button>',
+    '</form></body></html>',
+  ].join('');
+}
+
 export const unsubscribeMail = onRequest({ cors: true, invoker: 'public' }, async (req, res) => {
   const brandId = String(req.query.brandId || req.body?.brandId || '').trim();
   const subId = String(req.query.subId || req.body?.subId || '').trim();
   const token = String(req.query.token || req.body?.token || '').trim();
   if (!brandId || !subId || !token) {
     res.status(400).send('Invalid unsubscribe link.');
+    return;
+  }
+  // Fix 29: mail scanners open links (GET). Only a POST unsubscribes: Gmail/Yahoo one-click (RFC 8058) or the button.
+  if (req.method !== 'POST') {
+    res.status(200).type('html').send(unsubscribeConfirmHtml(brandId, subId, token));
     return;
   }
   const subRef = db().doc(`mailSubscribers/${subId}`);

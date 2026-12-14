@@ -1,4 +1,5 @@
-import type { ArticleSyndicationTarget, BrandArticle, BrandProfile } from './types';
+import { ARTICLE_SYNDICATION_TARGETS } from './types';
+import type { ArticleSyndicationTarget, BrandArticle, BrandProfile, SocialPlatform } from './types';
 import { toSlug } from './validation';
 
 export interface ArticleSyndicationMeta {
@@ -123,6 +124,43 @@ export function filterSupportedArticleTargets(
 ): ArticleSyndicationTarget[] {
   const clean = (targets ?? []).filter((t): t is ArticleSyndicationTarget => VALID_ARTICLE_TARGETS.has(t));
   return clean.length > 0 ? Array.from(new Set(clean)) : ['hashnode', 'devto', 'wordpress', 'blogger', 'tumblr', 'telegraph', 'gist', 'medium', 'linkedin', 'pinterest'];
+}
+
+/** Sites no brand is offered any more (fix 26): Telegraph and Medium have no usable API for us. */
+export const RETIRED_ARTICLE_SITES: readonly ArticleSyndicationTarget[] = ['telegraph', 'medium'];
+
+/** Developer sites: only tech brands post there (fix 26). */
+export const TECH_ONLY_ARTICLE_SITES: readonly ArticleSyndicationTarget[] = ['devto', 'hashnode', 'gist'];
+
+const DEFAULT_TECH_BRAND_IDS = ['nerdit', 'futurevision'];
+
+/** A brand that teaches or sells tech. Set `techBrand` on the brand to override the default list. */
+export function isTechBrand(brand: { id: string; techBrand?: boolean }): boolean {
+  return brand.techBrand ?? DEFAULT_TECH_BRAND_IDS.includes(brand.id);
+}
+
+/** The article sites this brand may use: never a retired site, and developer sites only for tech brands. */
+export function articleSitesFor(brand: { id: string; techBrand?: boolean }): ArticleSyndicationTarget[] {
+  const tech = isTechBrand(brand);
+  return ARTICLE_SYNDICATION_TARGETS.filter(
+    (t) => !RETIRED_ARTICLE_SITES.includes(t) && (tech || !TECH_ONLY_ARTICLE_SITES.includes(t)),
+  );
+}
+
+/** Where an article teaser goes (fix 46). Instagram and Pinterest need a picture, so they need the cover. */
+export function articleTeaserPlatforms(hasCover: boolean, pinterestConnected: boolean): SocialPlatform[] {
+  if (!hasCover) return ['linkedin', 'facebook'];
+  return pinterestConnected ? ['linkedin', 'facebook', 'instagram', 'pinterest'] : ['linkedin', 'facebook', 'instagram'];
+}
+
+/** The first topic no article has used yet, compared by title, so a "-YYYYMMDD" slug never hides a used topic (fix 46). */
+export function unusedTopicByTitle(pool: readonly string[], articles: readonly Pick<BrandArticle, 'title' | 'slug'>[]): string {
+  const used = new Set<string>();
+  for (const a of articles) {
+    if (a.title) used.add(toSlug(a.title));
+    if (a.slug) used.add(toSlug(String(a.slug).replace(/-\d{8}$/, '')));
+  }
+  return pool.find((t) => !used.has(toSlug(t))) ?? pool[0];
 }
 
 export function escapeSyndicationHtml(text: string): string {

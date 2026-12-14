@@ -105,7 +105,7 @@ export default function CalendarQueuePage() {
   const waitingDesignRequests = useMemo(
     () =>
       designRequests.filter(
-        (d) => d.status === 'waiting_for_pc' && (!activeBrand || d.brandId === activeBrand.id),
+        (d) => (d.status === 'waiting_for_pc' || d.status === 'in_progress') && (!activeBrand || d.brandId === activeBrand.id),
       ),
     [designRequests, activeBrand],
   );
@@ -395,7 +395,7 @@ export default function CalendarQueuePage() {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        disabled={!cliBridgeOnline || designReqBusyId !== null}
+                        disabled={!cliBridgeOnline || designReqBusyId !== null || dr.status === 'in_progress'}
                         onClick={async () => {
                           setDesignReqBusyId(dr.id);
                           setDesignReqStep('');
@@ -413,7 +413,13 @@ export default function CalendarQueuePage() {
                         className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-indigo-700 px-3 py-1.5 font-bold text-white hover:bg-indigo-800 disabled:opacity-45"
                       >
                         <Sparkles className="h-3.5 w-3.5" />
-                        {isBusy ? 'Designing…' : cliBridgeOnline ? 'Design in Canva (PC)' : 'Bridge Offline'}
+                        {dr.status === 'in_progress' && !isBusy
+                          ? 'Designing on the PC…'
+                          : isBusy
+                            ? 'Designing…'
+                            : cliBridgeOnline
+                              ? 'Design in Canva (PC)'
+                              : 'Bridge Offline'}
                       </button>
                       <button
                         type="button"

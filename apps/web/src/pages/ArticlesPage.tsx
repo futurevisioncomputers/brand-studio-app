@@ -1,6 +1,14 @@
 import { useState, type ChangeEvent } from 'react';
+import { mediumImportOnly } from '../services/siteRows';
+import { pcRoute } from '../services/pcJobs';
 import {
   ARTICLE_SYNDICATION_META,
+  MIN_ARTICLE_VISUALS,
+  articleMotionCount,
+  articlePicturesReady,
+  articleSitesFor,
+  coverJobNeeded,
+  articleTeaserPlatforms,
   buildArticleSyndicationKit,
   buildUtmUrl,
   extractMarkdownImages,
@@ -9,7 +17,9 @@ import {
   toIstDatetimeLocalValue,
   toIstIsoString,
   toSlug,
+  unusedTopicByTitle,
   validateArticleAgainstRulebook,
+  type ArticleMotionVisual,
   type ArticleSyndicationTarget,
   type BrandArticle,
 } from '@brand-studio/shared';
@@ -26,6 +36,7 @@ import {
   ImagePlus,
   Mail,
   Plus,
+  RefreshCw,
   Send,
   Share2,
   Sparkles,
@@ -42,6 +53,9 @@ import { InfoTip } from '../components/ui/InfoTip';
 import { ConfirmDialog, EmptyStateCard, Field, SlideOverDrawer } from '../components/ui/StudioControls';
 import { useStudio } from '../context/StudioContext';
 import { HELP_TEXT } from '../help/helpText';
+
+/** Sites whose API edits a posted copy in place (matches the functions' updatable list). */
+const UPDATABLE_TARGETS: ArticleSyndicationTarget[] = ['hashnode', 'devto', 'wordpress', 'blogger', 'tumblr', 'gist'];
 
 export default function ArticlesPage() {
   const {
@@ -61,9 +75,10 @@ export default function ArticlesPage() {
     deleteArticle,
     publishArticleToSite,
     syndicateArticle,
+    checkArticleLive,
     syncArticleStats,
     emailArticleCrossPostReport,
-    generateDailyArticle,
+    reportBridgeOffline,
     draftArticleWithCliVisuals,
     illustrateArticleWithPlugin,
     queueArticleCanvaCover,
@@ -74,6 +89,9 @@ export default function ArticlesPage() {
     createPost,
     uploadMedia,
     addSyndicationLink,
+    designRequests,
+    pcOnline,
+    queuePcJob,
   } = useStudio();
   const brand = activeBrand ?? visibleBrands[0];
   const scoped = activeBrand ? articles.filter((a) => a.brandId === activeBrand.id) : articles;
@@ -87,6 +105,8 @@ export default function ArticlesPage() {
   const [targetKeyword, setTargetKeyword] = useState('');
   const [coverImageUrl, setCoverImageUrl] = useState('');
   const [markdown, setMarkdown] = useState('');
+  // Fix 53: the PC's animated visuals in this draft (saved with it; the picture gate counts them).
+  const [motionVisuals, setMotionVisuals] = useState<ArticleMotionVisual[]>([]);
   const [bodyImageUrl, setBodyImageUrl] = useState('');
   const [bodyImageAlt, setBodyImageAlt] = useState('');
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -94,6 +114,7 @@ export default function ArticlesPage() {
   const [cliMsg, setCliMsg] = useState('');
   const [publishingArticleId, setPublishingArticleId] = useState<string | null>(null);
   const [syndicatingKey, setSyndicatingKey] = useState<string | null>(null);
+  const [liveCheckingId, setLiveCheckingId] = useState<string | null>(null);
   const [dailyBusy, setDailyBusy] = useState(false);
   const [illustratingId, setIllustratingId] = useState<string | null>(null);
   const [statsBusyId, setStatsBusyId] = useState<string | null>(null);
@@ -107,7 +128,11 @@ export default function ArticlesPage() {
   if (!brand) return null;
 
   async function draftArticleViaCli() {
-    if (!cliBridgeOnline || !cliBridgeUrl) return;
+    if (!cliBridgeOnline || !cliBridgeUrl) {
+      setCliMsg("The CLI Bridge is offline. It starts by itself when the owner's PC is logged in; ask the owner to turn the PC on.");
+      void reportBridgeOffline(brand.id, 'write an article with AI').catch(() => undefined);
+      return;
+    }
     setCliBusy(true);
     setCliMsg('');
     try {
@@ -117,8 +142,11 @@ export default function ArticlesPage() {
         targetKeyword: targetKeyword.trim() || title.trim(),
       });
       setMarkdown(res.markdown);
+      setMotionVisuals(res.motionVisuals);
       setCliMsg(
-        `Drafted via local ${res.provider} CLI (${res.uploadedGraphsCount} graph/diagram PNGs + 5 related courses embedded). Attach a 16:9 Canva cover below before publishing.`,
+        `Drafted via local ${res.provider} CLI (${res.motionVisuals.length} animated visuals + 5 related courses).${
+          res.visualsError ? ` ${res.visualsError} Press "Make pictures" to try again.` : ''
+        } The 16:9 Canva cover is made on the PC.`,
       );
     } catch (err) {
       setCliMsg(err instanceof Error ? err.message : 'Failed to reach AI helper.');
@@ -138,6 +166,7 @@ export default function ArticlesPage() {
     setTargetKeyword('');
     setCoverImageUrl('');
     setMarkdown('');
+    setMotionVisuals([]);
     setScheduledPublishAtLocal('');
     setBodyImageUrl('');
     setBodyImageAlt('');
@@ -152,6 +181,7 @@ export default function ArticlesPage() {
     setTargetKeyword(art.targetKeyword || '');
     setCoverImageUrl(art.coverImageUrl || '');
     setMarkdown(art.markdown || '');
+    setMotionVisuals(art.motionVisuals ?? []);
     setScheduledPublishAtLocal(toIstDatetimeLocalValue(art.scheduledPublishAt));
     setBodyImageUrl('');
     setBodyImageAlt('');
@@ -225,7 +255,7 @@ export default function ArticlesPage() {
         queueCanvaCover: !art.coverImageUrl,
       });
       showToast({
-        message: `Added ${res.uploadedGraphsCount} SVG/PNG visual(s) to "${art.title}" via ${res.provider}${res.queuedCanvaCover ? ' + queued 16:9 Canva cover' : ''}.`,
+        message: `Added ${res.motionVisuals.length} animated visual(s) to "${art.title}" via ${res.provider}${res.queuedCanvaCover ? ' + queued 16:9 Canva cover' : ''}.`,
       });
     } catch (err) {
       setPubErr(err instanceof Error ? err.message : 'Failed to generate plugin visuals.');
@@ -248,9 +278,8 @@ export default function ArticlesPage() {
         markdown,
       });
       setMarkdown(res.markdown);
-      setCliMsg(
-        `Added ${res.uploadedGraphsCount} plugin SVG->PNG diagram(s)/graph(s) (${res.provider}). Save changes when ready.`,
-      );
+      setMotionVisuals((prev) => [...prev.filter((v) => res.markdown.includes(v.gif)), ...res.motionVisuals]);
+      setCliMsg(`Added ${res.motionVisuals.length} animated visual(s) (${res.provider}). Save changes when ready.`);
     } catch (err) {
       setCliMsg(err instanceof Error ? err.message : 'Failed to generate SVG/graph visuals.');
     } finally {
@@ -269,6 +298,7 @@ export default function ArticlesPage() {
       const res = await queueArticleCanvaCover(brand.id, {
         title: cleanTitle,
         targetKeyword: targetKeyword.trim() || cleanTitle,
+        ...(editingArticleId ? { articleId: editingArticleId } : {}),
       });
       showToast({
         message: res.queued
@@ -359,6 +389,7 @@ export default function ArticlesPage() {
         coverImageUrl: cleanCover || undefined,
         ...(scheduledPublishAt ? { scheduledPublishAt } : {}),
         markdown: markdown.trim() || `# ${title.trim()}\n\nUpdated guide for ${brand.name}.`,
+        motionVisuals: motionVisuals.filter((v) => markdown.includes(v.gif)),
       });
       showToast({ message: `Updated article "${title.trim()}" & visuals.` });
       setEditingArticleId(null);
@@ -376,16 +407,51 @@ export default function ArticlesPage() {
       ...(cleanCover ? { coverImageUrl: cleanCover } : {}),
       ...(scheduledPublishAt ? { scheduledPublishAt } : {}),
       markdown: markdown.trim() || `# ${title.trim()}\n\nProposed draft for ${brand.name}.`,
+      ...(motionVisuals.length ? { motionVisuals: motionVisuals.filter((v) => markdown.includes(v.gif)) } : {}),
       status: 'proposed',
       rulebookVersion: brand.creative.rulebook.version,
     });
     showToast({ message: `Submitted article "${title.trim()}" for review.` });
+    setMotionVisuals([]);
     setTitle('');
     setTargetKeyword('');
     setCoverImageUrl('');
     setMarkdown('');
     setScheduledPublishAtLocal('');
     setEditorOpen(false);
+  }
+
+  // Fix 53: Approve refuses an article without its cover and 2 pictures; show why instead of a success toast.
+  function handleApproveArticle(art: BrandArticle) {
+    setPubErr(null);
+    try {
+      approveArticle(art.id);
+      showToast({ message: `Approved article "${art.title}".` });
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Failed to approve article.');
+    }
+  }
+
+  async function handleMakeCover(art: BrandArticle) {
+    setPubErr(null);
+    try {
+      const res = await queueArticleCanvaCover(art.brandId, {
+        title: art.title,
+        targetKeyword: art.targetKeyword || art.title,
+        articleId: art.id,
+      });
+      // Fix 53 part 6: away from the PC, with the PC on, the PC claims the cover itself from the queue.
+      if (pcRoute(cliBridgeOnline, pcOnline).route === 'queue') {
+        await queuePcJob(art.brandId, 'cover', { articleId: art.id, title: art.title });
+      }
+      showToast({
+        message: res.queued
+          ? `Queued the Canva cover for "${art.title}".`
+          : `The Canva cover for "${art.title}" is already queued.`,
+      });
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Failed to queue Canva cover.');
+    }
   }
 
   async function handlePublishArticle(articleId: string) {
@@ -398,6 +464,19 @@ export default function ArticlesPage() {
       setPubErr(err instanceof Error ? err.message : 'Failed to publish article.');
     } finally {
       setPublishingArticleId(null);
+    }
+  }
+
+  async function handleCheckLive(articleId: string) {
+    setLiveCheckingId(articleId);
+    setPubErr(null);
+    try {
+      const res = await checkArticleLive(articleId);
+      showToast({ message: res.message });
+    } catch (err) {
+      setPubErr(err instanceof Error ? err.message : 'Live check failed.');
+    } finally {
+      setLiveCheckingId(null);
     }
   }
 
@@ -469,12 +548,14 @@ export default function ArticlesPage() {
     const tracked = buildUtmUrl(baseLink, { brandSlug: b.slug, postId: art.id, platform: 'linkedin' });
     const summary = buildArticleSyndicationKit(art, b, 'linkedin').summary;
     const pinEnabled = Boolean(art.coverImageUrl && b.autoQueueArticlePinterest !== false);
+    // Fix 46: Instagram and Pinterest need a picture, so without the cover the teaser goes to LinkedIn and Facebook only.
+    const teaserPlatforms = articleTeaserPlatforms(Boolean(art.coverImageUrl), pinEnabled);
     createPost({
       brandId: b.id,
       title: `Article Teaser: ${art.title}`,
       format: 'feed',
       status: 'pending',
-      platforms: pinEnabled ? ['linkedin', 'facebook', 'instagram', 'pinterest'] : ['linkedin', 'facebook', 'instagram'],
+      platforms: teaserPlatforms,
       url: tracked,
       searchKeyword: art.targetKeyword,
       ...(art.coverImageUrl ? { imageAltTexts: [`${art.title} — ${art.targetKeyword}`] } : {}),
@@ -492,21 +573,11 @@ export default function ArticlesPage() {
       rulebookVersion: b.creative.rulebook.version,
       isAiGeneratedImage: false,
     });
-    showToast({ message: `Added social teaser${pinEnabled ? ' + Pinterest Pin' : ''} for "${art.title}" to Approvals.` });
-  }
-
-  async function handleGenerateDailyArticle() {
-    if (!brand) return;
-    setDailyBusy(true);
-    setPubErr(null);
-    try {
-      const res = await generateDailyArticle(brand.id);
-      showToast({ message: res.message });
-    } catch (err) {
-      setPubErr(err instanceof Error ? err.message : 'Daily article generation failed.');
-    } finally {
-      setDailyBusy(false);
-    }
+    showToast({
+      message: `Added social teaser${pinEnabled ? ' + Pinterest Pin' : ''} for "${art.title}" to Approvals.${
+        art.coverImageUrl ? '' : ' LinkedIn and Facebook only: add a cover for Instagram.'
+      }`,
+    });
   }
 
   async function handleGenerateDailyCliArticle() {
@@ -522,8 +593,8 @@ export default function ArticlesPage() {
                 ? 'How New AI Tools Help Students Learn Coding & Python Faster'
                 : 'New AI Tools Every Student & Working Professional in Surat Should Learn',
             ];
-      const usedSlugs = new Set(scoped.map((a) => a.slug));
-      const topic = topicPool.find((t) => !usedSlugs.has(toSlug(t))) || topicPool[0];
+      // Fix 46: compare titles, so a dated "-YYYYMMDD" slug never hides a topic already written.
+      const topic = unusedTopicByTitle(topicPool, scoped);
       const drafted = await draftArticleWithCliVisuals(brand.id, {
         title: topic,
         kind: 'career roadmap',
@@ -542,6 +613,7 @@ export default function ArticlesPage() {
         secondaryKeywords: drafted.secondaryKeywords,
         researchSources: brand.website ? [{ url: brand.website, quote: `${brand.name} reference` }] : [],
         markdown: drafted.markdown,
+        ...(drafted.motionVisuals.length ? { motionVisuals: drafted.motionVisuals } : {}),
         status: 'proposed',
         scheduledPublishAt: slotIso,
         rulebookVersion: brand.creative.rulebook.version,
@@ -655,15 +727,6 @@ export default function ArticlesPage() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={dailyBusy}
-              onClick={() => void handleGenerateDailyArticle()}
-              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
-            >
-              <CalendarClock className="h-3.5 w-3.5" />
-              {dailyBusy ? 'Generating…' : "Generate Today's Scheduled Article"}
-            </button>
-            <button
-              type="button"
               disabled={dailyBusy || !cliBridgeOnline}
               onClick={() => void handleGenerateDailyCliArticle()}
               className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-45"
@@ -682,6 +745,8 @@ export default function ArticlesPage() {
                   <Share2 className="h-3.5 w-3.5 text-teal-700" />
                   {crosspostBusy === 'github' ? 'Dispatching…' : 'Run GitHub Cross-Post'}
                 </button>
+                {brand.websiteCms.type === 'nerdit_firestore' && (
+                <>
                 <button
                   type="button"
                   disabled={crosspostBusy === 'local' || !cliBridgeOnline}
@@ -693,7 +758,7 @@ export default function ArticlesPage() {
                   {crosspostBusy === 'local' ? 'Starting…' : cliBridgeOnline ? 'Run Local Poster' : 'Local Poster (Offline)'}
                 </button>
                 <label
-                  title="When enabled and Local CLI Bridge is running, publishing any article automatically launches Local Poster"
+                  title="When on and the Local CLI Bridge is running, the Local Poster starts once a NerdIT article is live"
                   className={`inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
                     autoRunLocalPosterOnPublish
                       ? 'border-teal-300 bg-teal-50 text-teal-900'
@@ -705,8 +770,10 @@ export default function ArticlesPage() {
                     checked={autoRunLocalPosterOnPublish}
                     onChange={(e) => setAutoRunLocalPosterOnPublish(e.target.checked)}
                   />
-                  Auto on publish
+                  Auto when live
                 </label>
+                </>
+                )}
               </>
             )}
           </div>
@@ -719,6 +786,20 @@ export default function ArticlesPage() {
           const artBrand = visibleBrands.find((b) => b.id === art.brandId);
           const linkEntry = backlinkInput[art.id] ?? { target: artBrand?.articleTargets[0] ?? 'medium', url: '' };
           const embeddedCount = extractMarkdownImages(art.markdown).length;
+          // Fix 44: copies, teasers and backlinks use the article's URL, so they wait until it is live.
+          const isLive = art.status === 'published_site' || art.status === 'syndicated';
+          // Fix 53: cover + at least 2 animated pictures before approve/publish.
+          const picturesReady = articlePicturesReady(art);
+          const motionCount = articleMotionCount(art);
+          // Fix 53 part 5: its cover job found Canva not connected; it is made once Canva is signed in.
+          const coverWaitingForCanva =
+            !art.coverImageUrl &&
+            designRequests.some(
+              (r) => r.status === 'waiting_for_canva' && r.kind === 'article_cover' && r.articleId === art.id,
+            );
+          const editableCopies = Object.entries(art.syndicationMeta ?? {}).filter(
+            ([t, e]) => e?.status === 'posted' && Boolean(e.externalId) && UPDATABLE_TARGETS.includes(t as ArticleSyndicationTarget),
+          ).length;
           return (
             <div key={art.id} className="rounded-3xl border border-stone-200 bg-white p-6 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-4">
@@ -740,8 +821,12 @@ export default function ArticlesPage() {
                       {artBrand && <BrandAvatar brand={artBrand} size="sm" />}
                       {artBrand && <span className="text-xs font-extrabold text-slate-700">{artBrand.name}</span>}
                       <span className="rounded-full bg-teal-50 px-3 py-0.5 text-xs font-bold text-teal-800">{art.kind}</span>
-                      <span className="rounded-full bg-sky-100 px-3 py-0.5 text-xs font-bold capitalize text-sky-900">
-                        {art.status.replace(/_/g, ' ')}
+                      <span
+                        className={`rounded-full px-3 py-0.5 text-xs font-bold capitalize ${
+                          art.status === 'waiting_live' ? 'bg-amber-100 text-amber-900' : 'bg-sky-100 text-sky-900'
+                        }`}
+                      >
+                        {art.status === 'waiting_live' ? 'Waiting to go live' : art.status.replace(/_/g, ' ')}
                       </span>
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
@@ -750,6 +835,16 @@ export default function ArticlesPage() {
                       >
                         {art.coverImageUrl ? 'Cover ✓' : 'Cover missing'} · {embeddedCount} body img
                       </span>
+                      {!picturesReady && !isLive && art.status !== 'waiting_live' && (
+                        <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
+                          Waiting for pictures
+                        </span>
+                      )}
+                      {coverWaitingForCanva && (
+                        <span className="rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-bold text-violet-900">
+                          Waiting for Canva
+                        </span>
+                      )}
                       {art.needsWriting && (
                         <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-900">
                           Too short · Needs writing
@@ -774,6 +869,17 @@ export default function ArticlesPage() {
                         <Globe className="h-4 w-4" /> Canonical: {art.canonicalUrl}
                       </p>
                     )}
+                    {art.status === 'waiting_live' && (
+                      <p className="text-xs font-medium text-amber-800">
+                        {artBrand?.websiteCms.type === 'nerdit_firestore'
+                          ? 'Publish it in the NERDIT admin. Copies start when the page is live.'
+                          : 'The website is updating. Copies start when the page is live.'}
+                        {art.liveCheckResult ? ` Last check: ${art.liveCheckResult}` : ''}
+                        {art.liveCheckedAt
+                          ? ` (${new Date(art.liveCheckedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })} IST)`
+                          : ''}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -794,7 +900,7 @@ export default function ArticlesPage() {
                       <Edit3 className="h-4 w-4" /> Edit &amp; images
                     </button>
                   )}
-                  {can('propose_draft', art.brandId) && cliBridgeOnline && embeddedCount === 0 && (
+                  {can('propose_draft', art.brandId) && cliBridgeOnline && motionCount < MIN_ARTICLE_VISUALS && (
                     <button
                       type="button"
                       disabled={illustratingId === art.id}
@@ -802,16 +908,32 @@ export default function ArticlesPage() {
                       className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 px-3.5 py-2 text-sm font-bold text-teal-900 hover:bg-teal-100 disabled:opacity-50"
                     >
                       <Wand2 className="h-4 w-4 text-teal-700" />
-                      {illustratingId === art.id ? 'Drawing…' : '+ Graphs (Plugin)'}
+                      {illustratingId === art.id ? 'Drawing…' : 'Make pictures'}
                     </button>
+                  )}
+                  {can('propose_draft', art.brandId) && !art.coverImageUrl && !isLive && (
+                    coverJobNeeded(art, designRequests) ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleMakeCover(art)}
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-sm font-bold text-amber-900 hover:bg-amber-100"
+                      >
+                        <ImagePlus className="h-4 w-4" /> Make cover
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-sm font-bold text-stone-500"
+                      >
+                        <ImagePlus className="h-4 w-4" /> Cover queued
+                      </button>
+                    )
                   )}
                   {can('publish_article', art.brandId) && (art.status === 'draft' || art.status === 'proposed') && (
                     <button
                       type="button"
-                      onClick={() => {
-                        approveArticle(art.id);
-                        showToast({ message: `Approved article "${art.title}".` });
-                      }}
+                      onClick={() => handleApproveArticle(art)}
                       className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-bold text-white"
                     >
                       <Check className="h-4 w-4" /> Approve
@@ -819,8 +941,8 @@ export default function ArticlesPage() {
                   )}
                   {can('publish_article', art.brandId) &&
                     artBrand?.websiteCms.type !== 'none' &&
-                    art.status !== 'published_site' &&
-                    art.status !== 'syndicated' && (
+                    !isLive &&
+                    art.status !== 'waiting_live' && (
                       <button
                         type="button"
                         disabled={publishingArticleId === art.id}
@@ -835,6 +957,17 @@ export default function ArticlesPage() {
                             : 'Publish to website'}
                       </button>
                     )}
+                  {can('publish_article', art.brandId) && art.status === 'waiting_live' && (
+                    <button
+                      type="button"
+                      disabled={liveCheckingId === art.id}
+                      onClick={() => void handleCheckLive(art.id)}
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-sm font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+                    >
+                      <RefreshCw className="h-4 w-4" />
+                      {liveCheckingId === art.id ? 'Checking…' : 'Check if live'}
+                    </button>
+                  )}
                   {can('publish_article', art.brandId) && (
                     <button
                       type="button"
@@ -853,8 +986,23 @@ export default function ArticlesPage() {
                   <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
                     Auto Cross-Post &amp; Backlinks
                   </p>
-                  {can('publish_article', art.brandId) && (
+                  {!isLive && (
+                    <p className="text-xs font-medium text-slate-500">Copies start after the article is live on the website.</p>
+                  )}
+                  {can('publish_article', art.brandId) && isLive && (
                     <div className="flex flex-wrap items-center gap-2">
+                      {editableCopies > 0 && (
+                        <button
+                          type="button"
+                          disabled={syndicatingKey === `${art.id}:all`}
+                          onClick={() => void handleSyndicate(art.id, 'all', true)}
+                          title="Edit every copy Brand Studio posted, in place, with the article's current text"
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-bold text-teal-900 hover:bg-teal-100 disabled:opacity-50"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          {syndicatingKey === `${art.id}:all` ? 'Updating…' : `Update all copies (${editableCopies})`}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={syndicatingKey === `${art.id}:all`}
@@ -864,7 +1012,7 @@ export default function ArticlesPage() {
                         <Send className="h-3.5 w-3.5" />
                         {syndicatingKey === `${art.id}:all` ? 'Cross-posting…' : 'Cross-post all API sites'}
                       </button>
-                      {(art.status === 'published_site' || art.status === 'syndicated') && (
+                      {isLive && (
                         <>
                           <button
                             type="button"
@@ -903,27 +1051,30 @@ export default function ArticlesPage() {
                   {filterSupportedArticleTargets([
                     ...(artBrand?.articleTargets ?? []),
                     ...(Object.keys(art.syndicationLinks ?? {}) as ArticleSyndicationTarget[]),
-                  ]).map((t) => {
+                  ])
+                    // Fix 26: only the sites this brand is offered; a copy already posted elsewhere keeps its row.
+                    .filter((t) => (artBrand ? articleSitesFor(artBrand).includes(t) : true) || Boolean(art.syndicationLinks?.[t]))
+                    .map((t) => {
                     const meta = ARTICLE_SYNDICATION_META[t];
                     const liveUrl = art.syndicationLinks?.[t];
                     const siteMeta = art.syndicationMeta?.[t];
                     const siteStats = siteMeta?.stats;
-                    const siteFailed = !liveUrl && siteMeta?.status === 'failed';
+                    // Medium with no API key is posted with Medium Import: shown as that, never as Failed.
+                    const useMediumImport = !liveUrl && mediumImportOnly(t, siteMeta);
+                    const siteFailed = !liveUrl && siteMeta?.status === 'failed' && !useMediumImport;
                     const sitePendingLocal = !liveUrl && siteMeta?.status === 'pending_local_chrome';
+                    const sitePosting = !liveUrl && siteMeta?.status === 'posting';
                     const socialConnected =
                       (t === 'linkedin' || t === 'pinterest') &&
                       Boolean(connections[art.brandId]?.some((c) => c.platform === t && c.connected));
                     const apiConfigured =
                       Boolean(artBrand?.syndicationTargets?.[t]?.configured) ||
-                      socialConnected ||
-                      t === 'telegraph';
+                      socialConnected;
                     const ghConfigured =
                       (t === 'hashnode' || t === 'gist') && Boolean(artBrand?.githubActionsRepo);
                     const rowBusy = syndicatingKey === `${art.id}:${t}`;
                     const canUpdateInPlace = Boolean(
-                      liveUrl &&
-                        apiConfigured &&
-                        ['hashnode', 'devto', 'wordpress', 'blogger', 'tumblr', 'telegraph', 'gist'].includes(t),
+                      liveUrl && apiConfigured && siteMeta?.externalId && UPDATABLE_TARGETS.includes(t),
                     );
                     const statsChips = [
                       typeof siteStats?.views === 'number' ? `${siteStats.views} views` : '',
@@ -945,7 +1096,7 @@ export default function ArticlesPage() {
                                   ? 'bg-emerald-100 text-emerald-800'
                                   : siteFailed
                                     ? 'bg-rose-100 text-rose-800'
-                                    : sitePendingLocal
+                                    : sitePosting || sitePendingLocal || useMediumImport
                                       ? 'bg-amber-100 text-amber-800'
                                       : apiConfigured
                                         ? 'bg-teal-100 text-teal-800'
@@ -956,9 +1107,13 @@ export default function ArticlesPage() {
                             >
                               {liveUrl
                                 ? '✓ Posted'
-                                : siteFailed
+                                : useMediumImport
+                                  ? 'Use Medium Import'
+                                  : siteFailed
                                   ? 'Failed'
-                                  : sitePendingLocal
+                                  : sitePosting
+                                    ? 'Posting…'
+                                    : sitePendingLocal
                                     ? 'Local Chrome'
                                     : apiConfigured
                                       ? 'API Ready'
@@ -972,7 +1127,7 @@ export default function ArticlesPage() {
                               {statsChips.join(' · ')}
                             </p>
                           )}
-                          {siteFailed && siteMeta?.error && (
+                          {(siteFailed || liveUrl) && siteMeta?.error && (
                             <p className="mt-0.5 truncate text-[10px] font-medium text-rose-700" title={siteMeta.error}>
                               {siteMeta.error}
                             </p>
@@ -1001,7 +1156,9 @@ export default function ArticlesPage() {
                               )}
                             </>
                           ) : (
-                            can('publish_article', art.brandId) && (
+                            can('publish_article', art.brandId) &&
+                            isLive &&
+                            !sitePosting && (
                               <>
                                 {apiConfigured && (
                                   <button
@@ -1030,7 +1187,7 @@ export default function ArticlesPage() {
                   })}
                 </div>
 
-                {can('publish_article', art.brandId) && (
+                {can('publish_article', art.brandId) && isLive && (
                   <div className="flex flex-wrap items-center gap-2.5 text-xs">
                     <InfoTip helpId="articles.syndication" label="Syndicated backlink log" visible={showHelpIcons} />
                     <select
@@ -1128,7 +1285,7 @@ export default function ArticlesPage() {
             </button>
             <button
               type="button"
-              disabled={cliBusy || !cliBridgeOnline}
+              disabled={cliBusy}
               onClick={() => void draftArticleViaCli()}
               className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-stone-50 disabled:opacity-45"
             >
@@ -1339,10 +1496,7 @@ export default function ArticlesPage() {
           brand={visibleBrands.find((b) => b.id === previewArticle.brandId) ?? brand}
           canApproveOrPublish={can('publish_article', previewArticle.brandId)}
           publishing={publishingArticleId === previewArticle.id}
-          onApprove={() => {
-            approveArticle(previewArticle.id);
-            showToast({ message: `Approved article "${previewArticle.title}".` });
-          }}
+          onApprove={() => handleApproveArticle(previewArticle)}
           onPublish={() => void handlePublishArticle(previewArticle.id)}
           onEditVisuals={
             previewArticle.id === 'draft-preview' || !can('propose_draft', previewArticle.brandId)

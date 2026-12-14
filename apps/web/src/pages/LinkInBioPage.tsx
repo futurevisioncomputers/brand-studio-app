@@ -38,6 +38,7 @@ export default function LinkInBioPage() {
     showHelpIcons,
     showToast,
     updateBrand,
+    saveBrandPatch,
     createTrackedLink,
     toggleTrackedLinkInBio,
     recordTrackedClick,
@@ -76,6 +77,25 @@ export default function LinkInBioPage() {
     setCtaLabel(brand.linkInBio.whatsappCtaLabel);
     setItems(brand.linkInBio.items);
   }, [brand?.id]);
+
+  // Fix 54: the other fields save with "Save bio page"; an unsaved change is shown, and closing the tab warns.
+  const unsaved = Boolean(
+    brand &&
+      (whatsappNumber !== (brand.whatsappNumber ?? '') ||
+        headline !== brand.linkInBio.headline ||
+        bioText !== brand.linkInBio.bio ||
+        ctaLabel !== brand.linkInBio.whatsappCtaLabel ||
+        JSON.stringify(items) !== JSON.stringify(brand.linkInBio.items)),
+  );
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [unsaved]);
 
   if (!brand) return null;
 
@@ -121,6 +141,21 @@ export default function LinkInBioPage() {
     setNewItemTag('');
     setNewItemPrice('');
     setNewItemAction('');
+  }
+
+  // Fix 54: the live switch saves the moment it changes; a failed save turns it back and says why.
+  async function changePublished(next: boolean) {
+    if (!canEditMiniSite) return;
+    setPublished(next);
+    try {
+      await saveBrandPatch(brand.id, { linkInBio: { ...brand.linkInBio, published: next } });
+      showToast({
+        message: next ? `Page is live at ${publicPath}.` : `Page hidden: ${publicPath} shows Page Not Found.`,
+      });
+    } catch (err) {
+      setPublished(!next);
+      showToast({ message: `Could not save the page switch: ${err instanceof Error ? err.message : 'unknown error'}` });
+    }
   }
 
   function saveMiniSite(e: React.FormEvent) {
@@ -215,7 +250,7 @@ export default function LinkInBioPage() {
                   title={published ? 'Page is live' : 'Page is hidden'}
                   description="Controls whether visitors opening your bio link can view the mini-site."
                   checked={published}
-                  onChange={setPublished}
+                  onChange={(next) => void changePublished(next)}
                   onSummary={`Publicly live at ${publicPath} with cards and enquiry form.`}
                   offSummary={`Hidden draft — ${publicPath} shows Page Not Found.`}
                 />
@@ -323,6 +358,11 @@ export default function LinkInBioPage() {
                   </div>
                 </div>
 
+                {unsaved && (
+                  <p role="status" className="rounded-xl bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900">
+                    Unsaved changes: press "Save bio page" to keep them.
+                  </p>
+                )}
                 <button
                   type="submit"
                   className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-teal-800"

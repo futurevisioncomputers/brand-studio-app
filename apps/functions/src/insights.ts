@@ -11,6 +11,13 @@ import type {
 } from '@brand-studio/shared';
 import type { SecretPayload } from './brandService';
 import { FACEBOOK_GRAPH, instagramApiBase, type FetchLike } from './livePublisher';
+import { HttpError } from './auth';
+
+/** Fix 28: one SMTP connection reused for a whole newsletter chunk. */
+export interface MailTransportLike {
+  sendMail(options: Record<string, unknown>): Promise<unknown>;
+  close?: () => void;
+}
 
 export interface ReportEmailSecret {
   mode: 'godaddy_smtp' | 'resend' | 'webhook';
@@ -439,9 +446,51 @@ export interface GenericEmailMessage {
 }
 
 export interface EmailDeliveryResult {
-  status: 'not_configured' | 'sent' | 'failed';
+  /** capped (fix 31): the brand's daily mail limit was reached, so nothing was sent. */
+  status: 'not_configured' | 'sent' | 'failed' | 'capped';
   sentTo: string[];
   error?: string;
+}
+
+/**
+ * Fix 31: reports, alerts and newsletters share one mailbox (GoDaddy blocks a mailbox that sends too much in a day),
+ * so each brand has a daily total across all its mail. `mailConfig.dailyCap` overrides the default.
+ */
+export const DEFAULT_DAILY_MAIL_CAP = 200;
+
+/**
+ * Takes up to `n` mails from the brand's count for today and returns how many it may send:
+ * all `n` or none when `allOrNothing`, otherwise whatever is left (0 when the cap is reached).
+ */
+export type MailQuota = (n: number, allOrNothing: boolean) => Promise<number>;
+
+/** One step of the daily count: a new IST day starts at 0. The Firestore transaction stores `next`. */
+export function mailUsageStep(
+  prev: { day: string; count: number } | undefined,
+  day: string,
+  n: number,
+  cap: number,
+  allOrNothing: boolean,
+): { granted: number; next: { day: string; count: number } } {
+  const used = prev && prev.day === day ? Math.max(0, Number(prev.count) || 0) : 0;
+  const left = Math.max(0, cap - used);
+  const want = Math.max(0, Math.floor(n));
+  const granted = allOrNothing ? (want <= left ? want : 0) : Math.min(want, left);
+  return { granted, next: { day, count: used + granted } };
+}
+
+/** The "Most mails a day" setting: a whole number 1-5000; anything else keeps the saved value. */
+export function parseDailyMailCap(raw: unknown, prev: number | undefined): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return prev;
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n)) return prev;
+  if (n < 1) return undefined;
+  return Math.min(n, 5000);
+}
+
+export function dailyMailCapFor(brand: Pick<BrandProfile, 'mailConfig'>): number {
+  const cap = Number(brand.mailConfig?.dailyCap);
+  return Number.isFinite(cap) && cap > 0 ? Math.floor(cap) : DEFAULT_DAILY_MAIL_CAP;
 }
 
 /** Sends an email via GoDaddy Domain SMTP (`smtpout.secureserver.net:465`), Resend API, or HTTPS Webhook. */
@@ -449,6 +498,11 @@ export async function sendConfiguredEmail(
   msg: GenericEmailMessage,
   config: ReportEmailSecret | null,
   f: FetchLike = fetch,
+  /**
+   * `quota` is required (fix 31), so every sender decides: the brand's daily count, or null where the
+   * count was already taken (a newsletter chunk) or no brand mailbox is involved.
+   */
+  opts: { transport?: MailTransportLike; quota: MailQuota | null },
 ): Promise<EmailDeliveryResult> {
   const validRecipients = msg.to
     .map((e) => e.trim())
@@ -456,6 +510,17 @@ export async function sendConfiguredEmail(
 
   if (!validRecipients.length || !config) {
     return { status: 'not_configured', sentTo: [] };
+  }
+
+  if (opts.quota) {
+    const granted = await opts.quota(validRecipients.length, true);
+    if (granted < validRecipients.length) {
+      return {
+        status: 'capped',
+        sentTo: [],
+        error: `Daily mail limit reached for ${msg.brandName || msg.brandId || 'this brand'}; this mail was not sent.`,
+      };
+    }
   }
 
   const fromEmail = (config.fromEmail || config.smtpUser || 'info@futurevisioncomputers.com').trim();
@@ -470,12 +535,14 @@ export async function sendConfiguredEmail(
       return { status: 'not_configured', sentTo: [] };
     }
     try {
-      const transporter = nodemailer.createTransport({
-        host,
-        port,
-        secure: port === 465,
-        auth: { user, pass },
-      });
+      const transporter: MailTransportLike =
+        opts.transport ??
+        nodemailer.createTransport({
+          host,
+          port,
+          secure: port === 465,
+          auth: { user, pass },
+        });
       await transporter.sendMail({
         from: fromHeader,
         to: validRecipients.join(', '),
@@ -567,6 +634,8 @@ export async function deliverReportEmail(
   snapshot: ReportSnapshot,
   recipients: readonly string[],
   config: ReportEmailSecret | null,
+  /** Fix 31: the brand's daily mail count (null: not counted). */
+  quota: MailQuota | null,
   f: FetchLike = fetch,
 ): Promise<EmailDeliveryResult> {
   return sendConfiguredEmail(
@@ -580,13 +649,14 @@ export async function deliverReportEmail(
     },
     config,
     f,
+    { quota },
   );
 }
 
 export interface ArticleCrossPostSiteRow {
   target: string;
   label: string;
-  status: 'posted' | 'failed' | 'pending_local_chrome' | 'manual_only' | 'skipped' | 'website';
+  status: 'posted' | 'posting' | 'failed' | 'pending_local_chrome' | 'manual_only' | 'skipped' | 'website';
   url?: string;
   views?: number;
   likes?: number;
@@ -638,6 +708,32 @@ export function renderApprovalReminderEmailHtml(
 }
 
 /** Sends unapproved article/post reminder email to configured brand recipients. */
+/** A short plain alert to the brand's owner mail (fix 53: offline CLI Bridge). */
+export async function deliverOwnerAlertEmail(
+  brand: BrandProfile,
+  recipients: readonly string[],
+  config: ReportEmailSecret | null,
+  alert: { subject: string; lines: readonly string[] },
+  /** Fix 31: the brand's daily mail count (null: not counted). */
+  quota: MailQuota | null,
+  f: FetchLike = fetch,
+): Promise<EmailDeliveryResult> {
+  const body = alert.lines.map((l) => `<p style="margin:0 0 10px;">${escapeHtml(l)}</p>`).join('');
+  return sendConfiguredEmail(
+    {
+      brandId: brand.id,
+      brandName: brand.name,
+      to: recipients,
+      subject: alert.subject,
+      html: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#0f172a;padding:20px;">${body}</div>`,
+      text: alert.lines.join('\n'),
+    },
+    config,
+    f,
+    { quota },
+  );
+}
+
 export async function deliverApprovalReminderEmail(
   brand: BrandProfile,
   recipients: readonly string[],
@@ -647,6 +743,8 @@ export async function deliverApprovalReminderEmail(
     unapprovedPosts: ReadonlyArray<{ title: string; format: string; scheduledAt?: string }>;
     appUrl?: string;
   },
+  /** Fix 31: the brand's daily mail count (null: not counted). */
+  quota: MailQuota | null,
   f: FetchLike = fetch,
 ): Promise<EmailDeliveryResult> {
   const count = opts.unapprovedArticles.length + opts.unapprovedPosts.length;
@@ -660,6 +758,7 @@ export async function deliverApprovalReminderEmail(
     },
     config,
     f,
+    { quota },
   );
 }
 
@@ -716,6 +815,8 @@ export async function deliverArticleCrossPostReportEmail(
   rows: readonly ArticleCrossPostSiteRow[],
   recipients: readonly string[],
   config: ReportEmailSecret | null,
+  /** Fix 31: the brand's daily mail count (null: not counted). */
+  quota: MailQuota | null,
   f: FetchLike = fetch,
 ): Promise<EmailDeliveryResult> {
   return sendConfiguredEmail(
@@ -728,6 +829,7 @@ export async function deliverArticleCrossPostReportEmail(
     },
     config,
     f,
+    { quota },
   );
 }
 
@@ -804,7 +906,43 @@ function escapeSyndicationHtmlSafe(url: string): string {
   return String(url || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }
 
-/** Sends a newsletter campaign to active subscribers individually so each gets a personal unsubscribe link & header. */
+/** Fix 28: newsletter mails sent per run (request or scheduler), well inside the function time limit. */
+export const NEWSLETTER_CHUNK = 50;
+
+/** Fix 28: one pooled SMTP connection for a chunk (GoDaddy SMTP only; other modes send by HTTP). */
+export function createPooledSmtpTransport(config: ReportEmailSecret | null): MailTransportLike | null {
+  if (!config || config.mode !== 'godaddy_smtp') return null;
+  const user = (config.smtpUser || config.fromEmail || '').trim();
+  const pass = (config.smtpPass || config.apiKey || '').trim();
+  if (!user || !pass) return null;
+  const port = Number(config.smtpPort) || 465;
+  return nodemailer.createTransport({
+    host: (config.smtpHost || 'smtpout.secureserver.net').trim(),
+    port,
+    secure: port === 465,
+    auth: { user, pass },
+    pool: true,
+    maxConnections: 1,
+    maxMessages: NEWSLETTER_CHUNK,
+  });
+}
+
+/** Fix 30: an import is saved only with the owner's tick that these people agreed to get the brand's email. */
+export function subscriberConsentFields(
+  body: { consent?: unknown } | undefined,
+  uid: string,
+  nowIso: string,
+): { consentSource: 'import_confirmed'; consentAt: string; consentBy: string } {
+  if (body?.consent !== true) {
+    throw new HttpError(400, 'Tick "These people agreed to get email from this brand" before adding them.');
+  }
+  return { consentSource: 'import_confirmed', consentAt: nowIso, consentBy: uid };
+}
+
+/**
+ * Sends one chunk of a newsletter (fix 28): only subscribers not yet sent, each recorded as soon as it is sent
+ * (or failed), through one pooled connection. The scheduler sends the next chunk, so a stop never double-sends.
+ */
 export async function dispatchNewsletterToSubscribers(
   brand: BrandProfile,
   campaign: MailCampaign,
@@ -812,15 +950,28 @@ export async function dispatchNewsletterToSubscribers(
   config: ReportEmailSecret | null,
   unsubscribeBaseUrl: string,
   f: FetchLike = fetch,
-): Promise<{ sentCount: number; failedCount: number; errors: string[] }> {
-  const activeSubs = subscribers
-    .filter((s) => s.status === 'subscribed')
-    .slice(0, MAIL_CAMPAIGN_SEND_CAP);
+  opts: {
+    alreadySent?: ReadonlySet<string>;
+    recordSent?: (subId: string, status: 'sent' | 'failed') => Promise<void>;
+    chunkSize?: number;
+    transport?: MailTransportLike;
+    /** Fix 31: the brand's daily count; the chunk takes what is left today and the rest wait for tomorrow. */
+    quota: MailQuota | null;
+  },
+): Promise<{ sentCount: number; failedCount: number; errors: string[]; remaining: number; capped: boolean }> {
+  const pending = subscribers.filter((s) => s.status === 'subscribed' && !opts.alreadySent?.has(s.id));
+  const chunk = pending.slice(0, Math.min(opts.chunkSize ?? NEWSLETTER_CHUNK, MAIL_CAMPAIGN_SEND_CAP));
+  const granted = opts.quota && chunk.length > 0 ? await opts.quota(chunk.length, false) : chunk.length;
+  const activeSubs = chunk.slice(0, granted);
+  const capped = activeSubs.length < chunk.length;
+  if (activeSubs.length === 0) return { sentCount: 0, failedCount: 0, errors: [], remaining: pending.length, capped };
+  const transport = opts.transport ?? createPooledSmtpTransport(config) ?? undefined;
 
   let sentCount = 0;
   let failedCount = 0;
   const errors: string[] = [];
 
+  try {
   for (const sub of activeSubs) {
     const unsubUrl = `${unsubscribeBaseUrl}?brandId=${encodeURIComponent(brand.id)}&subId=${encodeURIComponent(sub.id)}&token=${encodeURIComponent(sub.unsubscribeToken)}`;
     const html = buildBrandedNewsletterHtml(brand, campaign, unsubUrl, config?.signatureHtml);
@@ -839,16 +990,23 @@ export async function dispatchNewsletterToSubscribers(
       },
       config,
       f,
+      // The chunk's count was taken above, so each mail does not take it again.
+      { ...(transport ? { transport } : {}), quota: null },
     );
     if (res.status === 'sent') {
       sentCount += 1;
+      await opts.recordSent?.(sub.id, 'sent');
     } else {
       failedCount += 1;
+      await opts.recordSent?.(sub.id, 'failed');
       if (res.error && errors.length < 5) errors.push(`${sub.email}: ${res.error}`);
     }
   }
+  } finally {
+    if (!opts.transport) transport?.close?.();
+  }
 
-  return { sentCount, failedCount, errors };
+  return { sentCount, failedCount, errors, remaining: pending.length - activeSubs.length, capped };
 }
 
 export const MAX_MONTHLY_REPORT_ATTEMPTS_PER_DAY = 3;

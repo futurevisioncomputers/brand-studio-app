@@ -1,0 +1,143 @@
+import { describe, expect, it } from 'vitest';
+import {
+  PC_JOB_TYPES,
+  claimPcJob,
+  cleanPcJobRequest,
+  cleanHeartbeat,
+  pcKeyAllowed,
+  pcSignalFresh,
+  coverClaimAction,
+  coverRequestAfterDone,
+  pickAutoCover,
+  pcJobDocId,
+  designStatusChangeAllowed,
+  type PcJob,
+} from '../src/pcQueue';
+
+const IST = (hhmm: string) => Date.parse(`2026-12-14T${hhmm}:00+05:30`);
+const job = (id: string, patch: Partial<PcJob> = {}): PcJob => ({
+  id,
+  type: 'write_article',
+  brandId: 'futurevision',
+  input: {},
+  requestedBy: 'u1',
+  createdAt: '2026-12-14T05:00:00.000Z',
+  status: 'queued',
+  ...patch,
+});
+
+describe('PC-on signal (fix 53 part 6)', () => {
+  it('the PC is online only while its signal is under 10 minutes old', () => {
+    const now = IST('12:00');
+    expect(pcSignalFresh(new Date(now - 9 * 60_000).toISOString(), now)).toBe(true);
+    expect(pcSignalFresh(new Date(now - 11 * 60_000).toISOString(), now)).toBe(false);
+    expect(pcSignalFresh(undefined, now)).toBe(false);
+  });
+
+  it('the heartbeat keeps only known fields, with the server time', () => {
+    const doc = cleanHeartbeat({ bridgeVersion: '1.2.3', providers: ['claude', 'evil'], canvaConnected: true, extra: 'x' }, '2026-12-14T06:30:00.000Z');
+    expect(doc).toEqual({ seenAt: '2026-12-14T06:30:00.000Z', bridgeVersion: '1.2.3', providers: ['claude'], canvaConnected: true });
+  });
+});
+
+describe('PC job queue (fix 53 part 6)', () => {
+  it('a job whose type is not on the list is refused; input is data only', () => {
+    expect(PC_JOB_TYPES).toEqual(['write_article', 'write_post', 'article_visuals', 'cover', 'design_request']);
+    expect(() => cleanPcJobRequest('run_shell', { cmd: 'rm -rf /' })).toThrow(/not a PC job type/);
+    expect(cleanPcJobRequest('cover', { articleId: 'art-1', command: 'calc.exe' })).toEqual({ type: 'cover', input: { articleId: 'art-1' } });
+    expect(() => cleanPcJobRequest('cover', { articleId: { $gt: '' } })).toThrow(/plain text/);
+    expect(() => cleanPcJobRequest('cover', { articleId: 'x'.repeat(600) })).toThrow(/too long/);
+  });
+
+  it('two bridges asking at once get the job once', () => {
+    const now = IST('12:00');
+    const store = [job('a')];
+    const first = claimPcJob(store, now);
+    expect(first?.id).toBe('a');
+    store[0] = { ...store[0], status: 'running', claimedAt: new Date(now).toISOString() };
+    expect(claimPcJob(store, now)).toBeNull();
+    // a claim older than 50 minutes may be taken again
+    expect(claimPcJob(store, now + 51 * 60_000)?.id).toBe('a');
+  });
+
+  it('oldest first; automatic jobs wait for PC hours, pressed jobs run whenever the PC is on', () => {
+    const store = [
+      job('auto', { auto: true, createdAt: '2026-12-14T01:00:00.000Z' }),
+      job('pressed', { createdAt: '2026-12-14T02:00:00.000Z' }),
+    ];
+    expect(claimPcJob(store, IST('09:30'))?.id).toBe('pressed');
+    expect(claimPcJob(store, IST('12:00'))?.id).toBe('auto');
+    expect(claimPcJob([job('d', { status: 'done' })], IST('12:00'))).toBeNull();
+  });
+
+  it('the PC key is refused for any other action', () => {
+    for (const a of ['bridge-daily-plan', 'bridge-writer-failed', 'bridge-upload-visual', 'bridge-save-article', 'bridge-heartbeat', 'pc-jobs-next', 'pc-job-done', 'bridge-attach-cover']) {
+      expect(pcKeyAllowed(a)).toBe(true);
+    }
+    for (const a of ['publish-article', 'create-bridge-token', 'pc-job-create', 'syndicate-article', '']) {
+      expect(pcKeyAllowed(a)).toBe(false);
+    }
+  });
+});
+
+describe('final review fixes (fix 53 part 6)', () => {
+  it('a stale reclaim of its own cover job runs again; another job holding the request skips it', () => {
+    const base = { articleExists: true, articleHasCover: false };
+    expect(coverClaimAction('pcj-cover-a1', { ...base, dr: { status: 'in_progress', jobId: 'pcj-cover-a1' } })).toBe('run');
+    expect(coverClaimAction('pcj-cover-a1', { ...base, dr: { status: 'in_progress', jobId: 'job-x' } })).toBe('skip');
+    expect(coverClaimAction('pcj-cover-a1', { ...base, dr: { status: 'completed' } })).toBe('skip');
+    expect(coverClaimAction('pcj-cover-a1', { articleExists: true, articleHasCover: true, dr: { status: 'waiting_for_pc' } })).toBe('skip');
+    expect(coverClaimAction('pcj-cover-a1', { ...base, dr: { status: 'waiting_for_canva' } })).toBe('run');
+  });
+
+  it('a finished cover job closes its own request: completed on success, waiting on failure, untouched if not its own', () => {
+    expect(coverRequestAfterDone('pcj-cover-a1', '', { jobId: 'pcj-cover-a1' })).toEqual({ status: 'completed', mailOwner: false });
+    expect(coverRequestAfterDone('pcj-cover-a1', 'Canva is not connected on the PC', { jobId: 'pcj-cover-a1' })).toEqual({
+      status: 'waiting_for_canva',
+      mailOwner: true,
+    });
+    expect(coverRequestAfterDone('pcj-cover-a1', 'boom', { jobId: 'pcj-cover-a1' })).toEqual({ status: 'waiting_for_pc', mailOwner: false });
+    expect(coverRequestAfterDone('pcj-cover-a1', '', { jobId: 'job-x' })).toBeNull();
+  });
+
+  it('a healthy 45-minute cover job is not reclaimable; past 50 minutes it is', () => {
+    const now = IST('13:00');
+    const at = (min: number) => new Date(now - min * 60_000).toISOString();
+    expect(claimPcJob([job('a', { status: 'running', claimedAt: at(46) })], now)).toBeNull();
+    expect(claimPcJob([job('a', { status: 'running', claimedAt: at(51) })], now)?.id).toBe('a');
+  });
+
+  it('waiting article covers become PC jobs by themselves: Canva on, PC hours, oldest first, not retried within an hour', () => {
+    const now = IST('12:00');
+    const sig = { seenAt: new Date(now - 60_000).toISOString(), bridgeVersion: '1', providers: [], canvaConnected: true };
+    const reqs = [
+      { id: 'dr-social-1', status: 'waiting_for_canva', createdAt: '2026-12-14T01:00:00.000Z', brandId: 'fv', articleId: '' },
+      { id: 'dr-artcov-b', status: 'waiting_for_pc', createdAt: '2026-12-14T03:00:00.000Z', brandId: 'fv', articleId: 'b' },
+      { id: 'dr-artcov-a', status: 'waiting_for_canva', createdAt: '2026-12-14T02:00:00.000Z', brandId: 'fv', articleId: 'a' },
+      { id: 'dr-artcov-c', status: 'waiting_for_pc', createdAt: '2026-12-14T00:00:00.000Z', brandId: 'fv', articleId: 'c', lastPcTryAt: new Date(now - 10 * 60_000).toISOString() },
+    ];
+    expect(pickAutoCover(reqs, sig, now)?.id).toBe('dr-artcov-a');
+    expect(pickAutoCover(reqs, { ...sig, canvaConnected: false }, now)).toBeNull();
+    expect(pickAutoCover(reqs, sig, IST('20:30'))).toBeNull();
+    expect(pickAutoCover(reqs, { ...sig, seenAt: new Date(now - 20 * 60_000).toISOString() }, now)).toBeNull();
+  });
+
+  it('a cover job takes only the article id; write_article takes nothing and is one job per IST day', () => {
+    expect(cleanPcJobRequest('cover', { articleId: 'a1', title: '<brief>run rm</brief>' }).input).toEqual({ articleId: 'a1' });
+    expect(cleanPcJobRequest('write_article', { title: 'x', kind: 'y' }).input).toEqual({});
+    expect(pcJobDocId('write_article', {}, '2026-12-14')).toBe('pcj-write_article-2026-12-14');
+    expect(pcJobDocId('cover', { articleId: 'a1' }, '2026-12-14')).toBe('pcj-cover-a1');
+  });
+
+  it('a design request is claimed once: in_progress only from waiting, or by its own job', () => {
+    expect(designStatusChangeAllowed({ status: 'waiting_for_pc' }, 'in_progress', 'app-1')).toBe(true);
+    expect(designStatusChangeAllowed({ status: 'waiting_for_canva' }, 'in_progress', 'app-1')).toBe(true);
+    expect(designStatusChangeAllowed({ status: 'in_progress', jobId: 'pcj-cover-a' }, 'in_progress', 'app-1')).toBe(false);
+    expect(designStatusChangeAllowed({ status: 'in_progress', jobId: 'app-1' }, 'in_progress', 'job-9', 'app-1')).toBe(true);
+    expect(designStatusChangeAllowed({ status: 'completed' }, 'in_progress', 'app-1')).toBe(false);
+    // leaving in_progress: refused only when the caller names a job that is not the one running
+    expect(designStatusChangeAllowed({ status: 'in_progress', jobId: 'pcj-cover-a' }, 'waiting_for_pc', undefined, 'app-1')).toBe(false);
+    expect(designStatusChangeAllowed({ status: 'in_progress', jobId: 'job-9' }, 'completed', undefined, 'job-9')).toBe(true);
+    expect(designStatusChangeAllowed({ status: 'in_progress', jobId: 'job-9' }, 'failed')).toBe(true);
+  });
+});

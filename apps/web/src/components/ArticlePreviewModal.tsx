@@ -358,6 +358,7 @@ export default function ArticlePreviewModal({
             )}
             {canApproveOrPublish &&
               brand.websiteCms.type !== 'none' &&
+              article.status !== 'waiting_live' &&
               article.status !== 'published_site' &&
               article.status !== 'syndicated' &&
               onPublish && (

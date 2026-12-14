@@ -97,6 +97,7 @@ export default function ComposerPage() {
     setActiveTab,
     showHelpIcons,
     showToast,
+    reportBridgeOffline,
   } = useStudio();
 
   const targetBrand = activeBrand ?? visibleBrands[0];
@@ -365,7 +366,12 @@ export default function ComposerPage() {
   }
 
   async function runCliBridgeDraft() {
-    if (!cliBridgeUrl || !cliBridgeOnline) return;
+    if (!cliBridgeUrl || !cliBridgeOnline) {
+      // Fix 53: say why nothing happens, and tell the owner (one mail per brand per day).
+      setCliStatusMsg("The CLI Bridge is offline. It starts by itself when the owner's PC is logged in; ask the owner to turn the PC on.");
+      if (targetBrand) void reportBridgeOffline(targetBrand.id, 'write a post with AI').catch(() => undefined);
+      return;
+    }
     setCliBusy(true);
     setCliStatusMsg('');
     try {
@@ -790,7 +796,7 @@ export default function ComposerPage() {
                   <span className="inline-flex items-center gap-0.5">
                     <button
                       type="button"
-                      disabled={cliBusy || !cliBridgeOnline}
+                      disabled={cliBusy}
                       onClick={runCliBridgeDraft}
                       className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-stone-50 disabled:opacity-45"
                     >

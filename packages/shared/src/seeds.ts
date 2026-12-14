@@ -599,7 +599,12 @@ export const SEED_ARTICLES: BrandArticle[] = [
     targetKeyword: 'FastAPI roadmap India',
     secondaryKeywords: ['Python backend projects', 'FastAPI vs Flask'],
     researchSources: [],
-    markdown: '# FastAPI Project Roadmap\n\nProposed draft awaiting Manager review.',
+    markdown:
+      '# FastAPI Project Roadmap\n\nProposed draft awaiting Manager review.\n\n## Your first API\n\n![A request flows through FastAPI](https://cdn.nerdit.in/motion/demo-fastapi-1.gif)\n\n## Project ladder\n\n![Four projects, one stage at a time](https://cdn.nerdit.in/motion/demo-fastapi-2.gif)',
+    motionVisuals: [
+      { gif: 'https://cdn.nerdit.in/motion/demo-fastapi-1.gif', png: 'https://cdn.nerdit.in/motion/demo-fastapi-1.png', style: 'journey', caption: 'A request flows through FastAPI' },
+      { gif: 'https://cdn.nerdit.in/motion/demo-fastapi-2.gif', png: 'https://cdn.nerdit.in/motion/demo-fastapi-2.png', style: 'bands', caption: 'Four projects, one stage at a time' },
+    ],
     status: 'proposed',
     rulebookVersion: 1,
     syndicationLinks: {},

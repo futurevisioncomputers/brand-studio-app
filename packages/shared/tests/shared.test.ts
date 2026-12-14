@@ -48,6 +48,10 @@ import {
   toSlug,
   validateArticleAgainstRulebook,
   validateSocialPost,
+  canvaWaitingMail,
+  coverJobNeeded,
+  nextCanvaWaitingJob,
+  type DesignRequest,
   type UserProfile,
 } from '../src/index';
 
@@ -794,5 +798,170 @@ describe('Phase 2 ROI & Growth Engine Helpers', () => {
     const htmlWithCodeAndLink = markdownToSafeHtml(codeAndLinksMd);
     expect(htmlWithCodeAndLink).toContain('<pre');
     expect(htmlWithCodeAndLink).toContain('<strong><a href="https://nerdit.in/course/flask-123/preview"');
+  });
+});
+
+describe('fix 52: each brand links only its own courses', () => {
+  const md = '# Python for data jobs\n\nLearn Python, data analytics and AI tools step by step for your first job.';
+  const linksOf = (out: string) => [...out.matchAll(/\]\((https?:\/\/[^)]+)\)/g)].map((m) => new URL(m[1]).host);
+
+  it('a Future Vision article links only futurevisioncomputers.com courses', () => {
+    const hosts = linksOf(injectRelatedCoursesMarkdown(md, 'futurevision', 'Python data analytics'));
+    expect(hosts.length).toBeGreaterThan(0);
+    expect(new Set(hosts)).toEqual(new Set(['futurevisioncomputers.com']));
+  });
+
+  it('a NerdIT article links only nerdit.in courses', () => {
+    const hosts = linksOf(injectRelatedCoursesMarkdown(md, 'nerdit', 'Python data analytics'));
+    expect(hosts.length).toBeGreaterThan(0);
+    expect(new Set(hosts)).toEqual(new Set(['nerdit.in']));
+  });
+
+  it('a brand with no course list gets no course block (never another brand\'s courses)', () => {
+    expect(injectRelatedCoursesMarkdown(md, 'akruti-sarees', 'Python data analytics')).toBe(md);
+  });
+});
+
+describe('article sites per brand (fix 26) and teasers (fix 46)', () => {
+  it('Telegraph and Medium are never offered; Dev.to, Hashnode and Gist only to tech brands', async () => {
+    const { articleSitesFor, articleTeaserPlatforms, unusedTopicByTitle } = await import('../src/syndication');
+    const nerdit = articleSitesFor({ id: 'nerdit' });
+    const fv = articleSitesFor({ id: 'futurevision' });
+    const akruti = articleSitesFor({ id: 'akruti-sarees' });
+    for (const list of [nerdit, fv, akruti]) {
+      expect(list).not.toContain('telegraph');
+      expect(list).not.toContain('medium');
+    }
+    expect(nerdit).toEqual(expect.arrayContaining(['devto', 'hashnode', 'gist']));
+    expect(fv).toEqual(expect.arrayContaining(['devto', 'hashnode', 'gist']));
+    for (const t of ['devto', 'hashnode', 'gist']) expect(akruti).not.toContain(t);
+    expect(akruti).toEqual(expect.arrayContaining(['wordpress', 'blogger', 'tumblr']));
+
+    // Fix 46: no Instagram teaser without a cover (it would be a post with no media).
+    expect(articleTeaserPlatforms(false, true)).not.toContain('instagram');
+    expect(articleTeaserPlatforms(true, true)).toEqual(expect.arrayContaining(['instagram', 'pinterest']));
+
+    // Fix 46: the CLI daily topic compares titles, so a "-YYYYMMDD" slug never hides a used topic.
+    expect(unusedTopicByTitle(['Topic A', 'Topic B'], [{ title: 'Topic A', slug: 'topic-a-20261210' }])).toBe('Topic B');
+  });
+});
+
+describe('article pictures (fix 53)', () => {
+  const NOW = '2026-12-12T10:00:00.000Z';
+  const md = '# T\n\nIntro.\n\n## First\n\nA.\n\n## Second\n\nB.';
+  it('places a visual under its heading, and a story just above the first section', async () => {
+    const { placeArticleVisual } = await import('../src/articlePictures');
+    const a = placeArticleVisual(md, { url: 'https://x/m1.gif', caption: 'Flow.', anchorHeading: '## Second' }, 0);
+    expect(a).toContain('## Second\n\n![Flow.](https://x/m1.gif)\n');
+    const b = placeArticleVisual(md, { url: 'https://x/s.gif', caption: 'Why.', anchorHeading: '## First', position: 'before' }, 0);
+    expect(b.indexOf('![Why.](https://x/s.gif)')).toBeLessThan(b.indexOf('## First'));
+    expect(b.indexOf('![Why.](https://x/s.gif)')).toBeGreaterThan(b.indexOf('Intro.'));
+  });
+
+  it('counts only recorded visuals still in the text, and needs the cover and 2 of them', async () => {
+    const { articleMotionCount, articlePicturesReady, ARTICLE_PICTURES_REFUSAL } = await import('../src/articlePictures');
+    const visuals = [
+      { gif: 'https://x/1.gif', png: 'https://x/1.png', style: 'journey' as const, caption: 'a' },
+      { gif: 'https://x/2.gif', png: 'https://x/2.png', style: 'chart' as const, caption: 'b' },
+    ];
+    const withOne = { markdown: `${md}\n\n![a](https://x/1.gif)`, motionVisuals: visuals, coverImageUrl: 'https://x/c.png' };
+    expect(articleMotionCount(withOne)).toBe(1);
+    expect(articlePicturesReady(withOne)).toBe(false);
+    const withTwo = { ...withOne, markdown: `${withOne.markdown}\n![b](https://x/2.gif)` };
+    expect(articlePicturesReady(withTwo)).toBe(true);
+    expect(articlePicturesReady({ ...withTwo, coverImageUrl: undefined })).toBe(false);
+    expect(ARTICLE_PICTURES_REFUSAL).toBe('Add the cover and at least 2 pictures first');
+  });
+
+  it('a new article gets one cover-only job tied to it by id, never a second one', async () => {
+    const { articleCoverRequest, coverJobNeeded } = await import('../src/articlePictures');
+    const req = articleCoverRequest('futurevision', { id: 'art-1', title: ' Power BI Roadmap ', targetKeyword: 'power bi' }, 'uid-1', NOW);
+    expect(req).toMatchObject({
+      id: 'dr-artcov-art-1',
+      kind: 'article_cover',
+      articleId: 'art-1',
+      brandId: 'futurevision',
+      topic: '16:9 Canva Blog Cover: Power BI Roadmap',
+      status: 'waiting_for_pc',
+    });
+    expect(req.captions).toBeUndefined();
+    const art = { id: 'art-1', brandId: 'futurevision', title: 'Power BI Roadmap' };
+    expect(coverJobNeeded(art, [])).toBe(true);
+    expect(coverJobNeeded({ ...art, coverImageUrl: 'https://x/c.png' }, [])).toBe(false);
+    expect(coverJobNeeded(art, [req])).toBe(false);
+    // A cover queued while drafting (before the article had an id) counts too.
+    const drafted = { ...articleCoverRequest('futurevision', { title: 'Power BI Roadmap' }, 'uid-1', NOW), id: 'dr-artcov-x' };
+    expect(drafted.articleId).toBeUndefined();
+    expect(coverJobNeeded(art, [drafted])).toBe(false);
+    // A finished or failed job does not block a new one; another brand's job does not count.
+    expect(coverJobNeeded(art, [{ ...req, status: 'failed' }])).toBe(true);
+    expect(coverJobNeeded(art, [{ ...req, brandId: 'nerdit' }])).toBe(true);
+  });
+
+  it('Make cover finds a cover already waiting for Canva, so it never overwrites it (final review)', async () => {
+    const { articleCoverRequest, existingCoverRequest } = await import('../src/articlePictures');
+    const req = articleCoverRequest('futurevision', { id: 'art-1', title: 'Power BI Roadmap' }, 'uid-1', NOW);
+    const art = { id: 'art-1', brandId: 'futurevision', title: 'Power BI Roadmap' };
+    expect(existingCoverRequest(art, [{ ...req, status: 'waiting_for_canva' }])?.id).toBe('dr-artcov-art-1');
+    expect(existingCoverRequest(art, [{ ...req, status: 'in_progress' }])?.id).toBe('dr-artcov-art-1');
+    expect(existingCoverRequest(art, [{ ...req, status: 'completed' }])).toBeUndefined();
+    // pressed while drafting (no id yet): matched by title
+    expect(existingCoverRequest({ id: '', brandId: 'futurevision', title: 'power bi roadmap' }, [req])?.id).toBe('dr-artcov-art-1');
+  });
+
+  it('a completed cover job sets coverImageUrl on its article', async () => {
+    const { articleCoverRequest, coverTargetArticleId } = await import('../src/articlePictures');
+    const req = articleCoverRequest('futurevision', { id: 'art-9', title: 'Old title' }, 'uid-1', NOW);
+    // By id, even when the article was renamed or is not in the list the browser has loaded.
+    expect(coverTargetArticleId(req, [{ id: 'art-1', brandId: 'futurevision', title: 'Old title' }])).toBe('art-9');
+    // A request made before the id existed falls back to the title, inside its brand.
+    const legacy = { ...req, articleId: undefined };
+    const list = [
+      { id: 'art-2', brandId: 'nerdit', title: 'Old title' },
+      { id: 'art-3', brandId: 'futurevision', title: 'old title ' },
+    ];
+    expect(coverTargetArticleId(legacy, list)).toBe('art-3');
+    expect(coverTargetArticleId(legacy, [])).toBeUndefined();
+  });
+});
+
+describe('wait for Canva (fix 53 part 5)', () => {
+  const req = (id: string, status: DesignRequest['status'], createdAt: string, extra: Partial<DesignRequest> = {}): DesignRequest => ({
+    id,
+    brandId: 'futurevision',
+    topic: `Topic ${id}`,
+    format: 'feed',
+    status,
+    source: 'auto_generate',
+    createdBy: 'test',
+    createdAt,
+    updatedAt: createdAt,
+    ...extra,
+  }) as DesignRequest;
+  const istAt = (hhmm: string) => new Date(`2026-12-14T${hhmm}:00+05:30`);
+
+  it('the oldest waiting design runs first, one at a time, only inside PC hours', () => {
+    const list = [
+      req('b', 'waiting_for_canva', '2026-12-13T10:00:00Z'),
+      req('a', 'waiting_for_canva', '2026-12-12T10:00:00Z'),
+      req('c', 'waiting_for_pc', '2026-12-11T10:00:00Z'),
+    ];
+    expect(nextCanvaWaitingJob(list, istAt('12:00'))?.id).toBe('a');
+    expect(nextCanvaWaitingJob(list, istAt('10:30'))).toBeNull();
+    expect(nextCanvaWaitingJob(list, istAt('20:00'))).toBeNull();
+    // never a second job while one already runs on the PC
+    expect(nextCanvaWaitingJob([...list, req('d', 'in_progress', '2026-12-14T05:00:00Z', { jobId: 'job-1' })], istAt('12:00'))).toBeNull();
+    expect(nextCanvaWaitingJob([req('x', 'completed', '2026-12-10T10:00:00Z')], istAt('12:00'))).toBeNull();
+  });
+
+  it('a cover waiting for Canva counts as queued: no second cover job', () => {
+    const waiting = req('dr-artcov-art-1', 'waiting_for_canva', '2026-12-13T10:00:00Z', { kind: 'article_cover', articleId: 'art-1' });
+    expect(coverJobNeeded({ id: 'art-1', brandId: 'futurevision', title: 'T' }, [waiting])).toBe(false);
+  });
+
+  it('the owner mail names how many designs wait', () => {
+    const mail = canvaWaitingMail(3);
+    expect(mail.lines.join(' ')).toContain('Canva is not connected on the PC. 3 designs are waiting. Sign in to Canva and they will be made.');
+    expect(canvaWaitingMail(1).lines.join(' ')).toContain('1 design is waiting.');
   });
 });

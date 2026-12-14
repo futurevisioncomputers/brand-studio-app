@@ -5,10 +5,14 @@
  * 1) Drafts long-form SEO Markdown articles using Codex/Claude/Gemini CLI (`zero API keys`)
  * 2) Audits output against NERDIT social-craft slop checks (`nerdit_craft_bridge.py`)
  * 3) Saves output under `brand-studio-app/packs/nightly-articles/` ready for Articles review & publishing.
+ *
+ * `--all-enabled` (fix 53, the daily task): asks Brand Studio which brands need today's article, writes each, and
+ * saves it to Brand Studio for approval with the PC writer token (Settings → "Connect PC daily writer").
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PC_HOURS_NOTE, insidePcHours } from './pcHours.mjs';
 import {
   buildArticleDraftPrompt,
   detectAvailableProviders,
@@ -16,6 +20,8 @@ import {
   parseCliJsonResponse,
   resolveProvider,
   runNerditCraftAudit,
+  makeArticleVisuals,
+  placeArticleVisualMd,
 } from './runner.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -25,12 +31,114 @@ function parseCliArgs(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i += 1) {
     const key = argv[i];
-    if (key.startsWith('--') && i + 1 < argv.length) {
-      args[key.slice(2)] = argv[i + 1];
+    if (!key.startsWith('--')) continue;
+    const next = argv[i + 1];
+    if (next !== undefined && !next.startsWith('--')) {
+      args[key.slice(2)] = next;
       i += 1;
+    } else {
+      args[key.slice(2)] = true;
     }
   }
   return args;
+}
+
+export const DEFAULT_BRAND_API = 'https://asia-south1-fv-brand-studio.cloudfunctions.net/brandApi';
+/** The PC writer token, saved by the CLI Bridge's /writer-token (git-ignored). */
+export const WRITER_TOKEN_PATH = resolve(HERE, '..', '.writer-token');
+
+export function readWriterToken() {
+  const fromEnv = String(process.env.BRAND_STUDIO_BRIDGE_TOKEN || '').trim();
+  if (fromEnv) return fromEnv;
+  return existsSync(WRITER_TOKEN_PATH) ? readFileSync(WRITER_TOKEN_PATH, 'utf8').trim() : '';
+}
+
+/**
+ * The daily run for every brand with the daily article on (fix 53): plan, write, keep a local copy, save to Brand
+ * Studio. A brand that fails (short text, already saved) is reported and the others go on.
+ */
+/**
+ * Fix 53: uploads each animated visual (GIF) and its still (PNG) through brandApi, places the GIF in the text and
+ * returns the article's motionVisuals. A visual that fails to upload is left out (the picture gate counts the rest).
+ */
+async function uploadAndPlaceVisuals(call, brandId, day, written) {
+  let markdown = String(written.markdown || '');
+  const motionVisuals = [];
+  const files = Array.isArray(written.visualFiles) ? written.visualFiles : [];
+  const root = written.packDir ? resolve(written.packDir) : '';
+  const upload = async (rel, contentType) => {
+    const full = resolve(root, rel);
+    if (!full.startsWith(root + sep)) throw new Error(`Visual path outside the pack: ${rel}`);
+    const name = `${brandId}-${day}-${basename(full)}`;
+    const r = await call({ action: 'bridge-upload-visual', brandId, name, contentType, dataBase64: readFileSync(full).toString('base64') });
+    if (!r.res.ok || !r.json.url) throw new Error(`Visual upload failed (HTTP ${r.res.status}): ${r.json.error || 'no link'}`);
+    return String(r.json.url);
+  };
+  for (let i = 0; i < files.length; i += 1) {
+    const vf = files[i] || {};
+    if (!root || !vf.relPath || !vf.still || !vf.style) continue;
+    try {
+      const gif = await upload(vf.relPath, 'image/gif');
+      const png = await upload(vf.still, 'image/png');
+      const caption = String(vf.caption || vf.alt || 'Teaching visual');
+      markdown = placeArticleVisualMd(markdown, { url: gif, caption, anchorHeading: vf.anchorHeading, position: vf.position }, i);
+      motionVisuals.push({ gif, png, style: vf.style, caption, ...(vf.alt ? { alt: String(vf.alt) } : {}) });
+    } catch (err) {
+      console.warn(`${brandId}: ${err instanceof Error ? err.message : err}`);
+    }
+  }
+  return { markdown, motionVisuals };
+}
+
+export async function runAllEnabledBrands({ apiUrl, token, fetch: f = fetch, writeArticle, saveFiles, now = new Date(), manual = false }) {
+  // Fix 55: the automatic run works only inside PC hours; a run started by hand (--manual) works at any time.
+  if (!manual && !insidePcHours(now)) {
+    return { skipped: `${PC_HOURS_NOTE}: the daily writer runs from 11:00 IST.`, saved: [], failed: [] };
+  }
+  if (!token) {
+    throw new Error('No PC writer token. In Brand Studio open Settings → Local LLM CLI Bridge → "Connect PC daily writer".');
+  }
+  const call = async (body) => {
+    const res = await f(apiUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Brand-Bridge-Token': token },
+      body: JSON.stringify(body),
+    });
+    const json = await res.json().catch(() => ({}));
+    return { res, json };
+  };
+  const plan = await call({ action: 'bridge-daily-plan' });
+  if (!plan.res.ok || plan.json.ok === false) {
+    throw new Error(`Brand Studio plan failed (HTTP ${plan.res.status}): ${plan.json.error || 'no reason given'}`);
+  }
+  const saved = [];
+  const failed = [];
+  for (const brief of plan.json.briefs ?? []) {
+    try {
+      const written = await writeArticle(brief);
+      saveFiles(brief, written);
+      const placed = await uploadAndPlaceVisuals(call, brief.brandId, plan.json.istDate || 'daily', written);
+      const r = await call({
+        action: 'bridge-save-article',
+        brandId: brief.brandId,
+        title: brief.title,
+        kind: brief.kind,
+        targetKeyword: brief.targetKeyword,
+        secondaryKeywords: written.secondaryKeywords ?? [],
+        markdown: placed.markdown,
+        ...(placed.motionVisuals.length ? { motionVisuals: placed.motionVisuals } : {}),
+      });
+      if (r.res.ok && r.json.ok !== false) saved.push(brief.brandId);
+      else failed.push({ brandId: brief.brandId, error: String(r.json.error || `HTTP ${r.res.status}`) });
+    } catch (err) {
+      failed.push({ brandId: brief.brandId, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  // Fix 53: each failure is reported, so the owner's 13:00 IST mail counts it.
+  for (const item of failed) {
+    await call({ action: 'bridge-writer-failed', brandId: item.brandId, error: item.error.slice(0, 200) }).catch(() => undefined);
+  }
+  return { istDate: plan.json.istDate, saved, failed };
 }
 
 const NERDIT_ROTATING_TOPICS = [
@@ -114,9 +222,48 @@ export async function runNightlyArticlesJob(options = {}) {
   return { provider, outDir, writtenFiles };
 }
 
+export async function runAllEnabledFromCli(args) {
+  const available = detectAvailableProviders();
+  const provider = resolveProvider(args.provider || process.env.CLI_PROVIDER, available);
+  if (!provider) throw new Error('No local AI CLI found on PATH (install/sign in to codex, claude, or gemini).');
+  const outDir = resolve(APP_ROOT, args.out || 'packs/nightly-articles');
+  mkdirSync(outDir, { recursive: true });
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  return runAllEnabledBrands({
+    apiUrl: String(args['api-url'] || process.env.BRAND_STUDIO_API_URL || DEFAULT_BRAND_API),
+    token: readWriterToken(),
+    manual: Boolean(args.manual),
+    writeArticle: async (brief) => {
+      const raw = await executeLocalCliPrompt(provider, buildArticleDraftPrompt(brief), 180_000);
+      const parsed = parseCliJsonResponse(raw);
+      const markdown = String(parsed.markdown || '');
+      const craft = await runNerditCraftAudit({ articleMarkdown: markdown });
+      // Fix 53: the animated visuals, recorded on this PC (one retry through the illustrate prompt).
+      const packDir = resolve(outDir, `${dateStamp}-${String(brief.brandId).replace(/[^a-z0-9-]+/gi, '-')}-visuals`);
+      const visuals = await makeArticleVisuals({ provider, body: brief, markdown, motions: parsed.motions, packDir });
+      if (visuals.visualFiles.length < 2) {
+        console.warn(`${brief.brandId}: ${visuals.visualFiles.length} animated visuals passed; "Make pictures" in the app adds them.`);
+      }
+      return {
+        provider,
+        markdown,
+        secondaryKeywords: Array.isArray(parsed.secondaryKeywords) ? parsed.secondaryKeywords : [],
+        craft,
+        packDir,
+        visualFiles: visuals.visualFiles,
+      };
+    },
+    saveFiles: (brief, written) => {
+      const base = resolve(outDir, `${dateStamp}-${String(brief.brandId).replace(/[^a-z0-9-]+/gi, '-')}`);
+      writeFileSync(`${base}.json`, JSON.stringify({ ...brief, ...written, generatedAt: new Date().toISOString() }, null, 2), 'utf8');
+      writeFileSync(`${base}.md`, written.markdown, 'utf8');
+    },
+  });
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = parseCliArgs(process.argv.slice(2));
-  runNightlyArticlesJob(args)
+  (args['all-enabled'] ? runAllEnabledFromCli(args) : runNightlyArticlesJob(args))
     .then((summary) => {
       console.log(JSON.stringify({ ok: true, ...summary }, null, 2));
     })

@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildArticleDraftPrompt,
   buildArticleIllustratePrompt,
-  buildFallbackArticleDiagrams,
   buildPluginPackJobPrompt,
   buildPostDraftPrompt,
   parseClaudeStreamLine,
@@ -17,6 +16,12 @@ import {
   validateCanvaPackManifest,
 } from '../src/runner.mjs';
 import { createCliBridgeServer, isAllowedBridgeOrigin, resolveSafePackPath } from '../src/server.mjs';
+import { parseCanvaMcpStatus } from '../src/canvaCheck.mjs';
+import { runPcJobOnce, sendHeartbeat } from '../src/pcLink.mjs';
+import { runAllEnabledBrands } from '../src/nightly-articles.mjs';
+import { insidePcHours, nextPcWindowStart } from '../src/pcHours.mjs';
+
+const IST = (hhmm: string, day = '2026-12-12') => new Date(`${day}T${hhmm}:00+05:30`);
 
 describe('Local CLI Bridge', () => {
   const servers: ReturnType<typeof createCliBridgeServer>[] = [];
@@ -264,6 +269,7 @@ describe('Local CLI Bridge', () => {
         detectAvailableProviders: () => ['claude'],
         resolveProvider: () => 'claude',
         resolvePathAProvider: () => 'claude',
+        checkCanvaConnected: async () => true,
         packsRoot: tmpPacksRoot,
         jobsDir,
         canvaCatalogPath: catalogPath,
@@ -333,15 +339,6 @@ describe('Local CLI Bridge', () => {
       const badJson = (await badCrosspost.json()) as { ok: boolean; error?: string };
       expect(badJson.ok).toBe(false);
 
-      const fallbackDiagrams = buildFallbackArticleDiagrams({
-        brandId: 'nerdit',
-        brandName: 'NERDIT',
-        title: 'AI Learning Guide',
-        markdown: '# AI Learning Guide\n\n## Pick One Goal\n\nStep 1\n\n## Build With AI\n\nStep 2',
-      });
-      expect(fallbackDiagrams).toHaveLength(2);
-      expect(fallbackDiagrams[0].svg).toContain('<svg');
-      expect(fallbackDiagrams[1].svg).toContain('<svg');
       expect(buildPluginPackJobPrompt({ brandId: 'nerdit', packDir: tmpPacksRoot, includeArticle: true })).toContain(
         'article-cover.png',
       );
@@ -358,56 +355,121 @@ describe('Local CLI Bridge', () => {
     }
   });
 
-  it('illustrates existing articles via /illustrate-article with CLI or SVG fallback diagrams', async () => {
+  it('Make pictures (/illustrate-article) asks for animated specs, retries once when fewer than 2 pass, and never invents a chart (fix 53)', async () => {
     const tmpPacks = mkdtempSync(join(tmpdir(), 'bs-illus-'));
     try {
-      const renderMock = vi.fn().mockResolvedValue({
-        ok: true,
-        visualFiles: [
-          {
-            file: 'workflow-diagram.png',
-            svgFile: 'workflow-diagram.svg',
-            relPath: './diagrams/workflow-diagram.png',
-            svgRelPath: './diagrams/workflow-diagram.svg',
-            caption: 'FastAPI request validation flow',
-            anchorHeading: '## Routing Flow',
-          },
-        ],
+      const motionFile = (n: number, style: string) => ({
+        file: `motion-${n}.gif`,
+        relPath: `./motion/motion-${n}.gif`,
+        still: `./motion/motion-${n}.png`,
+        style,
+        caption: 'A caption.',
+        anchorHeading: '## Routing Flow',
+        position: 'after',
       });
+      const renderMock = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, visualFiles: [motionFile(1, 'journey')], refused: [{ id: 'motion-2', reason: "not in the article text: '42'" }] })
+        .mockResolvedValueOnce({ ok: true, visualFiles: [motionFile(1, 'journey'), motionFile(2, 'chart')], refused: [] });
+      const prompts: string[] = [];
       const server = createCliBridgeServer({
         packsRoot: tmpPacks,
         detectAvailableProviders: () => ['codex'],
         resolveProvider: () => 'codex',
-        executeLocalCliPrompt: async () => 'non-json output forcing fallback',
-        renderArticleVisuals: renderMock,
+        executeLocalCliPrompt: async (_p: string, prompt: string) => {
+          prompts.push(prompt);
+          return JSON.stringify({ motions: [{ v: 1, style: 'journey' }, { v: 1, style: 'chart' }] });
+        },
+        renderArticleMotions: renderMock,
       });
       servers.push(server);
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
       const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-
-      const res = await fetch(`${base}/illustrate-article`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          brandId: 'nerdit',
-          brandName: 'NERDIT',
-          title: 'FastAPI Guide',
-          markdown: '# FastAPI Guide\n\n## Routing Flow\n\nTyped requests\n\n## Benchmarks\n\nMetrics',
-        }),
+      const body = JSON.stringify({
+        brandId: 'nerdit',
+        brandName: 'NERDIT',
+        title: 'FastAPI Guide',
+        markdown: '# FastAPI Guide\n\n## Routing Flow\n\nTyped requests\n\n## Benchmarks\n\nMetrics',
       });
-      const json = (await res.json()) as {
-        ok: boolean;
-        provider: string;
-        visualFiles: Array<{ file: string; svgFile: string }>;
-      };
+      const res = await fetch(`${base}/illustrate-article`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      const json = (await res.json()) as { ok: boolean; visualFiles: Array<{ style: string }> };
       expect(res.status).toBe(200);
       expect(json.ok).toBe(true);
-      expect(json.provider).toBe('codex+fallback');
-      expect(json.visualFiles).toHaveLength(1);
-      expect(json.visualFiles[0].svgFile).toBe('workflow-diagram.svg');
-      expect(renderMock).toHaveBeenCalledTimes(1);
+      expect(json.visualFiles.map((v) => v.style)).toEqual(['journey', 'chart']);
+      expect(renderMock).toHaveBeenCalledTimes(2);
+      expect(prompts).toHaveLength(2);
+      expect(prompts[0]).toMatch(/"motions"/);
+      expect(prompts[1]).toMatch(/not in the article text: '42'/);
+
+      // The CLI answers with no usable specs twice: no made-up chart, a plain error instead.
+      const emptyServer = createCliBridgeServer({
+        packsRoot: tmpPacks,
+        detectAvailableProviders: () => ['codex'],
+        resolveProvider: () => 'codex',
+        executeLocalCliPrompt: async () => 'not json',
+        renderArticleMotions: vi.fn().mockResolvedValue({ ok: false, visualFiles: [], refused: [] }),
+      });
+      servers.push(emptyServer);
+      await new Promise<void>((resolve) => emptyServer.listen(0, '127.0.0.1', () => resolve()));
+      const base2 = `http://127.0.0.1:${(emptyServer.address() as AddressInfo).port}`;
+      const res2 = await fetch(`${base2}/illustrate-article`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      const json2 = (await res2.json()) as { ok: boolean; error?: string; visualFiles: unknown[] };
+      expect(res2.status).toBe(422);
+      expect(json2.ok).toBe(false);
+      expect(json2.visualFiles).toEqual([]);
+      expect(json2.error).toMatch(/at least 2/);
     } finally {
       rmSync(tmpPacks, { recursive: true, force: true });
+    }
+  });
+
+  it('Write with AI (/draft-article) records the writer\'s animated specs with the article and passes the brand colours (fix 53)', async () => {
+    const tmpPacks = mkdtempSync(join(tmpdir(), 'bs-draft-'));
+    try {
+      const renderMock = vi.fn().mockResolvedValue({
+        ok: true,
+        visualFiles: [
+          { file: 'motion-1.gif', relPath: './motion/motion-1.gif', still: './motion/motion-1.png', style: 'journey' },
+          { file: 'motion-2.gif', relPath: './motion/motion-2.gif', still: './motion/motion-2.png', style: 'data' },
+        ],
+        refused: [],
+      });
+      const server = createCliBridgeServer({
+        packsRoot: tmpPacks,
+        detectAvailableProviders: () => ['claude'],
+        resolveProvider: () => 'claude',
+        executeLocalCliPrompt: async () =>
+          JSON.stringify({ markdown: '# T\n\n## A\n\nText', secondaryKeywords: [], motions: [{ v: 1, style: 'journey' }, { v: 1, style: 'data' }] }),
+        renderArticleMotions: renderMock,
+        runNerditCraftAudit: async () => ({ ok: true }),
+      });
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const res = await fetch(`${base}/draft-article`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brandId: 'nerdit', brandName: 'NERDIT', title: 'T', colors: { primary: '#003b6c', accent: '#0f766e' } }),
+      });
+      const json = (await res.json()) as { ok: boolean; markdown: string; visualFiles: unknown[] };
+      expect(json.ok).toBe(true);
+      expect(json.visualFiles).toHaveLength(2);
+      expect(renderMock).toHaveBeenCalledTimes(1);
+      expect(renderMock.mock.calls[0][1]).toContain('## A');
+      expect(renderMock.mock.calls[0][3]).toEqual({ primary: '#003b6c', accent: '#0f766e' });
+    } finally {
+      rmSync(tmpPacks, { recursive: true, force: true });
+    }
+  });
+
+  it('the article prompts ask for animated specs in the motion.md styles with traceable numbers (fix 53)', () => {
+    const draft = buildArticleDraftPrompt({ brandId: 'futurevision', brandName: 'Future Vision', title: 'Python Guide' });
+    const illus = buildArticleIllustratePrompt({ brandId: 'nerdit', brandName: 'NERDIT', title: 'FastAPI', markdown: '# FastAPI\n\n## A\n\nB' });
+    for (const p of [draft, illus]) {
+      expect(p).toMatch(/"motions"/);
+      for (const style of ['journey', 'data', 'story', 'bands', 'chart']) expect(p).toContain(style);
+      expect(p).toMatch(/must appear in the article/i);
+      expect(p).not.toMatch(/<svg/);
     }
   });
 
@@ -427,6 +489,7 @@ describe('Local CLI Bridge', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         mode: 'local_poster',
+        websiteCmsType: 'nerdit_firestore',
         slug: 'fastapi-pydantic-guide',
         title: 'Python Backend Architecture with FastAPI & Pydantic',
         canonicalUrl: 'https://nerdit.in/blog/fastapi-pydantic-guide',
@@ -440,5 +503,329 @@ describe('Local CLI Bridge', () => {
     expect(captured).toHaveLength(1);
     expect(captured[0].prompt).toContain('post article fastapi-pydantic-guide');
     expect(captured[0].prompt).toContain('https://nerdit.in/blog/fastapi-pydantic-guide');
+  });
+
+  it('refuses local_poster for brands whose website is not NERDIT (fix 47: it posts NerdIT articles only)', async () => {
+    const captured: unknown[] = [];
+    const server = createCliBridgeServer({ runLocalPoster: (info: unknown) => void captured.push(info) });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    for (const websiteCmsType of ['shopify_blog', undefined]) {
+      const res = await fetch(`${base}/crosspost-article`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'local_poster', websiteCmsType, slug: 'fv-guide', canonicalUrl: 'https://fv.example/blog/fv-guide' }),
+      });
+      const json = (await res.json()) as { ok: boolean; error?: string };
+      expect(res.status).toBe(409);
+      expect(json.ok).toBe(false);
+      expect(json.error).toMatch(/NerdIT/);
+    }
+    expect(captured).toHaveLength(0);
+  });
+});
+
+describe('PC daily writer (fix 53)', () => {
+  const servers: ReturnType<typeof createCliBridgeServer>[] = [];
+  afterEach(async () => {
+    for (const s of servers) await new Promise<void>((resolve) => s.close(() => resolve()));
+    servers.length = 0;
+  });
+
+  it('/writer-token saves a valid token from the app and refuses anything else', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bs-writer-'));
+    const tokenPath = join(dir, '.writer-token');
+    try {
+      const server = createCliBridgeServer({ writerTokenPath: tokenPath });
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const good = `bsw_${'a'.repeat(64)}`;
+      const ok = await fetch(`${base}/writer-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://fv-brand-studio.web.app' },
+        body: JSON.stringify({ token: good }),
+      });
+      expect(ok.status).toBe(200);
+      expect(readFileSync(tokenPath, 'utf8').trim()).toBe(good);
+      const bad = await fetch(`${base}/writer-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: 'not-a-token' }),
+      });
+      expect(bad.status).toBe(400);
+      const foreign = await fetch(`${base}/writer-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+        body: JSON.stringify({ token: `bsw_${'b'.repeat(64)}` }),
+      });
+      expect(foreign.status).toBe(403);
+      expect(readFileSync(tokenPath, 'utf8').trim()).toBe(good);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('the daily writer uploads each animated visual and its still, places it, and saves the article with them (fix 53)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bs-dvis-'));
+    try {
+      mkdirSync(join(dir, 'motion'), { recursive: true });
+      writeFileSync(join(dir, 'motion', 'motion-1.gif'), 'GIF89a-one');
+      writeFileSync(join(dir, 'motion', 'motion-1.png'), 'png-one');
+      writeFileSync(join(dir, 'motion', 'motion-2.gif'), 'GIF89a-two');
+      writeFileSync(join(dir, 'motion', 'motion-2.png'), 'png-two');
+      const calls: Array<Record<string, unknown>> = [];
+      const f = vi.fn(async (_url: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        calls.push(body);
+        if (body.action === 'bridge-daily-plan') {
+          return new Response(JSON.stringify({ ok: true, istDate: '2026-12-12', briefs: [{ brandId: 'nerdit', brandName: 'NERDIT', title: 'T', kind: 'k', targetKeyword: 't' }] }), { status: 200 });
+        }
+        if (body.action === 'bridge-upload-visual') {
+          return new Response(JSON.stringify({ ok: true, url: `https://store.test/${String(body.name)}` }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      });
+      const out = await runAllEnabledBrands({
+        apiUrl: 'https://api.test/brandApi',
+        token: `bsw_${'c'.repeat(64)}`,
+        fetch: f as never,
+        now: new Date('2026-12-12T06:00:00Z'),
+        writeArticle: async () => ({
+          markdown: '# T\n\nIntro.\n\n## A\n\nText.\n\n## B\n\nMore.',
+          secondaryKeywords: [],
+          packDir: dir,
+          visualFiles: [
+            { relPath: './motion/motion-1.gif', still: './motion/motion-1.png', style: 'journey', caption: 'Flow.', anchorHeading: '## A', position: 'after' },
+            { relPath: './motion/motion-2.gif', still: './motion/motion-2.png', style: 'chart', caption: 'Numbers.', anchorHeading: '## B', position: 'after' },
+          ],
+        }),
+        saveFiles: () => undefined,
+      });
+      expect(out.saved).toEqual(['nerdit']);
+      const uploads = calls.filter((c) => c.action === 'bridge-upload-visual');
+      expect(uploads.map((u) => [u.name, u.contentType])).toEqual([
+        ['nerdit-2026-12-12-motion-1.gif', 'image/gif'],
+        ['nerdit-2026-12-12-motion-1.png', 'image/png'],
+        ['nerdit-2026-12-12-motion-2.gif', 'image/gif'],
+        ['nerdit-2026-12-12-motion-2.png', 'image/png'],
+      ]);
+      expect(Buffer.from(String(uploads[0].dataBase64), 'base64').toString()).toBe('GIF89a-one');
+      const save = calls.find((c) => c.action === 'bridge-save-article') as Record<string, unknown>;
+      expect(String(save.markdown)).toContain('## A\n\n![Flow.](https://store.test/nerdit-2026-12-12-motion-1.gif)');
+      expect(save.motionVisuals).toEqual([
+        { gif: 'https://store.test/nerdit-2026-12-12-motion-1.gif', png: 'https://store.test/nerdit-2026-12-12-motion-1.png', style: 'journey', caption: 'Flow.' },
+        { gif: 'https://store.test/nerdit-2026-12-12-motion-2.gif', png: 'https://store.test/nerdit-2026-12-12-motion-2.png', style: 'chart', caption: 'Numbers.' },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('--all-enabled writes every planned brand and saves each to Brand Studio with the token', async () => {
+    const calls: Array<{ action: string; token: string | null; body: Record<string, unknown> }> = [];
+    const f = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const token = new Headers(init.headers).get('X-Brand-Bridge-Token');
+      calls.push({ action: String(body.action), token, body });
+      if (body.action === 'bridge-daily-plan') {
+        return new Response(JSON.stringify({
+          ok: true,
+          istDate: '2026-12-12',
+          briefs: [
+            { brandId: 'futurevision', brandName: 'FV', industry: 'IT', title: 'Power BI Roadmap', kind: 'career roadmap', targetKeyword: 'power bi', minWords: 600, maxWords: 1400 },
+            { brandId: 'nerdit', brandName: 'NERDIT', industry: 'Tech', title: 'FastAPI Guide', kind: 'career roadmap', targetKeyword: 'fastapi', minWords: 600, maxWords: 1400 },
+          ],
+        }), { status: 200 });
+      }
+      if (body.brandId === 'nerdit') return new Response(JSON.stringify({ ok: false, error: 'Too short' }), { status: 422 });
+      return new Response(JSON.stringify({ ok: true, articleId: 'art-daily-futurevision-20261212' }), { status: 200 });
+    });
+    const out = await runAllEnabledBrands({
+      apiUrl: 'https://example.test/brandApi',
+      token: 'bsw_x',
+      fetch: f as never,
+      writeArticle: async (brief: { title: string }) => ({ markdown: `# ${brief.title}\n\nbody`, secondaryKeywords: ['a'], provider: 'claude' }),
+      saveFiles: () => undefined,
+      now: IST('11:05'),
+    });
+    // Fix 53: a brand that fails is reported, so the 13:00 offline mail can count it.
+    expect(calls.map((c) => c.action)).toEqual(['bridge-daily-plan', 'bridge-save-article', 'bridge-save-article', 'bridge-writer-failed']);
+    expect(calls[3].body).toMatchObject({ brandId: 'nerdit', error: 'Too short' });
+    expect(calls.every((c) => c.token === 'bsw_x')).toBe(true);
+    expect(calls[1].body).toMatchObject({ brandId: 'futurevision', title: 'Power BI Roadmap', markdown: '# Power BI Roadmap\n\nbody' });
+    expect(out.saved).toEqual(['futurevision']);
+    expect(out.failed).toEqual([{ brandId: 'nerdit', error: 'Too short' }]);
+  });
+
+  it('--all-enabled without a token says how to connect, and writes nothing', async () => {
+    await expect(
+      runAllEnabledBrands({ apiUrl: 'https://example.test/brandApi', token: '', fetch: vi.fn() as never, writeArticle: vi.fn(), saveFiles: vi.fn() }),
+    ).rejects.toThrow(/Connect PC daily writer/);
+  });
+});
+
+describe('PC hours (fix 55)', () => {
+  const servers: ReturnType<typeof createCliBridgeServer>[] = [];
+  afterEach(async () => {
+    for (const s of servers) await new Promise<void>((resolve) => s.close(() => resolve()));
+    servers.length = 0;
+  });
+
+  it('insidePcHours is false at 10:59 and 20:00, true at 11:00 and 19:59 IST', () => {
+    expect(insidePcHours(IST('10:59'))).toBe(false);
+    expect(insidePcHours(IST('11:00'))).toBe(true);
+    expect(insidePcHours(IST('19:59'))).toBe(true);
+    expect(insidePcHours(IST('20:00'))).toBe(false);
+  });
+
+  it('the article prompt names only the brand\'s own courses from the brief (fix 53)', async () => {
+    const { buildArticleDraftPrompt } = await import('../src/runner.mjs');
+    expect(buildArticleDraftPrompt({ brandName: 'FV', courses: ['Python Pro', 'Power BI'] })).toMatch(/Courses to link[^\n]*Python Pro, Power BI/);
+  });
+
+  it('a job queued at 22:00 IST starts at 11:00 IST the next morning', () => {
+    expect(nextPcWindowStart(IST('22:00')).toISOString()).toBe(IST('11:00', '2026-12-13').toISOString());
+    expect(nextPcWindowStart(IST('09:30')).toISOString()).toBe(IST('11:00').toISOString());
+    expect(nextPcWindowStart(IST('12:00')).toISOString()).toBe(IST('12:00').toISOString());
+  });
+
+  it('the daily writer skips itself outside PC hours unless started by hand', async () => {
+    const f = vi.fn(async () => new Response(JSON.stringify({ ok: true, istDate: '2026-12-12', briefs: [] }), { status: 200 }));
+    const base = { apiUrl: 'https://example.test/brandApi', token: 'bsw_x', fetch: f as never, writeArticle: vi.fn(), saveFiles: vi.fn() };
+    await expect(runAllEnabledBrands({ ...base, now: IST('21:00') })).resolves.toMatchObject({ skipped: expect.stringMatching(/Outside PC hours/) });
+    expect(f).not.toHaveBeenCalled();
+    await expect(runAllEnabledBrands({ ...base, now: IST('21:00'), manual: true })).resolves.toMatchObject({ saved: [], failed: [] });
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it('an automatic Local Poster start outside PC hours stays queued; started by hand at 21:00 it runs', async () => {
+    const runLocalPoster = vi.fn();
+    const server = createCliBridgeServer({ runLocalPoster, now: () => IST('21:00') });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const post = (body: Record<string, unknown>) =>
+      fetch(`${base}/crosspost-article`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const auto = await post({ mode: 'local_poster', websiteCmsType: 'nerdit_firestore', slug: 'a', trigger: 'auto' });
+    expect(auto.status).toBe(409);
+    expect(await auto.json()).toMatchObject({ queued: true, error: expect.stringMatching(/11:00/) });
+    expect(runLocalPoster).not.toHaveBeenCalled();
+    const byHand = await post({ mode: 'local_poster', websiteCmsType: 'nerdit_firestore', slug: 'a' });
+    expect(byHand.status).toBe(200);
+    expect(runLocalPoster).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Path A Canva job prompt (fixes 41, 42)', () => {
+  const base = { brandId: 'futurevision', brandName: 'FV', industry: 'IT', packDir: 'C:/packs/x', topicPrompt: 'Python' };
+
+  it('sends Claude to a fresh gallery template in Chrome, never to the owner\'s own designs (fix 41)', async () => {
+    const { buildPluginPackJobPrompt } = await import('../src/runner.mjs');
+    const prompt = buildPluginPackJobPrompt({ ...base, postCount: 2 });
+    expect(prompt).toContain('canva.com/templates');
+    expect(prompt).toMatch(/Customize this template/);
+    expect(prompt).toMatch(/one fresh gallery template per design/i);
+    expect(prompt).toMatch(/Never `copy-design` one of the owner's own designs/);
+    expect(prompt).not.toMatch(/search-designs` -> `copy-design`/);
+    expect(prompt).not.toMatch(/Do NOT open Chrome/i);
+  });
+
+  it('a cover-only job asks for one 16:9 1600x900 cover and no social posts (fix 42)', async () => {
+    const { buildPluginPackJobPrompt } = await import('../src/runner.mjs');
+    const prompt = buildPluginPackJobPrompt({ ...base, coverOnly: true, postCount: 1, articleTitle: 'Power BI Roadmap' });
+    expect(prompt).toMatch(/ONE 16:9 blog cover/);
+    expect(prompt).toMatch(/1600x900/);
+    expect(prompt).toMatch(/No social posts/);
+    expect(prompt).toContain('"cover":{"file":"./media/article-cover.png"');
+    expect(prompt).not.toMatch(/Requested Count: \d+ posts/);
+  });
+});
+
+describe('wait for Canva (fix 53 part 5)', () => {
+  it('reads the Canva connector state from `claude mcp list`', () => {
+    const ok = 'claude.ai Canva: https://mcp.canva.com/mcp - \u2714 Connected\nplugin:canva:canva: https://mcp.canva.com/mcp (HTTP) - ! Needs authentication';
+    expect(parseCanvaMcpStatus(ok)).toBe(true);
+    expect(parseCanvaMcpStatus('claude.ai Canva: https://mcp.canva.com/mcp - ! Needs authentication')).toBe(false);
+    expect(parseCanvaMcpStatus('claude.ai Gmail: https://x - \u2714 Connected')).toBe(false);
+    expect(parseCanvaMcpStatus('')).toBe(false);
+  });
+
+  it('a Canva job with Canva not connected stops before any work and answers waitingForCanva', async () => {
+    const tmpPacksRoot = mkdtempSync(join(tmpdir(), 'bs-canva-wait-'));
+    const runJob = vi.fn(async () => '{"ok":true}');
+    const server = createCliBridgeServer({
+      detectAvailableProviders: () => ['claude'],
+      resolveProvider: () => 'claude',
+      resolvePathAProvider: () => 'claude',
+      checkCanvaConnected: async () => false,
+      packsRoot: tmpPacksRoot,
+      jobsDir: join(tmpPacksRoot, '.jobs'),
+      executeWorkspaceCliJob: runJob,
+    });
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const res = await fetch(`${base}/generate-plugin-pack`, {
+        method: 'POST',
+        headers: { Origin: 'https://fv-brand-studio.web.app', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brandId: 'futurevision', topicPrompt: 'Cover', postCount: 1, coverOnly: true }),
+      });
+      const data = (await res.json()) as { ok: boolean; waitingForCanva?: boolean; error?: string };
+      expect(res.status).toBe(409);
+      expect(data.ok).toBe(false);
+      expect(data.waitingForCanva).toBe(true);
+      expect(data.error).toMatch(/Canva is not connected on the PC/);
+      expect(runJob).not.toHaveBeenCalled();
+      expect(readdirSync(tmpPacksRoot).filter((f) => f !== '.jobs')).toEqual([]);
+
+      const st = await fetch(`${base}/canva-status`, { headers: { Origin: 'https://fv-brand-studio.web.app' } });
+      expect(await st.json()).toMatchObject({ ok: true, canvaConnected: false });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(tmpPacksRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('PC-on signal and job queue (fix 53 part 6)', () => {
+  const fakeCall = (answers: Record<string, unknown>) => {
+    const calls: Record<string, unknown>[] = [];
+    const call = async (body: Record<string, unknown>) => {
+      calls.push(body);
+      return { res: { ok: true, status: 200 }, json: answers[String(body.action)] ?? { ok: true } };
+    };
+    return { call, calls };
+  };
+
+  it('the heartbeat sends the version, the providers and the Canva state, and nothing else', async () => {
+    const { call, calls } = fakeCall({});
+    await sendHeartbeat({ call, providers: () => ['claude', 'codex'], canvaConnected: async () => true, version: '0.1.0' });
+    expect(calls).toEqual([{ action: 'bridge-heartbeat', bridgeVersion: '0.1.0', providers: ['claude', 'codex'], canvaConnected: true }]);
+  });
+
+  it('a claimed job runs its own routine once and is reported done with its result', async () => {
+    const { call, calls } = fakeCall({ 'pc-jobs-next': { ok: true, job: { id: 'pcj-cover-art-1', type: 'cover', brandId: 'futurevision', input: { articleId: 'art-1' } } } });
+    const cover = vi.fn(async () => ({ coverUrl: 'https://x/c.png' }));
+    const ran = await runPcJobOnce({ call, routines: { cover } });
+    expect(ran).toBe('pcj-cover-art-1');
+    expect(cover).toHaveBeenCalledTimes(1);
+    expect(cover.mock.calls[0][0]).toMatchObject({ brandId: 'futurevision', input: { articleId: 'art-1' } });
+    expect(calls.at(-1)).toEqual({ action: 'pc-job-done', jobId: 'pcj-cover-art-1', result: { coverUrl: 'https://x/c.png' } });
+  });
+
+  it('a type with no routine, or a failing routine, is reported as failed; no job means no call', async () => {
+    const unknown = fakeCall({ 'pc-jobs-next': { ok: true, job: { id: 'pcj-x', type: 'write_post', brandId: 'b', input: {} } } });
+    await runPcJobOnce({ call: unknown.call, routines: {} });
+    expect(unknown.calls.at(-1)).toMatchObject({ action: 'pc-job-done', jobId: 'pcj-x', error: expect.stringMatching(/write_post/) });
+
+    const failing = fakeCall({ 'pc-jobs-next': { ok: true, job: { id: 'pcj-y', type: 'cover', brandId: 'b', input: {} } } });
+    await runPcJobOnce({ call: failing.call, routines: { cover: async () => { throw new Error('Canva is not connected'); } } });
+    expect(failing.calls.at(-1)).toMatchObject({ action: 'pc-job-done', jobId: 'pcj-y', error: 'Canva is not connected' });
+
+    const empty = fakeCall({ 'pc-jobs-next': { ok: true, job: null } });
+    expect(await runPcJobOnce({ call: empty.call, routines: {} })).toBeNull();
+    expect(empty.calls).toHaveLength(1);
   });
 });

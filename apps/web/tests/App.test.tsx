@@ -591,15 +591,15 @@ describe('Brand Studio Graphical App', () => {
     // Auto-generate posts + article from Calendar modal
     fireEvent.click(within(nav).getByRole('button', { name: /^Calendar/i }));
     fireEvent.click(screen.getByRole('button', { name: /Auto-generate posts/i }));
-    expect(screen.getByRole('dialog', { name: /Auto-Generate Posts & Article/i })).toBeInTheDocument();
-
-    fireEvent.change(screen.getByPlaceholderText(/Festive Kurtis Edit/i), {
-      target: { value: 'Bridal Paithani Automated Series' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: /Generate & Queue for Approval/i }));
-
-    expect(await screen.findByText(/Generated 3 pending post\(s\) and 1 article\(s\)/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/Bridal Paithani Automated Series/i).length).toBeGreaterThan(0);
+    const genDialog = screen.getByRole('dialog', { name: /Auto-Generate Posts & Article/i });
+    // Fix 53: no Cloud engine; with the CLI Bridge offline, Run is disabled and the window says why.
+    expect(within(genDialog).queryByRole('button', { name: /Cloud/i })).not.toBeInTheDocument();
+    expect(within(genDialog).getByRole('button', { name: /CLI Bridge/i })).toBeInTheDocument();
+    expect(within(genDialog).getByRole('button', { name: /Plugin pack/i })).toBeInTheDocument();
+    expect(within(genDialog).getByRole('button', { name: /Generate & Queue for Approval/i })).toBeDisabled();
+    expect(within(genDialog).getByText(/The CLI Bridge is offline\. It starts by itself when the owner's PC is logged in/i)).toBeInTheDocument();
+    expect(within(genDialog).getByRole('button', { name: /Check again/i })).toBeInTheDocument();
+    fireEvent.click(within(genDialog).getByRole('button', { name: /Close auto-generator/i }));
 
     // Sync to Google Sheets button also available in Results -> More
     fireEvent.click(within(nav).getByRole('button', { name: /^Results$/i }));
@@ -639,6 +639,58 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getByRole('button', { name: /Remove 18:30 IST/i })).toBeInTheDocument();
   });
 
+  it('the bio page "live" switch saves at once and stays changed after leaving the page (fix 54)', async () => {
+    render(<App />);
+    const nav = getSidebarNav();
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'futurevision' } });
+    fireEvent.click(within(nav).getAllByRole('button', { name: /Bio page & links/i })[0]);
+    const wasLive = Boolean(screen.queryByText('Page is live'));
+    const form = screen.getByText('Bio page visibility').closest('form') as HTMLFormElement;
+    fireEvent.click(within(form).getAllByRole('checkbox')[0]);
+    // Saved the moment it changes, without pressing "Save bio page".
+    expect(await screen.findByText(wasLive ? /Page hidden: .* shows Page Not Found/i : /Page is live at/i)).toBeInTheDocument();
+    fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
+    fireEvent.click(within(nav).getAllByRole('button', { name: /Bio page & links/i })[0]);
+    expect(screen.getByText(wasLive ? 'Page is hidden' : 'Page is live')).toBeInTheDocument();
+    // Other fields still save with the button, and an unsaved change is shown.
+    expect(screen.queryByText(/Unsaved changes/i)).not.toBeInTheDocument();
+    const form2 = screen.getByText('Bio page visibility').closest('form') as HTMLFormElement;
+    fireEvent.change(within(form2).getAllByRole('textbox')[0], { target: { value: 'A new headline' } });
+    expect(screen.getByText(/Unsaved changes: press "Save bio page"/i)).toBeInTheDocument();
+  });
+
+  it('a new article without a cover queues its own Canva cover job, once (fix 53)', async () => {
+    render(<App />);
+    const nav = getSidebarNav();
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'futurevision' } });
+    fireEvent.click(within(nav).getByRole('button', { name: /^Articles$/i }));
+    fireEvent.click(screen.getAllByRole('button', { name: /New article/i })[0]);
+    fireEvent.change(screen.getByPlaceholderText(/Write article headline/i), { target: { value: 'Cover Job Test Guide' } });
+    fireEvent.change(screen.getByPlaceholderText(/Write or paste Markdown/i), { target: { value: '# Cover Job Test Guide\n\nBody.' } });
+    fireEvent.click(screen.getByRole('button', { name: /Submit article for approval/i }));
+    expect(await screen.findByText(/Submitted article "Cover Job Test Guide"/i)).toBeInTheDocument();
+    fireEvent.click(within(nav).getByRole('button', { name: /^Calendar/i }));
+    expect(await screen.findAllByText('16:9 Canva Blog Cover: Cover Job Test Guide')).toHaveLength(1);
+  });
+
+  it('offers each brand only its article sites: no Telegraph or Medium, developer sites for tech brands only (fix 26)', () => {
+    render(<App />);
+    const nav = getSidebarNav();
+    const siteOptions = () =>
+      Array.from((screen.getByLabelText(/Cross-post target platform/i) as HTMLSelectElement).options).map((o) => o.value);
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'nerdit' } });
+    fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Website for articles/i }));
+    expect(siteOptions()).toEqual(expect.arrayContaining(['hashnode', 'devto', 'gist', 'wordpress']));
+    expect(siteOptions()).not.toContain('telegraph');
+    expect(siteOptions()).not.toContain('medium');
+
+    fireEvent.change(screen.getByLabelText(/Active brand/i), { target: { value: 'akruti-sarees' } });
+    fireEvent.click(screen.getByRole('tab', { name: /Website for articles/i }));
+    expect(siteOptions()).toEqual(expect.arrayContaining(['wordpress', 'blogger', 'tumblr']));
+    for (const t of ['hashnode', 'devto', 'gist', 'telegraph', 'medium']) expect(siteOptions()).not.toContain(t);
+  });
+
   it('configures Auto Cross-Posting in Settings and cross-posts articles to Hashnode + creates social teaser', async () => {
     render(<App />);
     const nav = getSidebarNav();
@@ -649,15 +701,41 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Website for articles/i }));
 
     fireEvent.change(screen.getByLabelText(/Cross-post target platform/i), { target: { value: 'hashnode' } });
+    // Fix 52: each site row uses the shared account unless the brand connects its own.
+    const accountSelect = screen.getByLabelText(/Account for this site/i) as HTMLSelectElement;
+    expect(accountSelect.value).toBe('shared');
+    expect(screen.getByText(/Posts use the shared account/i)).toBeInTheDocument();
+    fireEvent.change(accountSelect, { target: { value: 'own' } });
+    expect(screen.getByText(/Posts use this brand's own account/i)).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText(/64f1c/i), { target: { value: 'pub-nerdit-1' } });
     fireEvent.change(screen.getByPlaceholderText(/Hashnode Personal Access Token/i), { target: { value: 'hn_tok_1234' } });
     fireEvent.click(screen.getByRole('button', { name: /Save Hashnode cross-post settings/i }));
-    expect(await screen.findByText(/Hashnode:\s*Connected/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Hashnode:\s*Connected.*own account/i)).toBeInTheDocument();
 
-    // Open Articles -> click Cross-post all API sites -> verify posted link and create social teaser
+    // Open Articles: no copies before the article is live (fix 44); publishing (live at once in the local demo)
+    // posts the Hashnode copy, then the social teaser can be made.
     fireEvent.click(within(nav).getByRole('button', { name: /^Articles$/i }));
-    fireEvent.click(screen.getAllByRole('button', { name: /Cross-post all API sites/i })[0]);
-    expect(await screen.findByText(/Cross-posted to 1 site\(s\)/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Cross-post all API sites/i })).not.toBeInTheDocument();
+    expect(screen.getAllByText(/Copies start after the article is live/i).length).toBeGreaterThan(0);
+    // Fix 53: no cover yet, so it waits for pictures: approving and publishing are refused.
+    expect(screen.getAllByText(/Waiting for pictures/i).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getAllByRole('button', { name: /^Approve$/i })[0]);
+    expect(await screen.findByText('Add the cover and at least 2 pictures first')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: /Send draft to NERDIT/i })[0]);
+    await waitFor(() => expect(screen.queryByText(/Sent to NERDIT as a draft/i)).not.toBeInTheDocument());
+    // "Make cover" queues the cover-only Canva job; a second press does not queue another.
+    fireEvent.click(screen.getAllByRole('button', { name: /^Make cover$/i })[0]);
+    expect(await screen.findByText(/Queued the Canva cover/i)).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /Cover queued/i })[0]).toBeDisabled();
+    fireEvent.click(screen.getAllByRole('button', { name: /Edit & images/i })[0]);
+    fireEvent.change(screen.getByLabelText(/Cover image URL/i), {
+      target: { value: 'https://cdn.nerdit.in/covers/fastapi-cover.png' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save article changes/i }));
+    expect(screen.queryByText(/Waiting for pictures/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: /Send draft to NERDIT/i })[0]);
+    expect(await screen.findByText(/Sent to NERDIT as a draft/i)).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /Cross-post all API sites/i }).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/✓ Posted/i).length).toBeGreaterThan(0);
 
     fireEvent.click(screen.getAllByRole('button', { name: /Create social teaser/i })[0]);
@@ -686,10 +764,13 @@ describe('Brand Studio Graphical App', () => {
     expect(within(dialog).getByText(/Cross-post teaser sent to WordPress/i)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: /Close preview/i }));
 
-    // Daily Auto-Article generator & GitHub Actions cross-post trigger in Articles
-    fireEvent.click(screen.getByRole('button', { name: /Generate Today's Scheduled Article/i }));
-    expect(await screen.findByText(/scheduled for approval/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/10:00\s*am\s*IST/i).length).toBeGreaterThan(0);
+    // Fix 53: the cloud daily-article button is gone (the PC writer writes it); GitHub cross-post trigger stays.
+    expect(screen.queryByRole('button', { name: /Generate Today's Scheduled Article/i })).not.toBeInTheDocument();
+    // Write with AI stays clickable while the bridge is offline and says why nothing was written.
+    fireEvent.click(screen.getAllByRole('button', { name: /^Edit & images$/i })[0]);
+    fireEvent.click(screen.getByRole('button', { name: /Write with AI \(Offline\)/i }));
+    expect(screen.getByText(/The CLI Bridge is offline\. It starts by itself/i)).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
 
     fireEvent.click(screen.getByRole('button', { name: /Run GitHub Cross-Post/i }));
     expect(await screen.findByText(/Dispatched futurevisioncomputers\/nerdit-cloud-poster workflows/i)).toBeInTheDocument();
@@ -750,9 +831,10 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getByLabelText(/Search posts/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/Filter by format/i)).toBeInTheDocument();
 
-    // 2. Articles shows API targets (Telegraph & GitHub Gist) with zero Substack/daily.dev/Quora
+    // 2. Articles shows API targets (GitHub Gist) with zero Substack/daily.dev/Quora; fix 26: no Telegraph or Medium.
     fireEvent.click(within(nav).getByRole('button', { name: /^Articles/i }));
-    expect(screen.getAllByText(/Telegraph \(teleg\.ph\)/i).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Telegraph/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Medium/i)).not.toBeInTheDocument();
     expect(screen.getAllByText(/GitHub Gist/i).length).toBeGreaterThan(0);
     expect(screen.queryByText(/Browser Kit/i)).not.toBeInTheDocument();
 
@@ -761,12 +843,19 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getByText(/AI Search Referrals/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /^7d$/i }));
     expect(screen.getByLabelText(/Add or import subscriber emails/i)).toBeInTheDocument();
+    // Fix 30: adding subscribers needs the consent tick.
+    const addSubs = screen.getByRole('button', { name: /Add Subscribers/i });
+    expect(addSubs).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(/These people agreed to get email from/i));
+    expect(addSubs).toBeEnabled();
     expect(screen.getByLabelText(/Campaign subject/i)).toBeInTheDocument();
 
     // 4. Settings shows GoDaddy SMTP option & NVIDIA NIM Cloud AI status
     fireEvent.click(within(nav).getByRole('button', { name: /^Settings$/i }));
     fireEvent.click(screen.getByRole('tab', { name: /Report emails/i }));
     expect(screen.getAllByText(/GoDaddy Domain SMTP/i).length).toBeGreaterThan(0);
+    // Fix 31: one daily total across all of this brand's mail (default 200).
+    expect(screen.getByLabelText(/Most mails a day/i)).toHaveValue(200);
     fireEvent.click(screen.getByRole('tab', { name: /^System$/i }));
     expect(screen.getByText(/NVIDIA NIM Free Key Active/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: /Ads & Tracking/i }));
@@ -784,7 +873,13 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(within(nav).getByRole('button', { name: /^Articles/i }));
     const pubBtns = screen.queryAllByRole('button', { name: /Send draft to NERDIT|Publish to website/i });
     if (pubBtns.length > 0 && screen.queryAllByRole('button', { name: /Sync Site Stats/i }).length === 0) {
-      fireEvent.click(pubBtns[0]);
+      // Fix 53: the article needs its cover before it can be published.
+      fireEvent.click(screen.getAllByRole('button', { name: /Edit & images/i })[0]);
+      fireEvent.change(screen.getByLabelText(/Cover image URL/i), {
+        target: { value: 'https://cdn.nerdit.in/covers/fastapi-cover.png' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Save article changes/i }));
+      fireEvent.click(screen.getAllByRole('button', { name: /Send draft to NERDIT|Publish to website/i })[0]);
       await screen.findAllByRole('button', { name: /Sync Site Stats/i });
     }
     expect(screen.getAllByRole('button', { name: /Sync Site Stats/i }).length).toBeGreaterThan(0);
