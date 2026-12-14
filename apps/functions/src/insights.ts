@@ -51,7 +51,7 @@ export interface InsightsSyncSummary {
   errors: { postId: string; platform: SocialPlatform; error: string }[];
 }
 
-function maskSecretValues(text: string, secret?: Partial<SecretPayload> | Partial<ReportEmailSecret>): string {
+export function maskSecretValues(text: string, secret?: Partial<SecretPayload> | Partial<ReportEmailSecret>): string {
   let out = text;
   if (!secret) return out;
   const s = secret as Partial<SecretPayload> & Partial<ReportEmailSecret>;
@@ -61,7 +61,7 @@ function maskSecretValues(text: string, secret?: Partial<SecretPayload> | Partia
   return out;
 }
 
-async function readJsonSafe(res: Response): Promise<Record<string, unknown>> {
+export async function readJsonSafe(res: Response): Promise<Record<string, unknown>> {
   const raw = await res.text();
   try {
     return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
@@ -230,13 +230,12 @@ export async function fetchFacebookPostInsights(
 }
 
 /** Refreshes YouTube token if needed and fetches view/like/comment statistics for a video ID. */
-export async function fetchYouTubeVideoInsights(
-  videoId: string,
+/** Returns a working YouTube access token, refreshing it first when it is about to expire. */
+export async function youTubeAccessToken(
   secret: SecretPayload,
-  deps: { fetch?: FetchLike; nowIso?: string; onSecretRefresh?: (patch: Partial<SecretPayload>) => Promise<void> } = {},
-): Promise<PostInsightsMetrics> {
+  deps: { fetch?: FetchLike; onSecretRefresh?: (patch: Partial<SecretPayload>) => Promise<void> } = {},
+): Promise<string> {
   const f = deps.fetch ?? fetch;
-  const nowIso = deps.nowIso ?? new Date().toISOString();
   let accessToken = secret.accessToken;
 
   if (secret.refreshToken && secret.clientId && secret.clientSecret) {
@@ -264,6 +263,18 @@ export async function fetchYouTubeVideoInsights(
       await deps.onSecretRefresh?.({ accessToken, expiresAt: newExpiresAt });
     }
   }
+
+  return accessToken;
+}
+
+export async function fetchYouTubeVideoInsights(
+  videoId: string,
+  secret: SecretPayload,
+  deps: { fetch?: FetchLike; nowIso?: string; onSecretRefresh?: (patch: Partial<SecretPayload>) => Promise<void> } = {},
+): Promise<PostInsightsMetrics> {
+  const f = deps.fetch ?? fetch;
+  const nowIso = deps.nowIso ?? new Date().toISOString();
+  const accessToken = await youTubeAccessToken(secret, deps);
 
   const res = await f(
     `https://www.googleapis.com/youtube/v3/videos?part=statistics&id=${encodeURIComponent(videoId)}`,

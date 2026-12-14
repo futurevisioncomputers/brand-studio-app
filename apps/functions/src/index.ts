@@ -197,6 +197,7 @@ import {
   type PaidAnalyticsSecret,
 } from './paidAnalytics';
 import { processDuePosts, type PublishAdapter } from './scheduler';
+import { runPostHistoryStep, type HistoryCursorState } from './postHistory';
 
 if (!getApps().length) {
   initializeApp();
@@ -2011,6 +2012,37 @@ export const runScheduledSocialPosts = onSchedule(
           }
         }
       }
+    }
+
+    // 4. Post history (Part G, Task 17): every past post and its stats, one page per platform per brand per run,
+    // inside the same job and budget. The backfill resumes from a saved cursor; afterwards the last 60 days refresh daily.
+    if (Date.now() < startMs + SCHEDULER_BUDGET_MS - 30_000) {
+      const histBrands = await db().collection('brands').where('active', '==', true).get();
+      for (const bd of histBrands.docs) {
+        if (Date.now() >= startMs + SCHEDULER_BUDGET_MS - 30_000) break;
+        const stateRef = db().doc(`brands/${bd.id}/meta/historyCursor`);
+        try {
+          await runPostHistoryStep(bd.id, {
+            loadSecret: async (brandId, platform) => (await loadSecretOnce(brandId, platform)) ?? null,
+            getState: async () => ((await stateRef.get()).data() as HistoryCursorState | undefined) ?? {},
+            setState: async (state) => {
+              await stateRef.set(state);
+            },
+            saveItems: async (items) => {
+              const batch = db().batch();
+              for (const it of items) batch.set(db().doc(`postHistory/${it.id}`), it);
+              await batch.commit();
+            },
+            onSecretRefresh: async (patch) => {
+              await db().doc(`brands/${bd.id}/socialSecrets/youtube`).set(patch, { merge: true });
+            },
+            deadlineMs: startMs + SCHEDULER_BUDGET_MS,
+          });
+        } catch (err) {
+          console.warn(`Post history step failed for ${bd.id}:`, err instanceof Error ? err.message : err);
+        }
+      }
+
     }
   },
 );

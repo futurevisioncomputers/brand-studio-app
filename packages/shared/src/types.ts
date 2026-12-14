@@ -359,6 +359,29 @@ export interface SocialConnectionSummary {
   updatedAt?: string;
 }
 
+/** Part G: one past post on a platform, with its stats, read-only from the platform (Task 17). */
+export interface HistoryPost {
+  /** `${brandId}_${platform}_${mediaId}`: stable, so a re-import overwrites instead of duplicating. */
+  id: string;
+  brandId: string;
+  platform: 'instagram' | 'facebook' | 'youtube' | 'pinterest';
+  mediaId: string;
+  type: 'reel' | 'carousel' | 'image' | 'video' | 'text' | 'pin';
+  postedAt: string;
+  /** The caption's first 500 characters. */
+  captionHead: string;
+  permalink: string;
+  likes: number;
+  comments: number;
+  shares?: number;
+  saves?: number;
+  reach?: number;
+  views?: number;
+  /** Reels only: average watch time in seconds. */
+  avgWatchSec?: number;
+  syncedAt: string;
+}
+
 export interface PostInsightsMetrics {
   reach?: number;
   impressions?: number;
