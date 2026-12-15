@@ -13,3 +13,4 @@ export * from './commentSignals';
 export * from './hookPattern';
 export * from './engagement';
 export * from './learnFromHistory';
+export * from './whatsapp';

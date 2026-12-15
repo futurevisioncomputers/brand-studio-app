@@ -46,6 +46,13 @@
         }
       },
       {
+        "source": "/api/whatsappWebhook",
+        "function": {
+          "functionId": "whatsappWebhook",
+          "region": "asia-south1"
+        }
+      },
+      {
         "source": "/api/articleOAuth",
         "function": {
           "functionId": "articleOAuth",

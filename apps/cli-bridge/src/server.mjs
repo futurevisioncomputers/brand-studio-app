@@ -4,10 +4,11 @@ import { spawn } from 'node:child_process';
 import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DEFAULT_BRAND_API, WRITER_TOKEN_PATH, readWriterToken, runAllEnabledFromCli } from './nightly-articles.mjs';
-import { loadSeriesKit, seriesPromptBlock } from './seriesKit.mjs';
+import { loadSeriesKit, reelsFirstError, seriesPromptBlock } from './seriesKit.mjs';
 import { makeCoverRoutine, makeDesignRoutine, makePcCall, startPcLink } from './pcLink.mjs';
 import { PC_HOURS_NOTE, insidePcHours, nextPcWindowStart } from './pcHours.mjs';
 import { createCanvaChecker, runCanvaMcpCheck } from './canvaCheck.mjs';
+import { getScannerStatus, readScannerConfig, saveScannerConfig, scanReadOnlyChats } from './whatsappScanner.mjs';
 import {
   APP_ROOT,
   CANVA_CATALOG_PATH,
@@ -218,6 +219,39 @@ export function createCliBridgeServer(deps = {}) {
     if (req.method === 'GET' && url.pathname === '/canva-status') {
       // Fix 53 part 5: the app asks this while designs wait for Canva (answer kept for 4 minutes).
       sendJson(res, 200, { ok: true, canvaConnected: await canvaConnected() });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/whatsapp/status') {
+      const cfg = readScannerConfig();
+      const status = await getScannerStatus(cfg);
+      sendJson(res, 200, { ok: true, mcpUrl: cfg.mcpUrl, ...status });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/whatsapp/config') {
+      const body = await readJsonBody(req);
+      const next = saveScannerConfig({
+        ...(typeof body.mcpUrl === 'string' && body.mcpUrl.trim() ? { mcpUrl: body.mcpUrl.trim() } : {}),
+        ...(typeof body.mcpToken === 'string' ? { mcpToken: body.mcpToken.trim() } : {}),
+      });
+      const status = await getScannerStatus(next);
+      sendJson(res, 200, { ok: true, mcpUrl: next.mcpUrl, tokenConfigured: Boolean(next.mcpToken), ...status });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/whatsapp/scan-chats') {
+      const body = await readJsonBody(req);
+      const cfg = readScannerConfig();
+      const scanned = await scanReadOnlyChats(cfg, {
+        since: typeof body.since === 'string' ? body.since : '30d',
+        personalFilter: body.personalFilter !== false,
+        enquiryMarkers: Array.isArray(body.enquiryMarkers) ? body.enquiryMarkers : undefined,
+        studentMarkers: Array.isArray(body.studentMarkers) ? body.studentMarkers : undefined,
+        blockedPhones: Array.isArray(body.blockedPhones) ? body.blockedPhones : undefined,
+        limit: Number(body.limit) || 30,
+      });
+      sendJson(res, scanned.ok ? 200 : 400, scanned);
       return;
     }
 
@@ -488,7 +522,8 @@ export function createCliBridgeServer(deps = {}) {
               return;
             }
             const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-            const canvaCheck = checkCanvaPack(manifest, packDir);
+            const tooStill = reelsFirstError(manifest, loadSeriesKit(brandSlug));
+            const canvaCheck = tooStill ? { ok: false, error: tooStill } : checkCanvaPack(manifest, packDir);
             if (!canvaCheck.ok) {
               saveJobRecord({
                 ...jobRecord,

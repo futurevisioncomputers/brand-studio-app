@@ -1270,6 +1270,42 @@ export const HELP_TEXT = {
     what: 'Automatically DMs tracked links when followers comment a trigger word within 7 days.',
     when: 'Create rules like PYTHON or FEES inside Settings; polled every 15 minutes.',
   },
+  'nav.whatsapp': {
+    title: 'WhatsApp',
+    group: 'Navigation',
+    what: 'Shows read-only scanner action reports or your live Cloud API inbox and chatbot.',
+    when: 'Open daily to check pending leads, reply drafts, or customer chats.',
+  },
+  'whatsapp.mode': {
+    title: 'WhatsApp integration mode',
+    group: 'Settings',
+    what: 'Choose between read-only QR Scanner (no Cloud API needed) or official WhatsApp Cloud API.',
+    when: 'Pick Scanner for enquiry reports and draft suggestions, or Cloud API to auto-reply.',
+  },
+  'whatsapp.scanner': {
+    title: 'PC QR Scanner (Read-Only)',
+    group: 'Settings',
+    what: 'Links local whatsapp-mcp over QR to build Work Done, Pending, Todo, and Reply reports.',
+    when: 'Never sends messages; personal saved contacts without business markers stay off cloud.',
+  },
+  'whatsapp.cloudApi': {
+    title: 'WhatsApp Cloud API',
+    group: 'Settings',
+    what: 'Connects Meta Phone Number ID, Access Token, and Webhook to read and send replies.',
+    when: 'Requires a Meta Business Cloud API number and verified webhook URL.',
+  },
+  'whatsapp.chatbot': {
+    title: 'Chatbot auto-reply guard',
+    group: 'Settings',
+    what: 'Answers safe general questions automatically while keeping fees, discounts, and complaints as drafts.',
+    when: 'Set Off, Drafts only, or Auto-reply safe once your Fact Sheet is ready.',
+  },
+  'whatsapp.factSheet': {
+    title: 'Approved Fact Sheet',
+    group: 'Settings',
+    what: 'Source of truth for centres, timings, and courses used by chatbot replies and scanner drafts.',
+    when: 'Keep numbers exact so unverified prices never leave automatically.',
+  },
 } as const satisfies Record<string, HelpEntry>;
 
 export type HelpId = keyof typeof HELP_TEXT;

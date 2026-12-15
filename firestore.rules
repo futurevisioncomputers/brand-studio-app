@@ -199,5 +199,30 @@ service cloud.firestore {
       allow read: if true;
       allow write: if false;
     }
+
+    // Dual-mode WhatsApp integration (all writes go through Admin-SDK Cloud Functions).
+    match /waChats/{chatId} {
+      allow read: if canAccessBrand(resource.data.brandId)
+        && roleForBrand(resource.data.brandId) in ['admin', 'manager', 'brand_manager'];
+      allow write: if false;
+
+      match /messages/{messageId} {
+        allow read: if roleForBrand(get(/databases/$(database)/documents/waChats/$(chatId)).data.brandId)
+          in ['admin', 'manager', 'brand_manager'];
+        allow write: if false;
+      }
+    }
+
+    match /waOutbox/{itemId} {
+      allow read: if canAccessBrand(resource.data.brandId)
+        && roleForBrand(resource.data.brandId) in ['admin', 'manager', 'brand_manager'];
+      allow write: if false;
+    }
+
+    match /waReports/{brandId} {
+      allow read: if canAccessBrand(brandId)
+        && roleForBrand(brandId) in ['admin', 'manager', 'brand_manager'];
+      allow write: if false;
+    }
   }
 }

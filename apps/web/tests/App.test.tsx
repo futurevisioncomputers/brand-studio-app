@@ -937,4 +937,65 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(screen.getByRole('button', { name: /Yes, delete post/i }));
     expect(await screen.findByText(/Deleted post/i)).toBeInTheDocument();
   });
+
+  it('supports dual-mode WhatsApp integration: QR Scanner 4-part report + personal filter and Cloud API settings', async () => {
+    render(<App />);
+    const nav = getSidebarNav();
+    const brandSelect = screen.getByLabelText(/Active brand/i);
+    fireEvent.change(brandSelect, { target: { value: 'futurevision' } });
+
+    fireEvent.click(within(nav).getByRole('button', { name: /^WhatsApp$/i }));
+    expect(screen.getByText(/1\. QR Scanner \(No Cloud API Needed\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/2\. WhatsApp Cloud API \(Official Auto-Chatbot\)/i)).toBeInTheDocument();
+
+    // Switch brand to QR Scanner (Read-Only Reports)
+    fireEvent.click(screen.getByRole('button', { name: /Use QR Scanner \(Read-Only\)/i }));
+    expect(await screen.findByText(/QR Scanner · Read-Only Reports/i)).toBeInTheDocument();
+
+    // Paste mixed personal + business chats and verify 4-part report filters personal chat
+    fireEvent.click(screen.getByRole('button', { name: /Paste Chats JSON/i }));
+    const jsonBox = screen.getByPlaceholderText(/Priya Enq|"Python batch fee\?"/i);
+    fireEvent.change(jsonBox, {
+      target: {
+        value: JSON.stringify([
+          { phone: '919800000001', name: 'Mom', lastMessage: 'Dinner ready?', lastMessageBy: 'customer' },
+          {
+            phone: '919800000002',
+            name: 'Priya Enq',
+            lastMessage: 'What is the Python & AI batch fee at Vesu?',
+            lastMessageBy: 'customer',
+          },
+          {
+            phone: '919800000003',
+            name: 'Rahul Student',
+            lastMessage: 'Shared your timetable for 10 AM.',
+            lastMessageBy: 'staff',
+          },
+        ]),
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Build Report from Pasted Chats/i }));
+
+    expect(await screen.findByText(/Work Done \(1\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Pending Work \(1\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/What To Do \(1\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/What To Reply \(1\)/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Priya Enq \(919800000002\)/i)).toHaveLength(2);
+    expect(screen.getByText(/Rahul Student \(919800000003\)/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Mom \(919800000001\)/i)).not.toBeInTheDocument();
+
+    // Switch via Settings -> WhatsApp to Cloud API mode
+    fireEvent.click(screen.getByRole('button', { name: /Switch Mode \/ Settings/i }));
+    expect(await screen.findByText(/WhatsApp Integration — Future Vision Computers Institute/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^WhatsApp Cloud API/i }));
+    expect(screen.getByText(/Meta WhatsApp Cloud API Credentials/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. 1049000111222/i), {
+      target: { value: '1049888777666' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save WhatsApp settings/i }));
+    expect(await screen.findByText(/Saved WhatsApp \(cloud api\) settings/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Open WhatsApp workspace/i }));
+    expect(await screen.findByText(/Cloud API · Read, Reply & Chatbot/i)).toBeInTheDocument();
+  });
 });

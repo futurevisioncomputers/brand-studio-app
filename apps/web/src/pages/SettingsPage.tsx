@@ -22,6 +22,7 @@ import {
   KeyRound,
   Link2,
   Mail,
+  MessageCircle,
   RefreshCw,
   RotateCcw,
   ShoppingBag,
@@ -33,6 +34,7 @@ import {
   Users,
 } from 'lucide-react';
 import AutoGenerateModal from '../components/AutoGenerateModal';
+import WhatsAppSettingsPanel from '../components/WhatsAppSettingsPanel';
 import { BrandAvatar } from '../components/ui/BrandAvatar';
 import { InfoTip } from '../components/ui/InfoTip';
 import { Field } from '../components/ui/StudioControls';
@@ -303,6 +305,7 @@ export default function SettingsPage() {
     { id: 'analytics', label: 'Ads & Tracking', icon: TrendingUp, visible: canManageConns },
     { id: 'shopify', label: 'Shopify', icon: ShoppingBag, visible: canManageConns && hasShopify },
     { id: 'emails', label: 'Report emails', icon: Mail, visible: canManageConns },
+    { id: 'whatsapp', label: 'WhatsApp', icon: MessageCircle, visible: Boolean(brand && can('wa_manage', brand.id)) },
     { id: 'team', label: 'Team', icon: Users, visible: canManageUsers },
     { id: 'system', label: 'System', icon: Terminal, visible: canManageUsers },
   ];
@@ -499,6 +502,7 @@ export default function SettingsPage() {
 
       {currentSection === 'rules' && <BrandSettingsPage />}
       {currentSection === 'accounts' && <SocialAccountsPage />}
+      {currentSection === 'whatsapp' && brand && <WhatsAppSettingsPanel brand={brand} />}
       {currentSection === 'team' && <TeamPage />}
 
       {/* Website for articles */}

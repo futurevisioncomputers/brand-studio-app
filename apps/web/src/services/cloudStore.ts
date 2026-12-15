@@ -38,6 +38,14 @@ import type {
   UserProfile,
   UserStatus,
   WebsiteCmsType,
+  BrandWhatsAppConfig,
+  ScannerChatInput,
+  WhatsAppActionReport,
+  WhatsAppChatbotMode,
+  WhatsAppMessage,
+  WhatsAppMode,
+  WhatsAppOutboxItem,
+  WhatsAppThread,
 } from '@brand-studio/shared';
 import { functionsBaseUrl, getFirebaseClients } from '../firebase';
 
@@ -1168,4 +1176,151 @@ export async function cloudLoadLearning(brandId: string): Promise<{
   };
   const [learn, ask, audience] = await Promise.all([read('learnReport'), read('askSignals'), read('audience')]);
   return { learn, ask: ask as never, audience: audience as never };
+}
+
+export function subscribeToWhatsAppBrandData(
+  brandId: string,
+  callbacks: {
+    onThreads: (threads: WhatsAppThread[]) => void;
+    onOutbox: (outbox: WhatsAppOutboxItem[]) => void;
+    onReport: (report: WhatsAppActionReport | null) => void;
+  },
+  onError: (err: string) => void,
+): Unsubscribe {
+  const clients = getFirebaseClients();
+  if (!clients || !brandId) {
+    callbacks.onThreads([]);
+    callbacks.onOutbox([]);
+    callbacks.onReport(null);
+    return () => {};
+  }
+  const { db } = clients;
+  const u1 = onSnapshot(
+    query(collection(db, 'waChats'), where('brandId', '==', brandId)),
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WhatsAppThread, 'id'>) }));
+      list.sort((a, b) => String(b.lastMessageAt || '').localeCompare(String(a.lastMessageAt || '')));
+      callbacks.onThreads(list);
+    },
+    (err) => onError(err.message),
+  );
+  const u2 = onSnapshot(
+    query(collection(db, 'waOutbox'), where('brandId', '==', brandId)),
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WhatsAppOutboxItem, 'id'>) }));
+      list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      callbacks.onOutbox(list);
+    },
+    (err) => onError(err.message),
+  );
+  const u3 = onSnapshot(
+    doc(db, 'waReports', brandId),
+    (snap) => {
+      callbacks.onReport(snap.exists() ? ({ id: snap.id, ...(snap.data() as Omit<WhatsAppActionReport, 'id'>) }) : null);
+    },
+    (err) => onError(err.message),
+  );
+  return () => {
+    u1();
+    u2();
+    u3();
+  };
+}
+
+export function subscribeToWhatsAppMessages(
+  chatId: string,
+  onMessages: (msgs: WhatsAppMessage[]) => void,
+  onError: (err: string) => void,
+): Unsubscribe {
+  const clients = getFirebaseClients();
+  if (!clients || !chatId) {
+    onMessages([]);
+    return () => {};
+  }
+  return onSnapshot(
+    collection(clients.db, 'waChats', chatId, 'messages'),
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WhatsAppMessage, 'id'>) }));
+      list.sort((a, b) => String(a.ts || '').localeCompare(String(b.ts || '')));
+      onMessages(list);
+    },
+    (err) => onError(err.message),
+  );
+}
+
+export async function cloudSaveWhatsAppConfig(
+  brandId: string,
+  input: {
+    mode: WhatsAppMode;
+    personalFilter?: boolean;
+    enquiryMarkers?: string[] | string;
+    studentMarkers?: string[] | string;
+    blockedPhones?: string[] | string;
+    linkedScannerPhone?: string;
+    phoneNumberId?: string;
+    wabaId?: string;
+    displayPhone?: string;
+    accessToken?: string;
+    verifyToken?: string;
+    appSecret?: string;
+    clearAccessToken?: boolean;
+    clearAppSecret?: boolean;
+    chatbotMode?: WhatsAppChatbotMode;
+    factSheet?: string;
+    workingHoursStart?: string;
+    workingHoursEnd?: string;
+    afterHoursMessage?: string;
+    dailyCap?: number;
+    autoReplyCooldownHours?: number;
+  },
+): Promise<{ whatsapp: BrandWhatsAppConfig; verifyToken?: string }> {
+  return callCloudFunction('brandApi', {
+    action: 'set-whatsapp-config',
+    brandId,
+    ...stripUndefined(input),
+  });
+}
+
+export async function cloudGenerateWhatsAppScannerReport(
+  brandId: string,
+  input: { chats: ScannerChatInput[]; sourceType?: 'whatsapp_mcp' | 'uploaded_chats'; linkedPhone?: string; syncEnquiries?: boolean },
+): Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }> {
+  return callCloudFunction('brandApi', {
+    action: 'wa-generate-scanner-report',
+    brandId,
+    ...stripUndefined(input),
+  });
+}
+
+export async function cloudSendWhatsAppReply(
+  brandId: string,
+  chatId: string,
+  text: string,
+): Promise<{ waMessageId: string }> {
+  return callCloudFunction('brandApi', { action: 'wa-send-reply', brandId, chatId, text });
+}
+
+export async function cloudApproveWhatsAppDraft(
+  brandId: string,
+  outboxId: string,
+  text?: string,
+): Promise<{ waMessageId: string }> {
+  return callCloudFunction('brandApi', {
+    action: 'wa-approve-draft',
+    brandId,
+    outboxId,
+    ...(text !== undefined ? { text } : {}),
+  });
+}
+
+export async function cloudDiscardWhatsAppDraft(brandId: string, outboxId: string): Promise<void> {
+  await callCloudFunction('brandApi', { action: 'wa-discard-draft', brandId, outboxId });
+}
+
+export async function cloudMarkWhatsAppDone(brandId: string, chatId: string, status: 'open' | 'done'): Promise<void> {
+  await callCloudFunction('brandApi', { action: 'wa-mark-done', brandId, chatId, status });
+}
+
+export async function cloudClearWhatsAppData(brandId: string, chatId?: string): Promise<void> {
+  await callCloudFunction('brandApi', { action: 'wa-clear-data', brandId, ...(chatId ? { chatId } : {}) });
 }

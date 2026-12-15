@@ -18,6 +18,7 @@ import PosterQueuePage from './pages/PosterQueuePage';
 import PublicBioPage, { extractPublicBioSlug } from './pages/PublicBioPage';
 import ReportsPage from './pages/ReportsPage';
 import SettingsPage from './pages/SettingsPage';
+import WhatsAppPage from './pages/WhatsAppPage';
 
 function StudioShell() {
   const {
@@ -99,6 +100,7 @@ function StudioShell() {
           {activeTab === 'poster' && <PosterQueuePage />}
           {activeTab === 'composer' && <ComposerPage />}
           {activeTab === 'enquiries' && <EnquiriesPage />}
+          {activeTab === 'whatsapp' && <WhatsAppPage />}
           {activeTab === 'linkinbio' && <LinkInBioPage />}
           {activeTab === 'festivals' && <FestivalsCatalogPage />}
           {activeTab === 'articles' && <ArticlesPage />}

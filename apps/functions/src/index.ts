@@ -95,6 +95,7 @@ import {
   type ClaimResult,
 } from './articleLive';
 import { HttpError, requireAction, verifyBearerToken } from './auth';
+import { handleWhatsAppBrandAction, handleWhatsAppWebhookRequest } from './whatsapp';
 import {
   claimPcJob,
   cleanHeartbeat,
@@ -1387,6 +1388,17 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       return;
     }
 
+    const waHandled = await handleWhatsAppBrandAction(
+      String(req.body?.action || ''),
+      brandId,
+      (req.body ?? {}) as Record<string, unknown>,
+      req.headers.authorization,
+    );
+    if (waHandled) {
+      res.status(waHandled.status).json(waHandled.json);
+      return;
+    }
+
     await requireAction(req.headers.authorization, 'edit_brand_settings', brandId);
     await db().doc(`brands/${brandId}`).set({ ...req.body.patch, updatedAt: new Date().toISOString() }, { merge: true });
     await syncPublicBioDoc(brandId);
@@ -2351,6 +2363,26 @@ export const shopifyWebhook = onRequest({ invoker: 'public' }, async (req, res) 
     const postId = `shopify-${brandId}-${toSlug(String(product.id)) || Date.now()}`;
     await db().doc(`socialPosts/${postId}`).set(draft, { merge: true });
     res.status(200).json({ ok: true, postId, status: draft.status });
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+/** Official Meta WhatsApp Cloud API webhook (GET challenge verify + POST inbound messages & auto-chatbot). */
+export const whatsappWebhook = onRequest({ invoker: 'public' }, async (req, res) => {
+  try {
+    const out = await handleWhatsAppWebhookRequest({
+      method: req.method,
+      query: (req.query ?? {}) as Record<string, unknown>,
+      headers: (req.headers ?? {}) as Record<string, unknown>,
+      body: req.body,
+      rawBody: req.rawBody,
+    });
+    if (out.rawText !== undefined) {
+      res.status(out.status).send(out.rawText);
+      return;
+    }
+    res.status(out.status).json(out.body);
   } catch (err) {
     sendError(res, err);
   }

@@ -6,6 +6,7 @@ import {
   Hand,
   Home,
   Inbox,
+  MessageCircle,
   MousePointerClick,
   PenSquare,
   Settings,
@@ -112,6 +113,13 @@ export function useRoleNavItems() {
           icon: Inbox,
           visible: !isPosterOnly && (can('propose_draft', activeBrand?.id) || can('approve_schedule', activeBrand?.id)),
           badge: newEnqCount,
+        },
+        {
+          id: 'whatsapp',
+          label: 'WhatsApp',
+          helpId: 'nav.whatsapp',
+          icon: MessageCircle,
+          visible: !isPosterOnly && can('wa_view', activeBrand?.id),
         },
         {
           id: 'linkinbio',

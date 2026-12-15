@@ -10,4 +10,5 @@ packs/
 apps/cli-bridge/.jobs/
 # Fix 53: the PC daily writer token (secret).
 apps/cli-bridge/.writer-token
+apps/cli-bridge/.wa-scanner.json
 .superpowers/

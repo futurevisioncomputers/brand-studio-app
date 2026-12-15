@@ -40,6 +40,7 @@ import {
   type BrandAction,
   type BrandArticle,
   type BrandProfile,
+  type BrandWhatsAppConfig,
   type DesignRequest,
   type Enquiry,
   type EnquirySource,
@@ -51,6 +52,7 @@ import {
   type FestivalEvent,
   type GoogleWorkspaceConfig,
   type ReportSnapshot,
+  type ScannerChatInput,
   type ShopifyProductInput,
   type SocialConnectionSummary,
   type SocialFormat,
@@ -62,6 +64,10 @@ import {
   type UserProfile,
   type UserRole,
   type WebsiteCmsType,
+  type WhatsAppActionReport,
+  type WhatsAppChatbotMode,
+  type WhatsAppMode,
+  buildScannerActionReportFallback,
   coverTargetArticleId,
   nextCanvaWaitingJob,
   existingCoverRequest,
@@ -73,6 +79,7 @@ import { getFirebaseClients, isFirebaseConfigured } from '../firebase';
 import {
   cloudAddFestival,
   cloudApprovePost,
+  cloudApproveWhatsAppDraft,
   cloudBridgeOfflineAlert,
   cloudCanvaWaitingAlert,
   cloudPcBridgeStatus,
@@ -116,6 +123,12 @@ import {
   cloudSeedStarterWorkspace,
   cloudSyndicateArticle,
   cloudCheckArticleLive,
+  cloudClearWhatsAppData,
+  cloudDiscardWhatsAppDraft,
+  cloudGenerateWhatsAppScannerReport,
+  cloudMarkWhatsAppDone,
+  cloudSaveWhatsAppConfig,
+  cloudSendWhatsAppReply,
   cloudSyncArticleStats,
   cloudSyncGoogleSheets,
   cloudSyncInsights,
@@ -148,6 +161,7 @@ export type NavTab =
   | 'poster'
   | 'composer'
   | 'enquiries'
+  | 'whatsapp'
   | 'linkinbio'
   | 'festivals'
   | 'articles'
@@ -165,6 +179,7 @@ export type SettingsSection =
   | 'analytics'
   | 'shopify'
   | 'emails'
+  | 'whatsapp'
   | 'team'
   | 'system';
 
@@ -550,6 +565,46 @@ interface StudioContextValue {
   dismissDesignRequest: (requestId: string) => Promise<void>;
   upsertUser: (user: Omit<UserProfile, 'uid' | 'createdAt'> & { uid?: string }) => Promise<{ passwordSetupLink?: string }>;
   generateMemberInviteLink: (email: string) => Promise<string>;
+  saveWhatsAppConfig: (
+    brandId: string,
+    input: {
+      mode: WhatsAppMode;
+      personalFilter?: boolean;
+      enquiryMarkers?: string[] | string;
+      studentMarkers?: string[] | string;
+      blockedPhones?: string[] | string;
+      linkedScannerPhone?: string;
+      phoneNumberId?: string;
+      wabaId?: string;
+      displayPhone?: string;
+      accessToken?: string;
+      verifyToken?: string;
+      appSecret?: string;
+      clearAccessToken?: boolean;
+      clearAppSecret?: boolean;
+      chatbotMode?: WhatsAppChatbotMode;
+      factSheet?: string;
+      workingHoursStart?: string;
+      workingHoursEnd?: string;
+      afterHoursMessage?: string;
+      dailyCap?: number;
+      autoReplyCooldownHours?: number;
+    },
+  ) => Promise<{ whatsapp: BrandWhatsAppConfig; verifyToken?: string }>;
+  generateWhatsAppScannerReport: (
+    brandId: string,
+    input: {
+      chats: ScannerChatInput[];
+      sourceType?: 'whatsapp_mcp' | 'uploaded_chats';
+      linkedPhone?: string;
+      syncEnquiries?: boolean;
+    },
+  ) => Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }>;
+  sendWhatsAppReply: (brandId: string, chatId: string, text: string) => Promise<{ waMessageId: string }>;
+  approveWhatsAppDraft: (brandId: string, outboxId: string, text?: string) => Promise<{ waMessageId: string }>;
+  discardWhatsAppDraft: (brandId: string, outboxId: string) => Promise<void>;
+  markWhatsAppDone: (brandId: string, chatId: string, status: 'open' | 'done') => Promise<void>;
+  clearWhatsAppData: (brandId: string, chatId?: string) => Promise<void>;
   resetLocalDemo: () => void;
 }
 
@@ -628,8 +683,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const connectedParam = params.get('connected');
     if (!settingsParam && !connectedParam) return;
     if (brandParam) setActiveBrandId(brandParam);
-    if (settingsParam === 'website') {
-      setSettingsSection('website');
+    if (settingsParam === 'website' || settingsParam === 'whatsapp') {
+      setSettingsSection(settingsParam);
       setActiveTabState('settings');
     }
     if (connectedParam) {
@@ -3366,6 +3421,123 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return `${window.location.origin}/?invite=${encodeURIComponent(email)}`;
   }
 
+  function splitMarkers(raw: string[] | string | undefined, fallback: string[]): string[] {
+    if (Array.isArray(raw)) return raw.map((s) => s.trim().toLowerCase()).filter(Boolean);
+    if (typeof raw === 'string') {
+      return raw
+        .split(/[\n,;]+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+    }
+    return fallback;
+  }
+
+  async function saveWhatsAppConfig(
+    brandId: string,
+    input: Parameters<StudioContextValue['saveWhatsAppConfig']>[1],
+  ): Promise<{ whatsapp: BrandWhatsAppConfig; verifyToken?: string }> {
+    if (isFirebaseConfigured) {
+      const res = await cloudSaveWhatsAppConfig(brandId, input);
+      setBrands((prev) => prev.map((b) => (b.id === brandId ? { ...b, whatsapp: res.whatsapp } : b)));
+      return res;
+    }
+    const existing = brands.find((b) => b.id === brandId)?.whatsapp;
+    const whatsapp: BrandWhatsAppConfig = {
+      ...existing,
+      mode: input.mode,
+      personalFilter: input.personalFilter !== undefined ? input.personalFilter : existing?.personalFilter !== false,
+      businessMarkers: {
+        enquiry: splitMarkers(input.enquiryMarkers, existing?.businessMarkers?.enquiry ?? ['enq', 'enquiry']),
+        student: splitMarkers(
+          input.studentMarkers,
+          existing?.businessMarkers?.student ?? ['student', 'citylight', 'city light', 'vesu', 'pal'],
+        ),
+      },
+      blockedPhones: splitMarkers(input.blockedPhones, existing?.blockedPhones ?? []),
+      ...(input.linkedScannerPhone !== undefined ? { linkedScannerPhone: input.linkedScannerPhone } : {}),
+      ...(input.phoneNumberId !== undefined ? { phoneNumberId: input.phoneNumberId } : {}),
+      ...(input.wabaId !== undefined ? { wabaId: input.wabaId } : {}),
+      ...(input.displayPhone !== undefined ? { displayPhone: input.displayPhone } : {}),
+      configured: input.clearAccessToken
+        ? false
+        : Boolean(input.accessToken?.trim()) || Boolean(existing?.configured),
+      ...(input.accessToken?.trim()
+        ? { lastFour: input.accessToken.trim().slice(-4) }
+        : input.clearAccessToken
+          ? { lastFour: undefined }
+          : {}),
+      ...(input.verifyToken?.trim() ? { verifyTokenLastFour: input.verifyToken.trim().slice(-4) } : {}),
+      appSecretConfigured: input.clearAppSecret
+        ? false
+        : Boolean(input.appSecret?.trim()) || Boolean(existing?.appSecretConfigured),
+      chatbotMode: input.chatbotMode ?? existing?.chatbotMode ?? 'draft_only',
+      factSheet: input.factSheet ?? existing?.factSheet ?? '',
+      workingHoursStart: input.workingHoursStart ?? existing?.workingHoursStart ?? '09:00',
+      workingHoursEnd: input.workingHoursEnd ?? existing?.workingHoursEnd ?? '20:00',
+      afterHoursMessage: input.afterHoursMessage ?? existing?.afterHoursMessage ?? '',
+      dailyCap: input.dailyCap ?? existing?.dailyCap ?? 150,
+      autoReplyCooldownHours: input.autoReplyCooldownHours ?? existing?.autoReplyCooldownHours ?? 4,
+      updatedAt: new Date().toISOString(),
+    };
+    setBrands((prev) => prev.map((b) => (b.id === brandId ? { ...b, whatsapp } : b)));
+    return { whatsapp };
+  }
+
+  async function generateWhatsAppScannerReport(
+    brandId: string,
+    input: Parameters<StudioContextValue['generateWhatsAppScannerReport']>[1],
+  ): Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }> {
+    if (isFirebaseConfigured) {
+      return cloudGenerateWhatsAppScannerReport(brandId, input);
+    }
+    const brand = brands.find((b) => b.id === brandId);
+    const report = buildScannerActionReportFallback({
+      brandId,
+      brandName: brand?.name ?? brandId,
+      website: brand?.website,
+      chats: input.chats,
+      sourceType: input.sourceType ?? 'uploaded_chats',
+      cfg: brand?.whatsapp,
+    });
+    return { report, syncedEnquiries: 0 };
+  }
+
+  async function sendWhatsAppReply(brandId: string, chatId: string, text: string): Promise<{ waMessageId: string }> {
+    if (isFirebaseConfigured) {
+      return cloudSendWhatsAppReply(brandId, chatId, text);
+    }
+    return { waMessageId: `demo-${Date.now().toString(36)}` };
+  }
+
+  async function approveWhatsAppDraft(
+    brandId: string,
+    outboxId: string,
+    text?: string,
+  ): Promise<{ waMessageId: string }> {
+    if (isFirebaseConfigured) {
+      return cloudApproveWhatsAppDraft(brandId, outboxId, text);
+    }
+    return { waMessageId: `demo-${Date.now().toString(36)}` };
+  }
+
+  async function discardWhatsAppDraft(brandId: string, outboxId: string): Promise<void> {
+    if (isFirebaseConfigured) {
+      await cloudDiscardWhatsAppDraft(brandId, outboxId);
+    }
+  }
+
+  async function markWhatsAppDone(brandId: string, chatId: string, status: 'open' | 'done'): Promise<void> {
+    if (isFirebaseConfigured) {
+      await cloudMarkWhatsAppDone(brandId, chatId, status);
+    }
+  }
+
+  async function clearWhatsAppData(brandId: string, chatId?: string): Promise<void> {
+    if (isFirebaseConfigured) {
+      await cloudClearWhatsAppData(brandId, chatId);
+    }
+  }
+
   function resetLocalDemo() {
     const fresh = defaultState();
     setUsers(fresh.users);
@@ -3504,6 +3676,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         dismissDesignRequest,
         upsertUser,
         generateMemberInviteLink,
+        saveWhatsAppConfig,
+        generateWhatsAppScannerReport,
+        sendWhatsAppReply,
+        approveWhatsAppDraft,
+        discardWhatsAppDraft,
+        markWhatsAppDone,
+        clearWhatsAppData,
         resetLocalDemo,
       }}
     >

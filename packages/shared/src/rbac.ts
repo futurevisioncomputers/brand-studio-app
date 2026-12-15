@@ -11,7 +11,10 @@ export type BrandAction =
   | 'manual_post'
   | 'publish_article'
   | 'view_reports'
-  | 'view_paid_analytics';
+  | 'view_paid_analytics'
+  | 'wa_view'
+  | 'wa_reply'
+  | 'wa_manage';
 
 const GLOBAL_ACTIONS: Record<GlobalRole, readonly BrandAction[]> = {
   admin: [
@@ -26,6 +29,9 @@ const GLOBAL_ACTIONS: Record<GlobalRole, readonly BrandAction[]> = {
     'publish_article',
     'view_reports',
     'view_paid_analytics',
+    'wa_view',
+    'wa_reply',
+    'wa_manage',
   ],
   manager: [
     'create_brand',
@@ -38,6 +44,9 @@ const GLOBAL_ACTIONS: Record<GlobalRole, readonly BrandAction[]> = {
     'publish_article',
     'view_reports',
     'view_paid_analytics',
+    'wa_view',
+    'wa_reply',
+    'wa_manage',
   ],
 };
 
@@ -52,8 +61,11 @@ const BRAND_ROLE_ACTIONS: Record<BrandScopedRole, readonly BrandAction[]> = {
     'publish_article',
     'view_reports',
     'view_paid_analytics',
+    'wa_view',
+    'wa_reply',
+    'wa_manage',
   ],
-  brand_manager: ['propose_draft', 'view_reports', 'view_paid_analytics'],
+  brand_manager: ['propose_draft', 'view_reports', 'view_paid_analytics', 'wa_view', 'wa_reply'],
   poster: ['manual_post', 'view_reports'],
 };
 

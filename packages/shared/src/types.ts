@@ -321,6 +321,8 @@ export interface BrandProfile {
   /** Latest synced 30d channel spend, conversions, CPA, ROAS & wasted-spend suggestions. */
   latestPaidSnapshot?: PaidPerformanceSnapshot;
   googleWorkspace?: GoogleWorkspaceConfig;
+  /** Dual-mode WhatsApp integration: QR Scanner (read-only action reports) or Official Meta Cloud API (read/reply/chatbot). */
+  whatsapp?: import('./whatsapp').BrandWhatsAppConfig;
   /** When true, both 15-min auto-scheduler and Publish Now refuse to post for this brand. */
   publishingPaused?: boolean;
   active: boolean;
@@ -714,7 +716,15 @@ export interface TrackingAuditResult {
 }
 
 export type EnquiryStatus = 'new' | 'contacted' | 'converted' | 'lost';
-export type EnquirySource = 'link_in_bio' | 'web_form' | 'whatsapp_click' | 'ig_comment' | 'ig_dm' | 'fb_comment';
+export type EnquirySource =
+  | 'link_in_bio'
+  | 'web_form'
+  | 'whatsapp_click'
+  | 'whatsapp_cloud'
+  | 'whatsapp_scanner'
+  | 'ig_comment'
+  | 'ig_dm'
+  | 'fb_comment';
 
 export interface Enquiry {
   id: string;
