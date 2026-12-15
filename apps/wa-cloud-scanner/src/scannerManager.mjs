@@ -597,7 +597,7 @@ class BrandScannerSession {
       ...(version ? { version } : {}),
       auth: state,
       logger: this.logger,
-      browser: Browsers.macOS('Desktop'),
+      browser: Browsers.ubuntu('Chrome'),
       syncFullHistory: true,
       markOnlineOnConnect: false,
       connectTimeoutMs: 60_000,

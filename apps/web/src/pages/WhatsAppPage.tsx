@@ -426,10 +426,25 @@ export default function WhatsAppPage() {
       } else if (st.qrDataUrl) {
         setScannerInfo('Fresh QR ready — scan with WhatsApp → Linked devices → Link a device (max 4 linked devices on phone).');
       } else {
-        const latest = await getWhatsAppScannerStatus(brand.id, targetAccountId).catch(() => st);
-        setSession(latest);
-        setScannerQr(latest.qrDataUrl || null);
-        setScannerInfo(`Cloud scanner state: ${latest.state}${latest.lastError ? ` — ${latest.lastError}` : ''}`);
+        let latest = st;
+        for (let i = 0; i < 6; i += 1) {
+          await new Promise((r) => setTimeout(r, 1500));
+          latest = await getWhatsAppScannerStatus(brand.id, targetAccountId).catch(() => latest);
+          setSession(latest);
+          setScannerQr(latest.qrDataUrl || null);
+          if (latest.qrDataUrl || latest.pairingCode || latest.state === 'open' || latest.state === 'disconnected' || latest.state === 'logged_out') {
+            break;
+          }
+        }
+        if (latest.state === 'open') {
+          setScannerInfo(`Cloud QR Scanner linked as ${latest.linkedNumber || 'your WhatsApp number'}.`);
+        } else if (latest.pairingCode) {
+          setScannerInfo(`8-digit Pairing Code ready: ${latest.pairingCode}.`);
+        } else if (latest.qrDataUrl) {
+          setScannerInfo('Fresh QR ready — scan with WhatsApp → Linked devices → Link a device.');
+        } else {
+          setScannerInfo(`Cloud scanner state: ${latest.state}${latest.lastError ? ` — ${latest.lastError}` : ''}`);
+        }
       }
     } catch (err) {
       setScannerInfo(err instanceof Error ? err.message : 'Failed to start Cloud QR Scanner.');
