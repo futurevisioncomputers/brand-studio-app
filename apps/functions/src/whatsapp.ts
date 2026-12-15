@@ -676,6 +676,11 @@ export async function handleWhatsAppBrandAction(
         Math.max(Number(body.autoReplyCooldownHours ?? prevCfg.autoReplyCooldownHours ?? 4) || 4, 1),
         48,
       ),
+      messagesPerChat: [1, 5, 10, 20].includes(Number(body.messagesPerChat))
+        ? (Number(body.messagesPerChat) as 1 | 5 | 10 | 20)
+        : prevCfg.messagesPerChat ?? 10,
+      maxChatsPerSync: Math.min(Math.max(Number(body.maxChatsPerSync ?? prevCfg.maxChatsPerSync ?? 250) || 250, 20), 500),
+      includeMedia: body.includeMedia !== undefined ? Boolean(body.includeMedia) : Boolean(prevCfg.includeMedia),
       configured: mode === 'cloud_api' ? Boolean(phoneNumberId && effectiveToken) : mode === 'scanner_readonly',
       ...(effectiveToken ? { lastFour: effectiveToken.slice(-4) } : {}),
       ...(effectiveVerify ? { verifyTokenLastFour: effectiveVerify.slice(-4) } : {}),
@@ -733,10 +738,19 @@ export async function handleWhatsAppBrandAction(
               .filter((d) => d.data()?.mode === 'scanner_readonly')
               .map((d) => d.id);
       if (targetIds.length === 0) targetIds.push('default');
+      const reqMpc = [1, 5, 10, 20].includes(Number(body.messagesPerChat))
+        ? Number(body.messagesPerChat)
+        : cfg.messagesPerChat ?? 10;
+      const reqMaxChats = Math.min(Math.max(Number(body.maxChatsPerSync ?? cfg.maxChatsPerSync ?? 250) || 250, 20), 500);
+      const reqMedia = body.includeMedia !== undefined ? Boolean(body.includeMedia) : Boolean(cfg.includeMedia);
       for (const accId of targetIds) {
         await callCloudScanner(`/scanner/${encodeURIComponent(brandId)}/${encodeURIComponent(accId)}/sync`, {
           method: 'POST',
-          body: {},
+          body: {
+            messagesPerChat: reqMpc,
+            maxChatsPerSync: reqMaxChats,
+            includeMedia: reqMedia,
+          },
         }).catch(() => undefined);
       }
     }

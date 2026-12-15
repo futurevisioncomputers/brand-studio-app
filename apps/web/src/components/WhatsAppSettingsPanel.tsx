@@ -56,6 +56,9 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
   const [workingEnd, setWorkingEnd] = useState(wa?.workingHoursEnd ?? '20:00');
   const [afterHoursMsg, setAfterHoursMsg] = useState(wa?.afterHoursMessage ?? '');
   const [dailyCap, setDailyCap] = useState(String(wa?.dailyCap ?? 150));
+  const [messagesPerChat, setMessagesPerChat] = useState<1 | 5 | 10 | 20>(wa?.messagesPerChat ?? 10);
+  const [maxChatsPerSync, setMaxChatsPerSync] = useState(String(wa?.maxChatsPerSync ?? 250));
+  const [includeMedia, setIncludeMedia] = useState(Boolean(wa?.includeMedia));
 
   const [pairingPhone, setPairingPhone] = useState('');
   const [accounts, setAccounts] = useState<WhatsAppAccountSummary[]>([]);
@@ -95,6 +98,9 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
     setWorkingEnd(brand.whatsapp?.workingHoursEnd ?? '20:00');
     setAfterHoursMsg(brand.whatsapp?.afterHoursMessage ?? '');
     setDailyCap(String(brand.whatsapp?.dailyCap ?? 150));
+    setMessagesPerChat(brand.whatsapp?.messagesPerChat ?? 10);
+    setMaxChatsPerSync(String(brand.whatsapp?.maxChatsPerSync ?? 250));
+    setIncludeMedia(Boolean(brand.whatsapp?.includeMedia));
     setAccessToken('');
     setVerifyToken('');
     setAppSecret('');
@@ -332,6 +338,9 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
         workingHoursEnd: workingEnd,
         afterHoursMessage: afterHoursMsg,
         dailyCap: Number(dailyCap) || 150,
+        messagesPerChat,
+        maxChatsPerSync: Number(maxChatsPerSync) || 250,
+        includeMedia,
       });
       if (res?.verifyToken) setGeneratedVerify(res.verifyToken);
       setAccessToken('');
@@ -628,6 +637,45 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
               className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
             />
           </Field>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block space-y-1 text-xs">
+              <span className="font-bold text-slate-800">Messages to collect per chat</span>
+              <select
+                value={messagesPerChat}
+                onChange={(e) => setMessagesPerChat(Number(e.target.value) as 1 | 5 | 10 | 20)}
+                className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold"
+              >
+                <option value={1}>1 message per user (lightest)</option>
+                <option value={5}>5 messages per user</option>
+                <option value={10}>10 messages per user (recommended)</option>
+                <option value={20}>20 messages per user (deep history)</option>
+              </select>
+            </label>
+            <label className="block space-y-1 text-xs">
+              <span className="font-bold text-slate-800">Max contacts/chats per sync batch</span>
+              <select
+                value={maxChatsPerSync}
+                onChange={(e) => setMaxChatsPerSync(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold"
+              >
+                <option value="50">50 chats</option>
+                <option value="100">100 chats</option>
+                <option value="250">250 chats (recommended)</option>
+                <option value="500">500 chats</option>
+              </select>
+            </label>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs font-bold text-slate-800">
+            <input
+              type="checkbox"
+              checked={includeMedia}
+              onChange={(e) => setIncludeMedia(e.target.checked)}
+              className="h-4 w-4 rounded border-stone-300"
+            />
+            Optional: Download pictures, videos &amp; voice notes from WhatsApp (up to 10 MB per file)
+          </label>
         </div>
       )}
 

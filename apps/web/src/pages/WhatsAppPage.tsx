@@ -95,6 +95,8 @@ export default function WhatsAppPage() {
 
   const [scanning, setScanning] = useState(false);
   const [syncEnquiries, setSyncEnquiries] = useState(true);
+  const [messagesPerChatOpt, setMessagesPerChatOpt] = useState<1 | 5 | 10 | 20>(brand?.whatsapp?.messagesPerChat ?? 10);
+  const [includeMediaOpt, setIncludeMediaOpt] = useState<boolean>(Boolean(brand?.whatsapp?.includeMedia));
   const [scannerQr, setScannerQr] = useState<string | null>(null);
   const [scannerInfo, setScannerInfo] = useState<string>('');
   const [manualPasteOpen, setManualPasteOpen] = useState(false);
@@ -399,6 +401,9 @@ export default function WhatsAppPage() {
         syncEnquiries,
         accountId: accountFilter,
         force: true,
+        messagesPerChat: messagesPerChatOpt,
+        maxChatsPerSync: brand.whatsapp?.maxChatsPerSync ?? 250,
+        includeMedia: includeMediaOpt,
       });
       if (accountFilter === 'all') setReport(saved.report);
       if (isFirebaseConfigured) {
@@ -747,6 +752,36 @@ export default function WhatsAppPage() {
                                 : 'Staff'}
                           </p>
                           <p className="mt-0.5 whitespace-pre-wrap leading-relaxed text-[13px]">{m.text}</p>
+                          {m.mediaUrl && m.mediaType === 'image' && (
+                            <a href={m.mediaUrl} target="_blank" rel="noreferrer" className="mt-2 block">
+                              <img
+                                src={m.mediaUrl}
+                                alt={m.mediaFileName || 'WhatsApp photo'}
+                                className="max-h-56 rounded-xl border border-stone-200 object-cover"
+                              />
+                            </a>
+                          )}
+                          {m.mediaUrl && m.mediaType === 'video' && (
+                            <video
+                              src={m.mediaUrl}
+                              controls
+                              preload="metadata"
+                              className="mt-2 max-h-56 w-full rounded-xl border border-stone-200"
+                            />
+                          )}
+                          {m.mediaUrl && m.mediaType === 'audio' && (
+                            <audio src={m.mediaUrl} controls preload="metadata" className="mt-2 w-full max-w-[260px]" />
+                          )}
+                          {m.mediaUrl && m.mediaType === 'document' && (
+                            <a
+                              href={m.mediaUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="mt-2 inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-stone-50 px-2.5 py-1 text-[11px] font-bold text-teal-800 hover:underline"
+                            >
+                              Download {m.mediaFileName || 'Attachment'}
+                            </a>
+                          )}
                           <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-slate-500">
                             <span>{formatIstDateTime(m.ts)}</span>
                             {!isCust && <CheckCheck className="h-3.5 w-3.5 text-sky-600" />}
@@ -1066,9 +1101,31 @@ export default function WhatsAppPage() {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 mr-2">
+                <label className="flex items-center gap-1 text-xs font-bold text-slate-700">
+                  <span>Msgs/chat:</span>
+                  <select
+                    aria-label="Messages per chat"
+                    value={messagesPerChatOpt}
+                    onChange={(e) => setMessagesPerChatOpt(Number(e.target.value) as 1 | 5 | 10 | 20)}
+                    className="rounded-lg border border-stone-300 bg-white px-2 py-1 text-xs font-bold"
+                  >
+                    <option value={1}>1</option>
+                    <option value={5}>5</option>
+                    <option value={10}>10</option>
+                    <option value={20}>20</option>
+                  </select>
+                </label>
+                <label className="flex items-center gap-1 text-xs font-bold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={includeMediaOpt}
+                    onChange={(e) => setIncludeMediaOpt(e.target.checked)}
+                  />
+                  Save Photo/Video/Voice
+                </label>
+                <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 mr-1">
                   <input type="checkbox" checked={syncEnquiries} onChange={(e) => setSyncEnquiries(e.target.checked)} />
-                  Save new leads to Enquiries
+                  Save leads
                 </label>
                 {canManage && (
                   <button

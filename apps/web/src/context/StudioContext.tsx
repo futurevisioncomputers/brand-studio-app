@@ -175,10 +175,13 @@ export type NavTab =
   | 'festivals'
   | 'articles'
   | 'reports'
+  | 'customers'
   | 'accounts'
   | 'settings'
   | 'team'
   | 'help';
+
+export type CustomerSection = 'enquiries' | 'whatsapp' | 'linkinbio' | 'reports';
 
 export type SettingsSection =
   | 'rules'
@@ -190,7 +193,8 @@ export type SettingsSection =
   | 'emails'
   | 'whatsapp'
   | 'team'
-  | 'system';
+  | 'system'
+  | 'advanced';
 
 export interface ToastMessage {
   message: string;
@@ -310,6 +314,7 @@ interface StudioContextValue {
   festivals: FestivalEvent[];
   reportSnapshots: ReportSnapshot[];
   activeTab: NavTab;
+  customerSection: CustomerSection;
   settingsSection: SettingsSection;
   showHelpIcons: boolean;
   toast: ToastMessage | null;
@@ -333,6 +338,8 @@ interface StudioContextValue {
   cloudError: string | null;
   clearCloudError: () => void;
   setActiveTab: (tab: NavTab) => void;
+  customerSection: CustomerSection;
+  setCustomerSection: (section: CustomerSection) => void;
   setSettingsSection: (section: SettingsSection) => void;
   setShowHelpIcons: (show: boolean) => void;
   showToast: (toast: ToastMessage) => void;
@@ -598,6 +605,9 @@ interface StudioContextValue {
       afterHoursMessage?: string;
       dailyCap?: number;
       autoReplyCooldownHours?: number;
+      messagesPerChat?: 1 | 5 | 10 | 20;
+      maxChatsPerSync?: number;
+      includeMedia?: boolean;
       followUpTemplates?: { brochure?: string; followUp2?: string; followUp3?: string; followUp4?: string };
     },
   ) => Promise<{ whatsapp: BrandWhatsAppConfig; verifyToken?: string }>;
@@ -624,7 +634,15 @@ interface StudioContextValue {
   deleteWhatsAppAccount: (brandId: string, accountId: string) => Promise<void>;
   syncWhatsAppScannerReport: (
     brandId: string,
-    input?: { sinceDays?: number; syncEnquiries?: boolean; accountId?: string; force?: boolean },
+    input?: {
+      sinceDays?: number;
+      syncEnquiries?: boolean;
+      accountId?: string;
+      force?: boolean;
+      messagesPerChat?: 1 | 5 | 10 | 20;
+      maxChatsPerSync?: number;
+      includeMedia?: boolean;
+    },
   ) => Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }>;
   updateWhatsAppThread: (
     brandId: string,
@@ -675,12 +693,18 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [festivals, setFestivals] = useState<FestivalEvent[]>(initial.festivals);
   const [reportSnapshots, setReportSnapshots] = useState<ReportSnapshot[]>(initial.reportSnapshots);
   const [activeTab, setActiveTabState] = useState<NavTab>('dashboard');
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>('rules');
+  const [customerSection, setCustomerSection] = useState<CustomerSection>('enquiries');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('accounts');
   const [showHelpIcons, setShowHelpIconsState] = useState<boolean>(() => readShowHelpIconsPref());
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [editingPostId, setEditingPostId] = useState<string | null>(null);
 
   function setActiveTab(next: NavTab) {
+    if (next === 'enquiries' || next === 'whatsapp' || next === 'linkinbio' || next === 'reports') {
+      setCustomerSection(next);
+      setActiveTabState('customers');
+      return;
+    }
     if (next === 'accounts') {
       setSettingsSection('accounts');
       setActiveTabState('settings');
@@ -3515,6 +3539,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       afterHoursMessage: input.afterHoursMessage ?? existing?.afterHoursMessage ?? '',
       dailyCap: input.dailyCap ?? existing?.dailyCap ?? 150,
       autoReplyCooldownHours: input.autoReplyCooldownHours ?? existing?.autoReplyCooldownHours ?? 4,
+      messagesPerChat: input.messagesPerChat ?? existing?.messagesPerChat ?? 10,
+      maxChatsPerSync: input.maxChatsPerSync ?? existing?.maxChatsPerSync ?? 250,
+      includeMedia: input.includeMedia !== undefined ? input.includeMedia : Boolean(existing?.includeMedia),
       ...(input.followUpTemplates ? { followUpTemplates: input.followUpTemplates } : existing?.followUpTemplates ? { followUpTemplates: existing.followUpTemplates } : {}),
       updatedAt: new Date().toISOString(),
     };
@@ -3630,7 +3657,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   async function syncWhatsAppScannerReport(
     brandId: string,
-    input?: { sinceDays?: number; syncEnquiries?: boolean; accountId?: string; force?: boolean },
+    input?: {
+      sinceDays?: number;
+      syncEnquiries?: boolean;
+      accountId?: string;
+      force?: boolean;
+      messagesPerChat?: 1 | 5 | 10 | 20;
+      maxChatsPerSync?: number;
+      includeMedia?: boolean;
+    },
   ): Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }> {
     if (isFirebaseConfigured) {
       return cloudSyncWhatsAppScannerReport(brandId, input);
@@ -3752,6 +3787,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         clearCloudError: () => setCloudError(null),
         editingPostId,
         setActiveTab,
+        customerSection,
+        setCustomerSection,
         setSettingsSection,
         setShowHelpIcons,
         showToast,

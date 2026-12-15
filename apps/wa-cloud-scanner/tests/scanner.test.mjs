@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyScannerContact } from '../src/filter.mjs';
+import { classifyScannerContact, extractBaileysMessageText } from '../src/filter.mjs';
 import { persistScannedMessageToBrand } from '../src/scannerManager.mjs';
 
 function makeMockDb() {
@@ -149,4 +149,46 @@ test('stores chats strictly under brands/{brandId}/waChats with zero cross-brand
   assert.ok(db.store.has('brands/futurevision/waChats/919825700001'));
   assert.ok(db.store.has('brands/futurevision/waChats/919825700001/messages/m-fv-1'));
   assert.equal(db.store.has('brands/nerdit/waChats/919825700001'), false);
+});
+
+test('captures contact displayName and optional image/video/audio media fields cleanly', async () => {
+  const imgMeta = extractBaileysMessageText({
+    imageMessage: { caption: 'Brochure?', mimetype: 'image/jpeg' },
+  });
+  assert.equal(imgMeta.text, 'Brochure?');
+  assert.equal(imgMeta.mediaType, 'image');
+
+  const voiceMeta = extractBaileysMessageText({
+    audioMessage: { mimetype: 'audio/ogg; codecs=opus' },
+  });
+  assert.equal(voiceMeta.text, '[voice note]');
+  assert.equal(voiceMeta.mediaType, 'audio');
+
+  const db = makeMockDb();
+  const res = await persistScannedMessageToBrand({
+    db,
+    brandId: 'futurevision',
+    phone: '919877766655',
+    savedName: '',
+    displayName: 'Rohan Sharma',
+    pushName: 'Rohan Sharma',
+    chatJid: '919877766655@s.whatsapp.net',
+    msgId: 'm-med-1',
+    text: '[voice note]',
+    mediaUrl: 'https://storage.example/waMedia/m-med-1.ogg',
+    mediaType: 'audio',
+    mediaMime: 'audio/ogg',
+    adTitle: null,
+    fromMe: false,
+    tsIso: '2026-12-15T10:15:00.000Z',
+    isGroup: false,
+  });
+  assert.equal(res.stored, true);
+  assert.equal(res.label, 'new');
+  const chatDoc = db.store.get('brands/futurevision/waChats/919877766655');
+  assert.equal(chatDoc.customerName, 'Rohan Sharma');
+  assert.equal(chatDoc.pushName, 'Rohan Sharma');
+  const msgDoc = db.store.get('brands/futurevision/waChats/919877766655/messages/m-med-1');
+  assert.equal(msgDoc.mediaUrl, 'https://storage.example/waMedia/m-med-1.ogg');
+  assert.equal(msgDoc.mediaType, 'audio');
 });

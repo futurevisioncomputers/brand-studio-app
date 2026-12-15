@@ -1252,7 +1252,7 @@ export async function fetchWhatsAppBrandData(
 
   const { db } = clients;
   const [chatsSnap, outboxSnap, reportSnap, sessionSnap, accountsSnap] = await Promise.all([
-    getDocs(query(collection(db, 'brands', brandId, 'waChats'), orderBy('lastMessageAt', 'desc'), limit(150))),
+    getDocs(query(collection(db, 'brands', brandId, 'waChats'), orderBy('lastMessageAt', 'desc'), limit(250))),
     getDocs(query(collection(db, 'brands', brandId, 'waOutbox'), limit(40))),
     getDoc(doc(db, 'brands', brandId, 'waReports', 'latest')),
     getDoc(doc(db, 'brands', brandId, 'waSession', 'state')),
@@ -1404,6 +1404,9 @@ export async function cloudSaveWhatsAppConfig(
     afterHoursMessage?: string;
     dailyCap?: number;
     autoReplyCooldownHours?: number;
+    messagesPerChat?: 1 | 5 | 10 | 20;
+    maxChatsPerSync?: number;
+    includeMedia?: boolean;
     followUpTemplates?: { brochure?: string; followUp2?: string; followUp3?: string; followUp4?: string };
   },
 ): Promise<{ whatsapp: BrandWhatsAppConfig; verifyToken?: string }> {
@@ -1505,7 +1508,15 @@ export async function cloudDeleteWhatsAppAccount(brandId: string, accountId: str
 
 export async function cloudSyncWhatsAppScannerReport(
   brandId: string,
-  input?: { sinceDays?: number; syncEnquiries?: boolean; accountId?: string; force?: boolean },
+  input?: {
+    sinceDays?: number;
+    syncEnquiries?: boolean;
+    accountId?: string;
+    force?: boolean;
+    messagesPerChat?: 1 | 5 | 10 | 20;
+    maxChatsPerSync?: number;
+    includeMedia?: boolean;
+  },
 ): Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }> {
   return callCloudFunction('brandApi', {
     action: 'wa-scanner-sync-report',
@@ -1514,6 +1525,9 @@ export async function cloudSyncWhatsAppScannerReport(
     syncEnquiries: Boolean(input?.syncEnquiries),
     ...(input?.force ? { force: true } : {}),
     ...(input?.accountId ? { accountId: input.accountId } : {}),
+    ...(input?.messagesPerChat ? { messagesPerChat: input.messagesPerChat } : {}),
+    ...(input?.maxChatsPerSync ? { maxChatsPerSync: input.maxChatsPerSync } : {}),
+    ...(input?.includeMedia !== undefined ? { includeMedia: input.includeMedia } : {}),
   });
 }
 

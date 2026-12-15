@@ -60,10 +60,10 @@ export function classifyScannerContact(input, cfg) {
   return { allowed: true, label: 'enquiry' };
 }
 
-/** Extracts text and click-to-WhatsApp ad context from a Baileys message payload. */
+/** Extracts text, click-to-WhatsApp ad context, and optional media descriptor from a Baileys message payload. */
 export function extractBaileysMessageText(message) {
   const m = normalizeMessageContent(message);
-  if (!m) return { text: null, adTitle: null };
+  if (!m) return { text: null, adTitle: null, mediaType: null, mediaMime: null, mediaFileName: null };
   const text =
     m.conversation ||
     m.extendedTextMessage?.text ||
@@ -86,9 +86,27 @@ export function extractBaileysMessageText(message) {
     (m.stickerMessage ? '[sticker]' : null) ||
     null;
 
+  let mediaType = null;
+  let mediaMime = null;
+  let mediaFileName = null;
+  if (m.imageMessage) {
+    mediaType = 'image';
+    mediaMime = m.imageMessage.mimetype || 'image/jpeg';
+  } else if (m.videoMessage) {
+    mediaType = 'video';
+    mediaMime = m.videoMessage.mimetype || 'video/mp4';
+  } else if (m.audioMessage) {
+    mediaType = 'audio';
+    mediaMime = m.audioMessage.mimetype || 'audio/ogg; codecs=opus';
+  } else if (m.documentMessage) {
+    mediaType = 'document';
+    mediaMime = m.documentMessage.mimetype || 'application/octet-stream';
+    mediaFileName = m.documentMessage.fileName || null;
+  }
+
   const ctx =
     m.extendedTextMessage?.contextInfo || m.imageMessage?.contextInfo || m.videoMessage?.contextInfo || null;
   const ad = ctx?.externalAdReply;
   const adTitle = ad ? [ad.title, ad.body].filter(Boolean).join(' | ') || null : null;
-  return { text, adTitle };
+  return { text, adTitle, mediaType, mediaMime, mediaFileName };
 }

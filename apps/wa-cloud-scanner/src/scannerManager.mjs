@@ -1,6 +1,7 @@
 import {
   Browsers,
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestWaWebVersion,
   isJidBroadcast,
   isJidGroup,
@@ -12,6 +13,7 @@ import {
   makeWASocket,
 } from '@whiskeysockets/baileys';
 import { FieldValue } from 'firebase-admin/firestore';
+import { getDownloadURL, getStorage } from 'firebase-admin/storage';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import { classifyScannerContact, extractBaileysMessageText, normalizePhoneDigits } from './filter.mjs';
@@ -38,12 +40,17 @@ export async function persistScannedMessageToBrand({
   phone,
   savedName,
   displayName,
+  pushName,
   customerName,
   chatJid,
   docId,
   msgId,
   text,
   adTitle,
+  mediaUrl,
+  mediaType,
+  mediaMime,
+  mediaFileName,
   fromMe,
   tsIso,
   isGroup,
@@ -80,6 +87,9 @@ export async function persistScannedMessageToBrand({
       by,
       text: String(text || '').slice(0, 4000),
       ...(adTitle ? { adTitle: String(adTitle).slice(0, 200) } : {}),
+      ...(mediaUrl ? { mediaUrl: String(mediaUrl), mediaType: String(mediaType || 'image') } : {}),
+      ...(mediaMime ? { mediaMime: String(mediaMime).slice(0, 120) } : {}),
+      ...(mediaFileName ? { mediaFileName: String(mediaFileName).slice(0, 160) } : {}),
       ts: tsIso,
       waMessageId: msgRef.id,
     },
@@ -92,14 +102,27 @@ export async function persistScannedMessageToBrand({
   const isNewer = !prevLatest || tsIso >= prevLatest;
 
   const formattedPhone = digits ? `+${digits}` : customerKey;
-  const candidateName = String(effectiveSavedName || displayName || customerName || '').trim();
-  const prevNameIsJustPhone = !prev?.customerName || prev.customerName === formattedPhone;
+  const cleanPush = String(pushName || displayName || '').trim();
+  const candidateName = String(effectiveSavedName || displayName || pushName || customerName || '').trim();
+  const prevName = String(prev?.customerName || '').trim();
+  const prevNameIsPlaceholder =
+    !prevName ||
+    prevName === formattedPhone ||
+    prevName === digits ||
+    prevName.startsWith('WhatsApp User ');
+  const candidateIsPlaceholder =
+    !candidateName ||
+    candidateName === formattedPhone ||
+    candidateName === digits ||
+    candidateName.startsWith('WhatsApp User ');
   const resolvedName =
-    candidateName && candidateName !== formattedPhone
-      ? candidateName
-      : !prevNameIsJustPhone
-        ? String(prev.customerName)
-        : formattedPhone;
+    effectiveSavedName
+      ? effectiveSavedName
+      : !candidateIsPlaceholder && prevNameIsPlaceholder
+        ? candidateName
+        : !prevNameIsPlaceholder
+          ? prevName
+          : candidateName || formattedPhone;
 
   const isSavedEnq = check.label === 'enquiry' || Boolean(prev?.isSavedEnq && check.label !== 'student');
   const customerType =
@@ -141,6 +164,9 @@ export async function persistScannedMessageToBrand({
     phone: formattedPhone,
     chatJid: chatJid || `${customerKey}@s.whatsapp.net`,
     customerName: resolvedName,
+    ...(cleanPush && cleanPush !== formattedPhone && !cleanPush.startsWith('WhatsApp User ')
+      ? { pushName: cleanPush.slice(0, 100) }
+      : {}),
     label: check.label,
     isSavedEnq,
     followUpStep: derivedStep,
@@ -186,7 +212,11 @@ class BrandScannerSession {
     this.lidMap = new Map();
     this.savedNames = new Map();
     this.displayNames = new Map();
+    this.chatAnchors = new Map();
     this.filterCfg = undefined;
+    this.messagesPerChat = 10;
+    this.maxChatsPerSync = 250;
+    this.includeMedia = false;
     this.syncedCount = 0;
     this.syncedChatsSet = new Set();
     this.lastFilterRefreshAt = 0;
@@ -225,47 +255,62 @@ class BrandScannerSession {
 
   absorbContact(c) {
     if (!c?.id) return;
-    const lid = c.lid || (isLidUser(c.id) ? c.id : null);
-    const pn = c.phoneNumber || (isPnUser(c.id) ? c.id : null);
+    const lid = c.lid ? jidNormalizedUser(c.lid) : isLidUser(c.id) ? jidNormalizedUser(c.id) : null;
+    const pn = c.phoneNumber ? jidNormalizedUser(c.phoneNumber) : isPnUser(c.id) ? jidNormalizedUser(c.id) : null;
     if (lid && pn) this.rememberLid(lid, pn);
-    const jid = pn ? jidNormalizedUser(pn) : jidNormalizedUser(c.id);
-    if (!jid) return;
-    if (c.name) this.savedNames.set(jid, String(c.name));
+    const jids = Array.from(new Set([jidNormalizedUser(c.id), pn, lid].filter(Boolean)));
     const pub = c.verifiedName || c.notify || '';
-    if (pub) this.displayNames.set(jid, String(pub));
+    for (const jid of jids) {
+      if (c.name) this.savedNames.set(jid, String(c.name));
+      if (pub) this.displayNames.set(jid, String(pub));
+    }
   }
 
   absorbChat(c) {
     if (!c?.id || skipJid(c.id)) return;
     if (c.lidJid && isPnUser(c.id)) this.rememberLid(c.lidJid, c.id);
-    const jid = isLidUser(c.id)
+    const primaryJid = isLidUser(c.id)
       ? (c.pnJid && isPnUser(c.pnJid) ? jidNormalizedUser(c.pnJid) : this.lidMap.get(jidNormalizedUser(c.id)) || jidNormalizedUser(c.id))
       : jidNormalizedUser(c.id);
-    if (!jid) return;
+    const jids = Array.from(new Set([jidNormalizedUser(c.id), primaryJid, c.pnJid ? jidNormalizedUser(c.pnJid) : null, c.lidJid ? jidNormalizedUser(c.lidJid) : null].filter(Boolean)));
     if (c.name) {
-      if (/enq/i.test(String(c.name))) {
-        this.savedNames.set(jid, String(c.name));
-      } else {
-        this.displayNames.set(jid, String(c.name));
+      for (const jid of jids) {
+        if (/enq/i.test(String(c.name))) {
+          this.savedNames.set(jid, String(c.name));
+        } else {
+          this.displayNames.set(jid, String(c.name));
+        }
       }
     }
   }
 
   async backfillChatNamesFromMap(jids) {
+    const seenDocs = new Set();
     for (const jid of jids) {
       if (!jid || isJidGroup(jid) || skipJid(jid)) continue;
-      const name = this.savedNames.get(jid) || this.displayNames.get(jid);
+      const resolvedJid = isLidUser(jid) ? this.lidMap.get(jidNormalizedUser(jid)) || jid : jid;
+      const saved = this.savedNames.get(resolvedJid) || this.savedNames.get(jid);
+      const disp = this.displayNames.get(resolvedJid) || this.displayNames.get(jid);
+      const name = saved || disp;
       if (!name) continue;
-      const digits = normalizePhoneDigits(jid.split('@')[0] || '');
+      const digits = normalizePhoneDigits((resolvedJid.split('@')[0] || ''));
       if (!digits) continue;
-      const key = isLidUser(jid) ? `lid_${digits}` : digits;
+      const key = isLidUser(resolvedJid) ? `lid_${digits}` : digits;
       const storedId = chatDocIdFor(this.accountId, key);
+      if (seenDocs.has(storedId)) continue;
+      seenDocs.add(storedId);
       const ref = this.db.doc(`brands/${this.brandId}/waChats/${storedId}`);
       const snap = await ref.get().catch(() => null);
       if (snap?.exists) {
+        const curName = String(snap.data()?.customerName || '');
         const formatted = `+${digits}`;
-        if (!snap.data()?.customerName || snap.data()?.customerName === formatted) {
-          await ref.update({ customerName: name }).catch(() => {});
+        if (!curName || curName === formatted || curName === digits || curName.startsWith('WhatsApp User ')) {
+          await ref
+            .update({
+              customerName: name,
+              ...(saved ? { label: 'enquiry', isSavedEnq: /enq/i.test(saved) } : { pushName: name }),
+            })
+            .catch(() => {});
         }
       }
     }
@@ -283,6 +328,10 @@ class BrandScannerSession {
       businessMarkers: wa.businessMarkers,
       blockedPhones: wa.blockedPhones ?? [],
     };
+    const mpc = Number(wa.messagesPerChat || 10);
+    this.messagesPerChat = [1, 5, 10, 20].includes(mpc) ? mpc : 10;
+    this.maxChatsPerSync = Math.min(Math.max(Number(wa.maxChatsPerSync || 250) || 250, 20), 500);
+    this.includeMedia = Boolean(wa.includeMedia);
     const accSnap = await this.db.doc(`brands/${this.brandId}/waAccounts/${this.accountId}`).get().catch(() => null);
     if (accSnap?.exists && accSnap.data()?.label) {
       this.accountLabel = String(accSnap.data().label);
@@ -357,6 +406,36 @@ class BrandScannerSession {
     };
   }
 
+  async maybeUploadMedia(msg, mediaInfo, storedDocId, msgId) {
+    if (!this.includeMedia || !mediaInfo?.mediaType) return null;
+    if (!['image', 'video', 'audio', 'document'].includes(mediaInfo.mediaType)) return null;
+    try {
+      const buf = await downloadMediaMessage(
+        msg,
+        'buffer',
+        {},
+        { logger: this.logger, reuploadRequest: this.sock?.updateMediaMessage },
+      );
+      if (!Buffer.isBuffer(buf) || buf.length === 0 || buf.length > 10 * 1024 * 1024) return null;
+      const extMap = { image: 'jpg', video: 'mp4', audio: 'ogg', document: 'bin' };
+      const cleanMime = String(mediaInfo.mediaMime || '').split(';')[0].trim();
+      const guessedExt = cleanMime.includes('/') ? cleanMime.split('/')[1].replace(/[^a-z0-9]/gi, '') : '';
+      const ext = guessedExt || extMap[mediaInfo.mediaType] || 'bin';
+      const bucketName = process.env.FIREBASE_STORAGE_BUCKET || 'fv-brand-studio.firebasestorage.app';
+      const file = getStorage().bucket(bucketName).file(`brands/${this.brandId}/waMedia/${storedDocId}/${msgId}.${ext}`);
+      await file.save(buf, { contentType: cleanMime || 'application/octet-stream', resumable: false });
+      const mediaUrl = await getDownloadURL(file);
+      return {
+        mediaUrl,
+        mediaType: mediaInfo.mediaType,
+        mediaMime: cleanMime || undefined,
+        ...(mediaInfo.mediaFileName ? { mediaFileName: mediaInfo.mediaFileName } : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
+
   async ingestBaileysMessage(msg) {
     const key = msg?.key || {};
     if (skipJid(key.remoteJid) || !msg?.message) return { stored: false, reason: 'skip_jid' };
@@ -371,8 +450,15 @@ class BrandScannerSession {
     if (!phoneDigits) return { stored: false, reason: 'invalid_phone' };
     const docId = isLid ? `lid_${phoneDigits}` : phoneDigits;
 
-    const { text, adTitle } = extractBaileysMessageText(msg.message);
+    const { text, adTitle, mediaType, mediaMime, mediaFileName } = extractBaileysMessageText(msg.message);
     if (!text && !adTitle) return { stored: false, reason: 'empty_text' };
+
+    const unixSec = Number(msg.messageTimestamp);
+    const tsMs = Number.isFinite(unixSec) && unixSec > 0 ? unixSec * 1000 : Date.now();
+    const prevAnchor = this.chatAnchors.get(chatJid);
+    if (!prevAnchor || tsMs < prevAnchor.tsMs) {
+      this.chatAnchors.set(chatJid, { key, tsMs });
+    }
 
     const normLid = isLidUser(key.remoteJid) ? jidNormalizedUser(key.remoteJid) : '';
     const savedName =
@@ -382,15 +468,18 @@ class BrandScannerSession {
     if (!key.fromMe && msg.pushName) {
       this.displayNames.set(chatJid, String(msg.pushName));
     }
-    const displayName =
+    const pushOrDisplay =
       this.displayNames.get(chatJid) ||
       (normLid ? this.displayNames.get(normLid) : '') ||
       (!key.fromMe ? msg.pushName : '') ||
-      (isLid ? `WhatsApp User ${phoneDigits.slice(-4)}` : `+${phoneDigits}`);
+      '';
+    const displayName =
+      pushOrDisplay || (isLid ? `WhatsApp User ${phoneDigits.slice(-4)}` : `+${phoneDigits}`);
 
-    const unixSec = Number(msg.messageTimestamp);
-    const tsIso =
-      Number.isFinite(unixSec) && unixSec > 0 ? new Date(unixSec * 1000).toISOString() : new Date().toISOString();
+    const tsIso = new Date(tsMs).toISOString();
+    const storedDocId = chatDocIdFor(this.accountId, docId);
+    const msgId = key.id || `scan-${Date.now().toString(36)}`;
+    const uploadedMedia = await this.maybeUploadMedia(msg, { mediaType, mediaMime, mediaFileName }, storedDocId, msgId);
 
     const res = await persistScannedMessageToBrand({
       db: this.db,
@@ -402,10 +491,12 @@ class BrandScannerSession {
       docId,
       savedName,
       displayName,
+      pushName: pushOrDisplay,
       chatJid,
-      msgId: key.id || `scan-${Date.now().toString(36)}`,
+      msgId,
       text: text || `[Ad enquiry] ${adTitle}`,
       adTitle,
+      ...(uploadedMedia || {}),
       fromMe: Boolean(key.fromMe),
       tsIso,
       isGroup: false,
@@ -418,8 +509,15 @@ class BrandScannerSession {
     return res;
   }
 
-  async syncNow() {
-    await this.refreshBrandFilter().catch(() => {});
+  async syncNow(opts = {}) {
+    await this.refreshBrandFilter(true).catch(() => {});
+    const mpc = Number(opts.messagesPerChat || 0);
+    if ([1, 5, 10, 20].includes(mpc)) this.messagesPerChat = mpc;
+    if (typeof opts.includeMedia === 'boolean') this.includeMedia = opts.includeMedia;
+    if (Number(opts.maxChatsPerSync || 0) >= 20) {
+      this.maxChatsPerSync = Math.min(Number(opts.maxChatsPerSync), 500);
+    }
+
     if (!this.sock && (this.state === 'idle' || this.state === 'disconnected')) {
       await this.start().catch(() => {});
     }
@@ -427,11 +525,17 @@ class BrandScannerSession {
       await this.sock
         .resyncAppState(['critical_block', 'critical_unblock_low', 'regular_high', 'regular_low', 'regular'], false)
         .catch(() => {});
+      // Request deeper per-chat history up to selected `messagesPerChat` for recent threads when supported.
+      if (this.messagesPerChat > 1 && this.chatAnchors.size > 0 && typeof this.sock.fetchMessageHistory === 'function') {
+        for (const [, anchor] of [...this.chatAnchors.entries()].slice(0, 30)) {
+          await this.sock.fetchMessageHistory(this.messagesPerChat, anchor.key, anchor.tsMs).catch(() => {});
+        }
+      }
     }
-    await this.backfillChatNamesFromMap([...this.savedNames.keys(), ...this.displayNames.keys()].slice(0, 100)).catch(
+    await this.backfillChatNamesFromMap([...this.savedNames.keys(), ...this.displayNames.keys()].slice(0, 500)).catch(
       () => {},
     );
-    await this.writeSessionDoc().catch(() => {});
+    await this.writeSessionDoc(true).catch(() => {});
     return this.getPublicStatus();
   }
 
@@ -510,7 +614,9 @@ class BrandScannerSession {
       for (const c of chats || []) this.absorbChat(c);
       await this.refreshBrandFilter().catch(() => {});
 
-      // Bound memory cleanly in Cloud Run: pick at most 6 newest messages per chat, up to 250 total messages per sync batch.
+      // Respect brand config `messagesPerChat` (1 | 5 | 10 | 20) & `maxChatsPerSync` safely in 1Gi RAM.
+      const perChatLimit = [1, 5, 10, 20].includes(Number(this.messagesPerChat)) ? Number(this.messagesPerChat) : 10;
+      const totalBatchLimit = Math.min(3000, Math.max(250, (this.maxChatsPerSync || 250) * perChatLimit));
       const sortedMsgs = [...(messages || [])].sort(
         (a, b) => Number(b?.messageTimestamp || 0) - Number(a?.messageTimestamp || 0),
       );
@@ -521,18 +627,18 @@ class BrandScannerSession {
       for (const m of sortedMsgs) {
         const rk = String(m?.key?.remoteJid || '');
         const cCount = perChatCounts.get(rk) || 0;
-        if (cCount >= 6) continue;
+        if (cCount >= perChatLimit) continue;
         perChatCounts.set(rk, cCount + 1);
-        if (stored >= 250) break;
+        if (stored >= totalBatchLimit) break;
 
         const r = await this.ingestBaileysMessage(m).catch(() => ({ stored: false, reason: 'error' }));
         if (r?.stored) stored += 1;
         else if (r?.reason === 'personal' || r?.reason === 'blocked') filteredPersonal += 1;
       }
 
-      for (const c of chats || []) {
+      for (const c of (chats || []).slice(0, this.maxChatsPerSync || 250)) {
         if (!Array.isArray(c?.messages)) continue;
-        for (const entry of c.messages.slice(-4)) {
+        for (const entry of c.messages.slice(-perChatLimit)) {
           const inner = entry?.message || entry;
           if (inner?.key) {
             const r = await this.ingestBaileysMessage(inner).catch(() => ({ stored: false }));
@@ -541,10 +647,13 @@ class BrandScannerSession {
         }
       }
 
-      console.log(
-        `[wa-cloud-scanner:${this.brandId}:${this.accountId}] history contacts=${contacts?.length || 0} chats=${chats?.length || 0} msgs=${messages?.length || 0} stored=${stored} filtered=${filteredPersonal}`,
+      await this.backfillChatNamesFromMap([...this.savedNames.keys(), ...this.displayNames.keys()].slice(0, 500)).catch(
+        () => {},
       );
-      await this.writeSessionDoc().catch(() => {});
+      console.log(
+        `[wa-cloud-scanner:${this.brandId}:${this.accountId}] history contacts=${contacts?.length || 0} chats=${chats?.length || 0} msgs=${messages?.length || 0} perChat=${perChatLimit} stored=${stored} filtered=${filteredPersonal}`,
+      );
+      await this.writeSessionDoc(true).catch(() => {});
     });
 
     sock.ev.on('messages.upsert', async ({ messages }) => {

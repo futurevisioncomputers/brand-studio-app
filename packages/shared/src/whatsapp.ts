@@ -64,6 +64,9 @@ export interface BrandWhatsAppConfig {
   hasMcpToken?: boolean;
   mcpTokenLastFour?: string;
   scannerState?: string;
+  messagesPerChat?: 1 | 5 | 10 | 20;
+  maxChatsPerSync?: number;
+  includeMedia?: boolean;
   followUpTemplates?: WhatsAppFollowUpTemplates;
   updatedAt?: string;
 }
@@ -73,6 +76,7 @@ export interface WhatsAppThread {
   brandId: string;
   source: 'cloud_api' | 'scanner';
   customerName: string;
+  pushName?: string;
   phone: string;
   chatJid: string;
   label: 'new' | 'enquiry' | 'student';
@@ -146,6 +150,10 @@ export interface WhatsAppMessage {
   waMessageId?: string;
   sentByUid?: string;
   aiReason?: string;
+  mediaUrl?: string;
+  mediaType?: 'image' | 'video' | 'audio' | 'document';
+  mediaMime?: string;
+  mediaFileName?: string;
 }
 
 export interface WhatsAppOutboxItem {

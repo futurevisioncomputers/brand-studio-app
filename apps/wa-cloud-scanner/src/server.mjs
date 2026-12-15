@@ -68,7 +68,11 @@ async function handleStatus(_req, res, brandId, accountId) {
 
 async function handleSync(req, res, brandId, accountId) {
   const session = manager.sessionFor(brandId, accountId, String(req.body?.label || ''));
-  const status = await session.syncNow();
+  const status = await session.syncNow({
+    messagesPerChat: req.body?.messagesPerChat,
+    maxChatsPerSync: req.body?.maxChatsPerSync,
+    includeMedia: req.body?.includeMedia,
+  });
   res.json({ ok: true, ...status });
 }
 
