@@ -995,6 +995,13 @@ describe('Brand Studio Graphical App', () => {
     fireEvent.click(screen.getByRole('button', { name: /Save WhatsApp settings/i }));
     expect(await screen.findByText(/Saved WhatsApp \(cloud api\) settings/i)).toBeInTheDocument();
 
+    // Generate Cloud MCP Token for Claude / Gemini / Codex
+    fireEvent.click(screen.getByRole('button', { name: /Generate Brand MCP Token/i }));
+    expect(await screen.findByText(/bs_mcp_demo_futurevision_local123456/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Copy Claude Custom Connector URL/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Copy Codex CLI config\.toml/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Copy Gemini settings\.json/i })).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole('button', { name: /Open WhatsApp workspace/i }));
     expect(await screen.findByText(/Cloud API · Read, Reply & Chatbot/i)).toBeInTheDocument();
   });

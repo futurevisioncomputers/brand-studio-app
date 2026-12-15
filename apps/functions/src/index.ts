@@ -96,6 +96,7 @@ import {
 } from './articleLive';
 import { HttpError, requireAction, verifyBearerToken } from './auth';
 import { handleWhatsAppBrandAction, handleWhatsAppWebhookRequest } from './whatsapp';
+import { handleBrandMcpRequest } from './mcp';
 import {
   claimPcJob,
   cleanHeartbeat,
@@ -2382,6 +2383,22 @@ export const whatsappWebhook = onRequest({ invoker: 'public' }, async (req, res)
       res.status(out.status).send(out.rawText);
       return;
     }
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    sendError(res, err);
+  }
+});
+
+/** Cloud Brand Studio MCP Server (`https://fv-brand-studio.web.app/api/mcp`) for Claude, Gemini, Codex & Brand Studio. */
+export const brandMcp = onRequest({ cors: true, invoker: 'public' }, async (req, res) => {
+  try {
+    const out = await handleBrandMcpRequest({
+      method: req.method,
+      path: req.path,
+      query: (req.query ?? {}) as Record<string, unknown>,
+      headers: (req.headers ?? {}) as Record<string, unknown>,
+      body: req.body,
+    });
     res.status(out.status).json(out.body);
   } catch (err) {
     sendError(res, err);

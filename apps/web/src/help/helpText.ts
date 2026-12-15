@@ -1283,10 +1283,16 @@ export const HELP_TEXT = {
     when: 'Pick Scanner for enquiry reports and draft suggestions, or Cloud API to auto-reply.',
   },
   'whatsapp.scanner': {
-    title: 'PC QR Scanner (Read-Only)',
+    title: 'Cloud QR Scanner (Read-Only)',
     group: 'Settings',
-    what: 'Links local whatsapp-mcp over QR to build Work Done, Pending, Todo, and Reply reports.',
-    when: 'Never sends messages; personal saved contacts without business markers stay off cloud.',
+    what: 'Links WhatsApp over QR in Google Cloud to filter personal chats and build follow-up reports.',
+    when: 'Never sends messages; business chats stay isolated strictly inside this brand.',
+  },
+  'whatsapp.mcp': {
+    title: 'Cloud MCP Endpoint',
+    group: 'Settings',
+    what: 'Connects Claude, Gemini, or Codex to this brand’s WhatsApp follow-up reports and enquiries.',
+    when: 'Each brand gets its own isolated MCP Bearer token with zero cross-brand mixing.',
   },
   'whatsapp.cloudApi': {
     title: 'WhatsApp Cloud API',

@@ -1,5 +1,13 @@
 export type WhatsAppMode = 'none' | 'scanner_readonly' | 'cloud_api';
 export type WhatsAppChatbotMode = 'off' | 'draft_only' | 'auto_safe';
+export type WhatsAppCustomerType = 'new_enquiry' | 'repeat_customer' | 'student';
+export type WhatsAppFollowUpStage =
+  | 'unanswered'
+  | 'quoted'
+  | 'follow_up_due'
+  | 'student_active'
+  | 'converted'
+  | 'closed';
 export type WhatsAppChatIntent =
   | 'greeting'
   | 'course_info'
@@ -41,6 +49,9 @@ export interface BrandWhatsAppConfig {
   lastFour?: string;
   verifyTokenLastFour?: string;
   appSecretConfigured?: boolean;
+  hasMcpToken?: boolean;
+  mcpTokenLastFour?: string;
+  scannerState?: string;
   updatedAt?: string;
 }
 
@@ -52,7 +63,16 @@ export interface WhatsAppThread {
   phone: string;
   chatJid: string;
   label: 'new' | 'enquiry' | 'student';
+  customerType?: WhatsAppCustomerType;
+  stage?: WhatsAppFollowUpStage;
+  priority?: 'high' | 'normal' | 'low';
+  nextFollowUpAt?: string;
+  assignedToUid?: string;
+  notes?: string;
+  matchedKeywords?: string[];
+  adTitle?: string;
   lastText: string;
+  lastMessageBy?: 'customer' | 'staff' | 'ai';
   lastMessageAt: string;
   lastCustomerAt?: string;
   lastStaffAt?: string;
@@ -60,6 +80,18 @@ export interface WhatsAppThread {
   status: 'open' | 'done';
   draftsWaiting: number;
   aiMode?: 'default' | 'draft_only' | 'off';
+  updatedAt: string;
+}
+
+export interface WhatsAppSessionState {
+  brandId: string;
+  state: string;
+  linkedNumber?: string | null;
+  qrDataUrl?: string | null;
+  pairingCode?: string | null;
+  syncedChats?: number;
+  lastSyncAt?: string;
+  lastError?: string | null;
   updatedAt: string;
 }
 
@@ -131,16 +163,18 @@ export interface WhatsAppActionReport {
   id: string;
   brandId: string;
   generatedAt: string;
-  sourceType: 'whatsapp_mcp' | 'uploaded_chats';
+  sourceType: 'whatsapp_mcp' | 'uploaded_chats' | 'cloud_sync';
   totals: {
     scannedChats: number;
     filteredPersonal: number;
     enquiryCount: number;
     workDoneCount: number;
     pendingCount: number;
+    followUpDueCount?: number;
   };
   workDone: WhatsAppReportWorkItem[];
   pendingWork: WhatsAppReportPendingItem[];
+  followUpsDue?: WhatsAppReportPendingItem[];
   whatToDo: WhatsAppReportTodoItem[];
   suggestedReplies: WhatsAppReportReplySuggestion[];
 }
@@ -272,15 +306,17 @@ export function buildScannerActionReportFallback(params: {
   chats: readonly ScannerChatInput[];
   cfg?: Pick<BrandWhatsAppConfig, 'personalFilter' | 'businessMarkers' | 'blockedPhones'>;
   nowIso?: string;
-  sourceType?: 'whatsapp_mcp' | 'uploaded_chats';
+  sourceType?: 'whatsapp_mcp' | 'uploaded_chats' | 'cloud_sync';
 }): WhatsAppActionReport {
   const nowIso = params.nowIso ?? new Date().toISOString();
   let filteredPersonal = 0;
   let enquiryCount = 0;
   const workDone: WhatsAppReportWorkItem[] = [];
   const pendingWork: WhatsAppReportPendingItem[] = [];
+  const followUpsDue: WhatsAppReportPendingItem[] = [];
   const whatToDo: WhatsAppReportTodoItem[] = [];
   const suggestedReplies: WhatsAppReportReplySuggestion[] = [];
+  const staleCutoffMs = Date.parse(nowIso) - 24 * 3_600_000;
 
   for (const chat of params.chats) {
     const check = classifyScannerContact({ name: chat.name, phone: chat.phone, isGroup: chat.isGroup }, params.cfg);
@@ -296,6 +332,7 @@ export function buildScannerActionReportFallback(params: {
     const lastText = String(chat.lastMessage ?? lastMsg?.text ?? '').trim() || 'No message preview';
     const lastAt = String(chat.lastMessageAt ?? lastMsg?.ts ?? nowIso);
     const displayName = String(chat.name || '').trim() || chat.phone;
+    const parsedTs = Date.parse(lastAt);
 
     if (lastBy === 'staff') {
       workDone.push({
@@ -304,6 +341,16 @@ export function buildScannerActionReportFallback(params: {
         summary: `Replied: ${lastText.slice(0, 120)}`,
         lastMessageAt: lastAt,
       });
+      if ((check.label === 'enquiry' || check.label === 'new') && Number.isFinite(parsedTs) && parsedTs <= staleCutoffMs) {
+        followUpsDue.push({
+          phone: chat.phone,
+          name: displayName,
+          label: check.label,
+          customerMessage: lastText.slice(0, 220),
+          waitingSince: lastAt,
+          priority: 'normal',
+        });
+      }
       continue;
     }
 
@@ -358,9 +405,11 @@ export function buildScannerActionReportFallback(params: {
       enquiryCount,
       workDoneCount: workDone.length,
       pendingCount: pendingWork.length,
+      followUpDueCount: followUpsDue.length,
     },
     workDone,
     pendingWork,
+    followUpsDue,
     whatToDo,
     suggestedReplies,
   };

@@ -67,6 +67,7 @@ import {
   type WhatsAppActionReport,
   type WhatsAppChatbotMode,
   type WhatsAppMode,
+  type WhatsAppSessionState,
   buildScannerActionReportFallback,
   coverTargetArticleId,
   nextCanvaWaitingJob,
@@ -126,9 +127,15 @@ import {
   cloudClearWhatsAppData,
   cloudDiscardWhatsAppDraft,
   cloudGenerateWhatsAppScannerReport,
+  cloudGetWhatsAppScannerStatus,
+  cloudLogoutWhatsAppScanner,
   cloudMarkWhatsAppDone,
+  cloudRotateWhatsAppMcpToken,
   cloudSaveWhatsAppConfig,
   cloudSendWhatsAppReply,
+  cloudStartWhatsAppCloudScanner,
+  cloudSyncWhatsAppScannerReport,
+  cloudUpdateWhatsAppThread,
   cloudSyncArticleStats,
   cloudSyncGoogleSheets,
   cloudSyncInsights,
@@ -595,7 +602,7 @@ interface StudioContextValue {
     brandId: string,
     input: {
       chats: ScannerChatInput[];
-      sourceType?: 'whatsapp_mcp' | 'uploaded_chats';
+      sourceType?: 'whatsapp_mcp' | 'uploaded_chats' | 'cloud_sync';
       linkedPhone?: string;
       syncEnquiries?: boolean;
     },
@@ -605,6 +612,19 @@ interface StudioContextValue {
   discardWhatsAppDraft: (brandId: string, outboxId: string) => Promise<void>;
   markWhatsAppDone: (brandId: string, chatId: string, status: 'open' | 'done') => Promise<void>;
   clearWhatsAppData: (brandId: string, chatId?: string) => Promise<void>;
+  startWhatsAppCloudScanner: (brandId: string, pairingPhone?: string) => Promise<WhatsAppSessionState>;
+  getWhatsAppScannerStatus: (brandId: string) => Promise<WhatsAppSessionState>;
+  logoutWhatsAppScanner: (brandId: string) => Promise<WhatsAppSessionState>;
+  syncWhatsAppScannerReport: (
+    brandId: string,
+    input?: { sinceDays?: number; syncEnquiries?: boolean },
+  ) => Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }>;
+  updateWhatsAppThread: (
+    brandId: string,
+    chatId: string,
+    patch: { stage?: string; customerType?: string; nextFollowUpAt?: string; notes?: string; status?: 'open' | 'done' },
+  ) => Promise<void>;
+  rotateWhatsAppMcpToken: (brandId: string) => Promise<{ mcpToken: string; mcpTokenLastFour: string }>;
   resetLocalDemo: () => void;
 }
 
@@ -3538,6 +3558,100 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  async function startWhatsAppCloudScanner(brandId: string, pairingPhone?: string): Promise<WhatsAppSessionState> {
+    if (isFirebaseConfigured) {
+      const s = await cloudStartWhatsAppCloudScanner(brandId, pairingPhone);
+      setBrands((prev) =>
+        prev.map((b) =>
+          b.id === brandId
+            ? {
+                ...b,
+                whatsapp: {
+                  ...(b.whatsapp ?? { mode: 'scanner_readonly' }),
+                  mode: 'scanner_readonly',
+                  configured: true,
+                  scannerState: s.state,
+                },
+              }
+            : b,
+        ),
+      );
+      return s;
+    }
+    return {
+      brandId,
+      state: 'offline',
+      lastError: 'Cloud QR Scanner runs against live Firebase Cloud Run.',
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  async function getWhatsAppScannerStatus(brandId: string): Promise<WhatsAppSessionState> {
+    if (isFirebaseConfigured) {
+      return cloudGetWhatsAppScannerStatus(brandId);
+    }
+    return { brandId, state: 'idle', updatedAt: new Date().toISOString() };
+  }
+
+  async function logoutWhatsAppScanner(brandId: string): Promise<WhatsAppSessionState> {
+    if (isFirebaseConfigured) {
+      return cloudLogoutWhatsAppScanner(brandId);
+    }
+    return { brandId, state: 'idle', updatedAt: new Date().toISOString() };
+  }
+
+  async function syncWhatsAppScannerReport(
+    brandId: string,
+    input?: { sinceDays?: number; syncEnquiries?: boolean },
+  ): Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }> {
+    if (isFirebaseConfigured) {
+      return cloudSyncWhatsAppScannerReport(brandId, input);
+    }
+    const brand = brands.find((b) => b.id === brandId);
+    const report = buildScannerActionReportFallback({
+      brandId,
+      brandName: brand?.name ?? brandId,
+      website: brand?.website,
+      chats: [],
+      cfg: brand?.whatsapp,
+      sourceType: 'cloud_sync',
+    });
+    return { report, syncedEnquiries: 0 };
+  }
+
+  async function updateWhatsAppThread(
+    brandId: string,
+    chatId: string,
+    patch: { stage?: string; customerType?: string; nextFollowUpAt?: string; notes?: string; status?: 'open' | 'done' },
+  ): Promise<void> {
+    if (isFirebaseConfigured) {
+      await cloudUpdateWhatsAppThread(brandId, chatId, patch);
+    }
+  }
+
+  async function rotateWhatsAppMcpToken(brandId: string): Promise<{ mcpToken: string; mcpTokenLastFour: string }> {
+    if (isFirebaseConfigured) {
+      const res = await cloudRotateWhatsAppMcpToken(brandId);
+      setBrands((prev) =>
+        prev.map((b) =>
+          b.id === brandId
+            ? {
+                ...b,
+                whatsapp: {
+                  ...(b.whatsapp ?? { mode: 'none' }),
+                  hasMcpToken: true,
+                  mcpTokenLastFour: res.mcpTokenLastFour,
+                },
+              }
+            : b,
+        ),
+      );
+      return res;
+    }
+    const demoTok = `bs_mcp_demo_${brandId}_local123456`;
+    return { mcpToken: demoTok, mcpTokenLastFour: demoTok.slice(-4) };
+  }
+
   function resetLocalDemo() {
     const fresh = defaultState();
     setUsers(fresh.users);
@@ -3683,6 +3797,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         discardWhatsAppDraft,
         markWhatsAppDone,
         clearWhatsAppData,
+        startWhatsAppCloudScanner,
+        getWhatsAppScannerStatus,
+        logoutWhatsAppScanner,
+        syncWhatsAppScannerReport,
+        updateWhatsAppThread,
+        rotateWhatsAppMcpToken,
         resetLocalDemo,
       }}
     >

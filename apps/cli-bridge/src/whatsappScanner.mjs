@@ -1,7 +1,59 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { classifyScannerContact } from '@brand-studio/shared';
+
+const DEFAULT_WA_BUSINESS_MARKERS = {
+  enquiry: ['enq', 'enquiry'],
+  student: ['student', 'citylight', 'city light', 'vesu', 'pal'],
+};
+
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesMarkerWord(savedName, markers) {
+  const clean = savedName.trim();
+  if (!clean) return false;
+  return markers.some((raw) => {
+    const marker = String(raw || '').trim();
+    if (!marker) return false;
+    const rx = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(marker)}(?:$|[^a-z])`, 'i');
+    return rx.test(clean);
+  });
+}
+
+function normalizePhoneDigits(phone) {
+  return String(phone || '').replace(/\D/g, '');
+}
+
+/** Classifies a WhatsApp contact using block list + business markers so personal contacts never leave the PC. */
+function classifyScannerContact(input, cfg) {
+  if (input.isGroup) return { allowed: false, reason: 'group' };
+
+  const targetDigits = normalizePhoneDigits(input.phone || '');
+  const blocked = (cfg?.blockedPhones ?? []).map(normalizePhoneDigits).filter(Boolean);
+  if (targetDigits && blocked.some((b) => targetDigits === b || targetDigits.endsWith(b) || b.endsWith(targetDigits))) {
+    return { allowed: false, reason: 'blocked' };
+  }
+
+  const name = String(input.name || '').trim();
+  const isUnknownOrPhoneOnly = !name || /^\+?[\d\s\-()]+$/.test(name);
+  if (isUnknownOrPhoneOnly) {
+    return { allowed: true, label: 'new' };
+  }
+
+  const markers = cfg?.businessMarkers ?? DEFAULT_WA_BUSINESS_MARKERS;
+  if (matchesMarkerWord(name, markers.enquiry)) {
+    return { allowed: true, label: 'enquiry' };
+  }
+  if (matchesMarkerWord(name, markers.student)) {
+    return { allowed: true, label: 'student' };
+  }
+  if (cfg?.personalFilter !== false) {
+    return { allowed: false, reason: 'personal' };
+  }
+  return { allowed: true, label: 'enquiry' };
+}
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const WA_SCANNER_CONFIG_PATH = resolve(HERE, '..', '.wa-scanner.json');

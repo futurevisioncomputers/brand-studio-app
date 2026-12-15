@@ -3,8 +3,9 @@ import {
   type BrandProfile,
   type WhatsAppChatbotMode,
   type WhatsAppMode,
+  type WhatsAppSessionState,
 } from '@brand-studio/shared';
-import { Check, Copy, MessageCircle, QrCode, ShieldCheck, Sparkles, Terminal } from 'lucide-react';
+import { Check, Cloud, Copy, MessageCircle, QrCode, ShieldCheck, Sparkles, Terminal, Unlink } from 'lucide-react';
 import { InfoTip } from './ui/InfoTip';
 import { Field } from './ui/StudioControls';
 import { useStudio } from '../context/StudioContext';
@@ -15,7 +16,10 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
     showHelpIcons,
     showToast,
     saveWhatsAppConfig,
-    cliBridgeUrl,
+    startWhatsAppCloudScanner,
+    getWhatsAppScannerStatus,
+    logoutWhatsAppScanner,
+    rotateWhatsAppMcpToken,
     setActiveTab,
   } = useStudio();
 
@@ -43,17 +47,15 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
   const [afterHoursMsg, setAfterHoursMsg] = useState(wa?.afterHoursMessage ?? '');
   const [dailyCap, setDailyCap] = useState(String(wa?.dailyCap ?? 150));
 
-  const [mcpUrl, setMcpUrl] = useState('http://127.0.0.1:3000');
+  const [pairingPhone, setPairingPhone] = useState('');
+  const [scannerStatus, setScannerStatus] = useState<WhatsAppSessionState | null>(null);
+  const [scannerBusy, setScannerBusy] = useState(false);
+
   const [mcpToken, setMcpToken] = useState('');
-  const [scannerStatus, setScannerStatus] = useState<{
-    reachable: boolean;
-    state: string;
-    linkedNumber?: string | null;
-    qrDataUrl?: string | null;
-    error?: string;
-  } | null>(null);
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [copiedKey, setCopiedKey] = useState('');
+
   const [saving, setSaving] = useState(false);
-  const [bridgeBusy, setBridgeBusy] = useState(false);
   const [err, setErr] = useState('');
   const [copiedHook, setCopiedHook] = useState(false);
 
@@ -78,44 +80,80 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
     setVerifyToken('');
     setAppSecret('');
     setGeneratedVerify('');
+    setMcpToken('');
+    setScannerStatus(null);
     setErr('');
   }, [brand.id]);
 
-  const webhookUrl =
+  const baseOrigin =
     typeof window !== 'undefined' && !window.location.origin.includes('localhost')
-      ? `${window.location.origin}/api/whatsappWebhook`
-      : 'https://fv-brand-studio.web.app/api/whatsappWebhook';
+      ? window.location.origin
+      : 'https://fv-brand-studio.web.app';
+  const webhookUrl = `${baseOrigin}/api/whatsappWebhook`;
+  const mcpBaseUrl = `${baseOrigin}/api/mcp`;
 
-  async function refreshScannerStatus() {
-    setBridgeBusy(true);
+  function copyValue(key: string, text: string) {
+    void navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(''), 1800);
+  }
+
+  async function handleStartCloudScanner() {
+    setScannerBusy(true);
+    setErr('');
     try {
-      const r = await fetch(`${cliBridgeUrl.replace(/\/+$/, '')}/whatsapp/status`);
-      const j = await r.json();
-      setScannerStatus(j);
-      if (j.mcpUrl) setMcpUrl(String(j.mcpUrl));
-    } catch {
-      setScannerStatus({ reachable: false, state: 'bridge_offline', error: 'Local CLI Bridge is not running on this PC.' });
+      const s = await startWhatsAppCloudScanner(brand.id, pairingPhone.trim() || undefined);
+      setScannerStatus(s);
+      if (s.qrDataUrl) {
+        showToast({ message: `Scan QR with WhatsApp → Linked devices for ${brand.name}.` });
+      } else if (s.state === 'open') {
+        showToast({ message: `${brand.name} Cloud QR Scanner is connected (${s.linkedNumber || 'linked'}).` });
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to start Cloud QR Scanner.');
     } finally {
-      setBridgeBusy(false);
+      setScannerBusy(false);
     }
   }
 
-  async function saveLocalScannerCreds() {
-    setBridgeBusy(true);
+  async function handleRefreshCloudScanner() {
+    setScannerBusy(true);
+    setErr('');
     try {
-      const r = await fetch(`${cliBridgeUrl.replace(/\/+$/, '')}/whatsapp/config`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mcpUrl, ...(mcpToken.trim() ? { mcpToken: mcpToken.trim() } : {}) }),
-      });
-      const j = await r.json();
-      setScannerStatus(j);
-      setMcpToken('');
-      showToast({ message: j.reachable ? `PC WhatsApp MCP checked (${j.state}).` : j.error || 'Saved PC scanner config.' });
-    } catch {
-      setErr('CLI Bridge is offline — start `npm run cli-bridge` on this PC first.');
+      const s = await getWhatsAppScannerStatus(brand.id);
+      setScannerStatus(s);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to check Cloud QR status.');
     } finally {
-      setBridgeBusy(false);
+      setScannerBusy(false);
+    }
+  }
+
+  async function handleLogoutCloudScanner() {
+    setScannerBusy(true);
+    setErr('');
+    try {
+      const s = await logoutWhatsAppScanner(brand.id);
+      setScannerStatus(s);
+      showToast({ message: `Unlinked Cloud QR phone from ${brand.name}.` });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to unlink phone.');
+    } finally {
+      setScannerBusy(false);
+    }
+  }
+
+  async function handleRotateMcpToken() {
+    setMcpBusy(true);
+    setErr('');
+    try {
+      const res = await rotateWhatsAppMcpToken(brand.id);
+      setMcpToken(res.mcpToken);
+      showToast({ message: `Generated isolated Cloud MCP token for ${brand.name}.` });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to generate MCP token.');
+    } finally {
+      setMcpBusy(false);
     }
   }
 
@@ -155,6 +193,20 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
       setSaving(false);
     }
   }
+
+  const codexSnippet = `[mcp_servers.brand_studio_${brand.id.replace(/[^a-z0-9]/gi, '_')}]\nurl = "${mcpBaseUrl}"\nbearer_token_env_var = "BRAND_STUDIO_MCP_TOKEN"\n# Set BRAND_STUDIO_MCP_TOKEN="${mcpToken || '<paste-token>'}"`;
+  const geminiSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        [`brand_studio_${brand.id}`]: {
+          httpUrl: mcpBaseUrl,
+          headers: { Authorization: `Bearer ${mcpToken || '<paste-token>'}` },
+        },
+      },
+    },
+    null,
+    2,
+  );
 
   return (
     <form onSubmit={handleSave} className="max-w-3xl space-y-6 rounded-3xl border border-stone-200 bg-white p-6 lg:p-8">
@@ -199,7 +251,7 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
           {
             id: 'scanner_readonly' as const,
             title: 'QR Scanner (Read-Only)',
-            desc: 'No Cloud API number needed. Reads chats via QR and builds Work Done, Pending, Todo & Reply reports.',
+            desc: 'Links existing WhatsApp over QR in Google Cloud — builds isolated Work Done, Pending, Follow-Up & Reply reports.',
             icon: QrCode,
           },
           {
@@ -242,60 +294,70 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
         <div className="space-y-4 rounded-2xl border border-sky-200 bg-sky-50/50 p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
-              <p className="text-sm font-extrabold text-slate-900">PC WhatsApp MCP Scanner (Strictly Read-Only)</p>
+              <Cloud className="h-4 w-4 text-sky-800" />
+              <p className="text-sm font-extrabold text-slate-900">Cloud QR Scanner (Isolated for {brand.name})</p>
               <InfoTip helpId="whatsapp.scanner" label="QR Scanner" visible={showHelpIcons} />
             </div>
-            <button
-              type="button"
-              onClick={() => void refreshScannerStatus()}
-              disabled={bridgeBusy}
-              className="rounded-xl border border-sky-300 bg-white px-3 py-1.5 text-xs font-bold text-sky-900 hover:bg-sky-50 disabled:opacity-50"
-            >
-              {bridgeBusy ? 'Checking…' : 'Check PC Scanner / QR'}
-            </button>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Local WhatsApp MCP URL" helpId="whatsapp.scanner" showHelpIcons={showHelpIcons}>
-              <input
-                value={mcpUrl}
-                onChange={(e) => setMcpUrl(e.target.value)}
-                placeholder="http://127.0.0.1:3000"
-                className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm"
-              />
-            </Field>
-            <Field label="MCP Auth Token (stored only on PC)" helpId="whatsapp.scanner" showHelpIcons={showHelpIcons}>
-              <div className="flex gap-2">
-                <input
-                  type="password"
-                  value={mcpToken}
-                  onChange={(e) => setMcpToken(e.target.value)}
-                  placeholder="Paste MCP_AUTH_TOKEN"
-                  className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm"
-                />
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void handleStartCloudScanner()}
+                disabled={scannerBusy}
+                className="rounded-xl bg-sky-800 px-3 py-1.5 text-xs font-bold text-white hover:bg-sky-900 disabled:opacity-50"
+              >
+                {scannerBusy ? 'Working…' : 'Start Cloud QR Scanner'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleRefreshCloudScanner()}
+                disabled={scannerBusy}
+                className="rounded-xl border border-sky-300 bg-white px-3 py-1.5 text-xs font-bold text-sky-900 hover:bg-sky-50 disabled:opacity-50"
+              >
+                Refresh Status
+              </button>
+              {(scannerStatus?.linkedNumber || wa?.linkedScannerPhone) && (
                 <button
                   type="button"
-                  onClick={() => void saveLocalScannerCreds()}
-                  disabled={bridgeBusy}
-                  className="shrink-0 rounded-xl bg-sky-800 px-3 py-2 text-xs font-bold text-white hover:bg-sky-900 disabled:opacity-50"
+                  onClick={() => void handleLogoutCloudScanner()}
+                  disabled={scannerBusy}
+                  className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
                 >
-                  Save to PC
+                  <Unlink className="h-3.5 w-3.5" /> Unlink
                 </button>
-              </div>
-            </Field>
+              )}
+            </div>
           </div>
 
+          <p className="text-xs text-slate-600">
+            Runs strictly in Google Cloud (<code>asia-south1</code>) with dedicated auth &amp; storage inside{' '}
+            <code>brands/{brand.id}/waChats</code> so zero chats ever mix with other brands.
+          </p>
+
+          <Field label="Optional Phone for 8-digit Pairing Code (leave blank for QR)" helpId="whatsapp.scanner" showHelpIcons={showHelpIcons}>
+            <input
+              value={pairingPhone}
+              onChange={(e) => setPairingPhone(e.target.value)}
+              placeholder="Digits with country code, e.g. 919825771678"
+              className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm"
+            />
+          </Field>
+
           {scannerStatus && (
-            <div className="rounded-xl border border-sky-200 bg-white p-3 text-xs text-slate-700 space-y-2">
+            <div className="rounded-xl border border-sky-200 bg-white p-4 text-xs text-slate-700 space-y-2">
               <p className="font-bold">
-                PC MCP Status: <span className="uppercase">{scannerStatus.state}</span>
+                Cloud Scanner Status: <span className="uppercase">{scannerStatus.state}</span>
                 {scannerStatus.linkedNumber ? ` · Linked: ${scannerStatus.linkedNumber}` : ''}
               </p>
-              {scannerStatus.error && <p className="text-rose-700">{scannerStatus.error}</p>}
+              {scannerStatus.lastError && <p className="text-rose-700">{scannerStatus.lastError}</p>}
+              {scannerStatus.pairingCode && (
+                <p className="rounded-lg bg-sky-50 px-3 py-2 font-mono text-sm font-black text-sky-950">
+                  Pairing code: {scannerStatus.pairingCode}
+                </p>
+              )}
               {scannerStatus.qrDataUrl && (
-                <div className="space-y-1">
-                  <p className="font-bold text-slate-900">Scan this QR with WhatsApp → Linked devices:</p>
-                  <img src={scannerStatus.qrDataUrl} alt="WhatsApp link QR code" className="h-44 w-44 rounded-lg border border-stone-200" />
+                <div className="space-y-1.5">
+                  <p className="font-bold text-slate-900">Scan this QR with WhatsApp → Linked devices → Link a device:</p>
+                  <img src={scannerStatus.qrDataUrl} alt="WhatsApp Cloud QR" className="h-48 w-48 rounded-lg border border-stone-200" />
                 </div>
               )}
             </div>
@@ -308,7 +370,7 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
               onChange={(e) => setPersonalFilter(e.target.checked)}
               className="h-4 w-4 rounded border-stone-300"
             />
-            Filter out personal saved contacts without business markers (never leaves PC)
+            Filter out personal saved contacts without business markers before saving to Firestore
           </label>
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -430,67 +492,137 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
       )}
 
       {mode !== 'none' && (
-        <div className="space-y-4 rounded-2xl border border-stone-200 bg-stone-50/70 p-5">
-          <div className="flex items-center gap-1.5">
-            <Sparkles className="h-4 w-4 text-teal-700" />
-            <p className="text-sm font-extrabold text-slate-900">
-              {mode === 'cloud_api' ? 'Auto-Reply Chatbot & Guardrails' : 'Reply Drafts & Fact Sheet'}
-            </p>
-            <InfoTip helpId="whatsapp.chatbot" label="Chatbot rules" visible={showHelpIcons} />
-          </div>
+        <>
+          <div className="space-y-4 rounded-2xl border border-stone-200 bg-stone-50/70 p-5">
+            <div className="flex items-center gap-1.5">
+              <Sparkles className="h-4 w-4 text-teal-700" />
+              <p className="text-sm font-extrabold text-slate-900">
+                {mode === 'cloud_api' ? 'Auto-Reply Chatbot & Guardrails' : 'Reply Drafts & Fact Sheet'}
+              </p>
+              <InfoTip helpId="whatsapp.chatbot" label="Chatbot rules" visible={showHelpIcons} />
+            </div>
 
-          {mode === 'cloud_api' && (
-            <div className="grid gap-3 sm:grid-cols-3">
-              <Field label="Chatbot Mode" helpId="whatsapp.chatbot" showHelpIcons={showHelpIcons}>
-                <select
-                  aria-label="Chatbot Mode"
-                  value={chatbotMode}
-                  onChange={(e) => setChatbotMode(e.target.value as WhatsAppChatbotMode)}
-                  className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm"
-                >
-                  <option value="draft_only">Drafts for staff (recommended pilot)</option>
-                  <option value="auto_safe">Auto-reply safe questions + draft fees</option>
-                  <option value="off">Off (manual Inbox replies only)</option>
-                </select>
-              </Field>
-              <Field label="Working Hours IST (Start — End)" helpId="whatsapp.chatbot" showHelpIcons={showHelpIcons}>
-                <div className="flex gap-2">
-                  <input value={workingStart} onChange={(e) => setWorkingStart(e.target.value)} className="w-full rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm" />
-                  <input value={workingEnd} onChange={(e) => setWorkingEnd(e.target.value)} className="w-full rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm" />
-                </div>
-              </Field>
-              <Field label="Daily Auto-Reply Cap" helpId="whatsapp.chatbot" showHelpIcons={showHelpIcons}>
+            {mode === 'cloud_api' && (
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="Chatbot Mode" helpId="whatsapp.chatbot" showHelpIcons={showHelpIcons}>
+                  <select
+                    aria-label="Chatbot Mode"
+                    value={chatbotMode}
+                    onChange={(e) => setChatbotMode(e.target.value as WhatsAppChatbotMode)}
+                    className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="draft_only">Drafts for staff (recommended pilot)</option>
+                    <option value="auto_safe">Auto-reply safe questions + draft fees</option>
+                    <option value="off">Off (manual Inbox replies only)</option>
+                  </select>
+                </Field>
+                <Field label="Working Hours IST (Start — End)" helpId="whatsapp.chatbot" showHelpIcons={showHelpIcons}>
+                  <div className="flex gap-2">
+                    <input value={workingStart} onChange={(e) => setWorkingStart(e.target.value)} className="w-full rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm" />
+                    <input value={workingEnd} onChange={(e) => setWorkingEnd(e.target.value)} className="w-full rounded-xl border border-stone-300 bg-white px-2.5 py-2 text-sm" />
+                  </div>
+                </Field>
+                <Field label="Daily Auto-Reply Cap" helpId="whatsapp.chatbot" showHelpIcons={showHelpIcons}>
+                  <input
+                    type="number"
+                    value={dailyCap}
+                    onChange={(e) => setDailyCap(e.target.value)}
+                    className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm"
+                  />
+                </Field>
+              </div>
+            )}
+
+            <Field label={HELP_TEXT['whatsapp.factSheet'].title} helpId="whatsapp.factSheet" showHelpIcons={showHelpIcons}>
+              <textarea
+                rows={4}
+                value={factSheet}
+                onChange={(e) => setFactSheet(e.target.value)}
+                placeholder="Centres (Vesu, Citylight, Pal), batch timings (9 AM - 8 PM), course list, demo booking steps. Fees always stay drafts."
+                className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+              />
+            </Field>
+
+            {mode === 'cloud_api' && (
+              <Field label="After-hours auto-acknowledgment (optional)" helpId="whatsapp.chatbot" showHelpIcons={showHelpIcons}>
                 <input
-                  type="number"
-                  value={dailyCap}
-                  onChange={(e) => setDailyCap(e.target.value)}
+                  value={afterHoursMsg}
+                  onChange={(e) => setAfterHoursMsg(e.target.value)}
+                  placeholder="Thank you for messaging! Our Surat counsellors will reply first thing at 9 AM IST."
                   className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm"
                 />
               </Field>
+            )}
+          </div>
+
+          {/* Cloud MCP Server Card for Claude, Gemini, Codex & Brand Studio */}
+          <div className="space-y-3 rounded-2xl border border-teal-200 bg-teal-50/40 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Cloud className="h-4 w-4 text-teal-800" />
+                <p className="text-sm font-extrabold text-slate-900">Cloud MCP Server (Claude · Gemini · Codex)</p>
+                <InfoTip helpId="whatsapp.mcp" label="Cloud MCP" visible={showHelpIcons} />
+              </div>
+              <button
+                type="button"
+                disabled={mcpBusy}
+                onClick={() => void handleRotateMcpToken()}
+                className="rounded-xl bg-teal-800 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-teal-900 disabled:opacity-50"
+              >
+                {mcpBusy ? 'Generating…' : wa?.hasMcpToken ? `Rotate MCP Token (•••${wa.mcpTokenLastFour || ''})` : 'Generate Brand MCP Token'}
+              </button>
             </div>
-          )}
+            <p className="text-xs text-slate-600">
+              Scoped strictly to <strong>{brand.name}</strong> (<code>brands/{brand.id}/waChats</code>) so chats never mix with other brands.
+            </p>
+            <div className="rounded-xl border border-teal-200 bg-white p-3 text-xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-slate-700">Cloud MCP URL:</span>
+                <div className="flex items-center gap-2">
+                  <code className="rounded bg-stone-100 px-2 py-1 font-bold text-slate-900">{mcpBaseUrl}</code>
+                  <button type="button" onClick={() => copyValue('url', mcpBaseUrl)} className="rounded-lg border border-stone-300 px-2 py-1 text-[11px] font-bold">
+                    {copiedKey === 'url' ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              </div>
 
-          <Field label={HELP_TEXT['whatsapp.factSheet'].title} helpId="whatsapp.factSheet" showHelpIcons={showHelpIcons}>
-            <textarea
-              rows={4}
-              value={factSheet}
-              onChange={(e) => setFactSheet(e.target.value)}
-              placeholder="Centres (Vesu, Citylight, Pal), batch timings (9 AM - 8 PM), course list, demo booking steps. Fees always stay drafts."
-              className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
-            />
-          </Field>
-
-          {mode === 'cloud_api' && (
-            <Field label="After-hours auto-acknowledgment (optional)" helpId="whatsapp.chatbot" showHelpIcons={showHelpIcons}>
-              <input
-                value={afterHoursMsg}
-                onChange={(e) => setAfterHoursMsg(e.target.value)}
-                placeholder="Thank you for messaging! Our Surat counsellors will reply first thing at 9 AM IST."
-                className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm"
-              />
-            </Field>
-          )}
-        </div>
+              {mcpToken && (
+                <div className="space-y-2 border-t border-stone-200 pt-2">
+                  <p className="font-bold text-emerald-900">Copy your new Bearer Token now (shown once):</p>
+                  <div className="flex items-center gap-2">
+                    <code className="flex-1 rounded bg-emerald-50 px-2 py-1.5 font-mono text-[11px] break-all text-emerald-950">{mcpToken}</code>
+                    <button type="button" onClick={() => copyValue('tok', mcpToken)} className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white">
+                      {copiedKey === 'tok' ? 'Copied' : 'Copy Token'}
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => copyValue('claude', `${mcpBaseUrl}/${mcpToken}`)}
+                      className="rounded-lg border border-stone-300 bg-stone-50 px-2.5 py-1 text-[11px] font-bold text-slate-800 hover:bg-stone-100"
+                    >
+                      {copiedKey === 'claude' ? 'Copied Claude URL!' : 'Copy Claude Custom Connector URL'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => copyValue('codex', codexSnippet)}
+                      className="rounded-lg border border-stone-300 bg-stone-50 px-2.5 py-1 text-[11px] font-bold text-slate-800 hover:bg-stone-100"
+                    >
+                      {copiedKey === 'codex' ? 'Copied Codex TOML!' : 'Copy Codex CLI config.toml'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => copyValue('gemini', geminiSnippet)}
+                      className="rounded-lg border border-stone-300 bg-stone-50 px-2.5 py-1 text-[11px] font-bold text-slate-800 hover:bg-stone-100"
+                    >
+                      {copiedKey === 'gemini' ? 'Copied Gemini JSON!' : 'Copy Gemini settings.json'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </>
       )}
 
       <button

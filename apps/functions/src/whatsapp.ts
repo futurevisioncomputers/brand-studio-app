@@ -52,6 +52,50 @@ const VALID_INTENTS: readonly WhatsAppChatIntent[] = [
 
 const db = () => getFirestore();
 
+/** Strict per-brand isolated Firestore references (zero cross-brand mixing). */
+export const brandWaChatRef = (brandId: string, chatIdOrPhone: string) =>
+  db().doc(`brands/${brandId}/waChats/${normalizePhoneDigits(chatIdOrPhone) || String(chatIdOrPhone).trim()}`);
+
+export const brandWaChatsCol = (brandId: string) => db().collection(`brands/${brandId}/waChats`);
+
+export const brandWaOutboxRef = (brandId: string, outboxId: string) =>
+  db().doc(`brands/${brandId}/waOutbox/${outboxId}`);
+
+export const brandWaReportRef = (brandId: string, key = 'latest') =>
+  db().doc(`brands/${brandId}/waReports/${key}`);
+
+function cloudScannerConfig() {
+  const url = String(process.env.WA_SCANNER_URL || '').trim().replace(/\/+$/, '');
+  const secret = String(process.env.WA_SCANNER_SECRET || '').trim();
+  return { url, secret };
+}
+
+async function callCloudScanner(
+  path: string,
+  opts: { method: 'GET' | 'POST'; body?: Record<string, unknown> },
+): Promise<Record<string, unknown>> {
+  const { url, secret } = cloudScannerConfig();
+  if (!url || !secret) {
+    throw new HttpError(
+      503,
+      'Cloud QR Scanner service is not configured yet (missing WA_SCANNER_URL / WA_SCANNER_SECRET).',
+    );
+  }
+  const res = await fetch(`${url}${path}`, {
+    method: opts.method,
+    headers: {
+      'X-Scanner-Secret': secret,
+      'Content-Type': 'application/json',
+    },
+    ...(opts.body ? { body: JSON.stringify(opts.body) } : {}),
+  });
+  const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new HttpError(res.status, String(json.error || `Cloud QR Scanner error (${res.status}).`));
+  }
+  return json;
+}
+
 /** Timing-safe check of Meta Cloud API `X-Hub-Signature-256: sha256=<hex>`. */
 export function verifyMetaWebhookSignature(
   rawBody: Buffer | string,
@@ -219,7 +263,7 @@ async function generateScannerReportWithAi(
   brand: BrandProfile,
   chats: readonly ScannerChatInput[],
   cfg: BrandWhatsAppConfig,
-  sourceType: 'whatsapp_mcp' | 'uploaded_chats',
+  sourceType: 'whatsapp_mcp' | 'uploaded_chats' | 'cloud_sync',
 ): Promise<WhatsAppActionReport> {
   const base = buildScannerActionReportFallback({
     brandId: brand.id,
@@ -314,6 +358,107 @@ async function upsertWhatsAppEnquiry(
   };
   await db().doc(`enquiries/${enqId}`).set(enq);
   return enqId;
+}
+
+/** Converts persisted per-brand `brands/{brandId}/waChats` threads into ScannerChatInput rows for unified reporting. */
+export async function loadPersistedBrandChatsAsInput(
+  brandId: string,
+  sinceDays = 30,
+): Promise<ScannerChatInput[]> {
+  const cutoffIso = new Date(Date.now() - Math.max(1, sinceDays) * 86_400_000).toISOString();
+  const snap = await brandWaChatsCol(brandId).orderBy('lastMessageAt', 'desc').limit(150).get();
+  const rows: ScannerChatInput[] = [];
+  for (const doc of snap.docs) {
+    const d = doc.data() as Record<string, unknown>;
+    const lastAt = String(d.lastMessageAt || d.updatedAt || '');
+    if (lastAt && lastAt < cutoffIso) continue;
+    const phone = normalizePhoneDigits(String(d.phone || doc.id));
+    if (!phone) continue;
+    const lastByRaw = String(d.lastMessageBy || '');
+    const lastBy: 'customer' | 'staff' =
+      lastByRaw === 'staff' || lastByRaw === 'ai'
+        ? 'staff'
+        : String(d.lastStaffAt || '') > String(d.lastCustomerAt || '')
+          ? 'staff'
+          : 'customer';
+    rows.push({
+      phone,
+      name: String(d.customerName || `+${phone}`),
+      lastMessage: String(d.lastText || ''),
+      lastMessageBy: lastBy,
+      lastMessageAt: lastAt || new Date().toISOString(),
+      matchedKeywords: Array.isArray(d.matchedKeywords) ? d.matchedKeywords.map(String) : undefined,
+      adTitle: typeof d.adTitle === 'string' ? d.adTitle : undefined,
+      isGroup: false,
+    });
+  }
+  return rows;
+}
+
+/** Saves qualifying uploaded/scanned chats strictly into `brands/{brandId}/waChats/{phone}` so history persists per brand. */
+async function persistUploadedChatsToBrand(
+  brand: BrandProfile,
+  chats: readonly ScannerChatInput[],
+  cfg: BrandWhatsAppConfig,
+  _sourceType: 'whatsapp_mcp' | 'uploaded_chats' | 'cloud_sync',
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  for (const c of chats.slice(0, 120)) {
+    const digits = normalizePhoneDigits(c.phone || '');
+    if (!digits) continue;
+    const check = classifyScannerContact({ name: c.name, phone: digits, isGroup: c.isGroup }, cfg);
+    if (!check.allowed) continue;
+
+    const msgs = Array.isArray(c.messages) ? c.messages : [];
+    const lastMsg = msgs[msgs.length - 1];
+    const lastBy: 'customer' | 'staff' = c.lastMessageBy ?? lastMsg?.by ?? 'customer';
+    const lastText = String(c.lastMessage ?? lastMsg?.text ?? '').trim() || 'No message preview';
+    const lastAt = String(c.lastMessageAt ?? lastMsg?.ts ?? nowIso);
+    const chatRef = brandWaChatRef(brand.id, digits);
+
+    await chatRef.set(
+      {
+        id: digits,
+        brandId: brand.id,
+        source: 'scanner',
+        customerName: String(c.name || '').trim() || `+${digits}`,
+        phone: `+${digits}`,
+        chatJid: `${digits}@s.whatsapp.net`,
+        label: check.label,
+        customerType: check.label === 'student' ? 'student' : 'new_enquiry',
+        stage: lastBy === 'staff' ? 'quoted' : 'unanswered',
+        lastText: lastText.slice(0, 200),
+        lastMessageBy: lastBy,
+        lastMessageAt: lastAt,
+        ...(lastBy === 'customer' ? { lastCustomerAt: lastAt } : { lastStaffAt: lastAt }),
+        ...(c.adTitle ? { adTitle: c.adTitle } : {}),
+        ...(c.matchedKeywords?.length ? { matchedKeywords: c.matchedKeywords } : {}),
+        unread: lastBy === 'customer' ? 1 : 0,
+        status: 'open',
+        updatedAt: nowIso,
+      },
+      { merge: true },
+    );
+
+    if (lastText) {
+      const msgId = `scan-${Buffer.from(`${digits}:${lastAt}:${lastText.slice(0, 24)}`).toString('hex').slice(0, 20)}`;
+      await chatRef
+        .collection('messages')
+        .doc(msgId)
+        .set(
+          {
+            id: msgId,
+            chatId: digits,
+            brandId: brand.id,
+            by: lastBy === 'staff' ? 'staff_phone' : 'customer',
+            text: lastText.slice(0, 4000),
+            ts: lastAt,
+            waMessageId: msgId,
+          },
+          { merge: true },
+        );
+    }
+  }
 }
 
 /** Handles authenticated WhatsApp actions routed through `brandApi`. */
@@ -437,17 +582,37 @@ export async function handleWhatsAppBrandAction(
     };
   }
 
-  if (action === 'wa-generate-scanner-report') {
+  if (action === 'wa-generate-scanner-report' || action === 'wa-scanner-sync-report') {
     await requireAction(authHeader, 'wa_view', brandId);
     const brandSnap = await db().doc(`brands/${brandId}`).get();
     if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
     const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
     const cfg = brand.whatsapp ?? { mode: 'scanner_readonly' as const };
-    const rawChats = Array.isArray(body.chats) ? (body.chats as ScannerChatInput[]).slice(0, 200) : [];
-    const sourceType = body.sourceType === 'uploaded_chats' ? 'uploaded_chats' : 'whatsapp_mcp';
-    const report = await generateScannerReportWithAi(brand, rawChats, cfg, sourceType);
+    const incomingChats = Array.isArray(body.chats) ? (body.chats as ScannerChatInput[]).slice(0, 200) : [];
+    const sourceType: 'whatsapp_mcp' | 'uploaded_chats' | 'cloud_sync' =
+      body.sourceType === 'uploaded_chats'
+        ? 'uploaded_chats'
+        : action === 'wa-scanner-sync-report' || incomingChats.length === 0
+          ? 'cloud_sync'
+          : 'whatsapp_mcp';
 
-    await db().doc(`waReports/${brandId}`).set(report);
+    if (incomingChats.length > 0) {
+      await persistUploadedChatsToBrand(brand, incomingChats, cfg, sourceType);
+    }
+
+    const chatsForReport =
+      incomingChats.length > 0
+        ? incomingChats
+        : await loadPersistedBrandChatsAsInput(brandId, Number(body.sinceDays || 30));
+
+    const report = await generateScannerReportWithAi(brand, chatsForReport, cfg, sourceType);
+    const istDate = istDayAndTime(report.generatedAt)?.dateKey || report.generatedAt.slice(0, 10);
+
+    await Promise.all([
+      brandWaReportRef(brandId, 'latest').set(report),
+      brandWaReportRef(brandId, istDate).set(report),
+    ]);
+
     const scannerMetaPatch: Record<string, unknown> = {
       'whatsapp.lastScannerReportAt': report.generatedAt,
       updatedAt: report.generatedAt,
@@ -474,6 +639,85 @@ export async function handleWhatsAppBrandAction(
     return { status: 200, json: { ok: true, report, syncedEnquiries } };
   }
 
+  if (action === 'wa-scanner-start') {
+    await requireAction(authHeader, 'wa_manage', brandId);
+    const brandSnap = await db().doc(`brands/${brandId}`).get();
+    if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+    const pairingPhone = typeof body.pairingPhone === 'string' ? body.pairingPhone.trim() : '';
+    const out = await callCloudScanner(`/scanner/${encodeURIComponent(brandId)}/start`, {
+      method: 'POST',
+      body: pairingPhone ? { pairingPhone } : {},
+    });
+    const now = new Date().toISOString();
+    await brandSnap.ref.update({
+      'whatsapp.mode': 'scanner_readonly',
+      'whatsapp.configured': true,
+      'whatsapp.scannerState': String(out.state || 'waiting_for_qr'),
+      ...(out.linkedNumber ? { 'whatsapp.linkedScannerPhone': String(out.linkedNumber) } : {}),
+      updatedAt: now,
+    });
+    return { status: 200, json: out };
+  }
+
+  if (action === 'wa-scanner-status') {
+    await requireAction(authHeader, 'wa_view', brandId);
+    const out = await callCloudScanner(`/scanner/${encodeURIComponent(brandId)}/status`, { method: 'GET' });
+    return { status: 200, json: out };
+  }
+
+  if (action === 'wa-scanner-logout') {
+    await requireAction(authHeader, 'wa_manage', brandId);
+    const out = await callCloudScanner(`/scanner/${encodeURIComponent(brandId)}/logout`, { method: 'POST', body: {} });
+    await db()
+      .doc(`brands/${brandId}`)
+      .update({
+        'whatsapp.scannerState': 'idle',
+        'whatsapp.linkedScannerPhone': FieldValue.delete(),
+        updatedAt: new Date().toISOString(),
+      })
+      .catch(() => {});
+    return { status: 200, json: out };
+  }
+
+  if (action === 'wa-rotate-mcp-token') {
+    await requireAction(authHeader, 'wa_manage', brandId);
+    const brandSnap = await db().doc(`brands/${brandId}`).get();
+    if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+    const mcpToken = `bs_mcp_${randomBytes(20).toString('hex')}`;
+    const now = new Date().toISOString();
+    await db().doc(`brands/${brandId}/integrationSecrets/mcp`).set(
+      {
+        brandId,
+        mcpToken,
+        updatedAt: now,
+      },
+      { merge: true },
+    );
+    await brandSnap.ref.update({
+      'whatsapp.hasMcpToken': true,
+      'whatsapp.mcpTokenLastFour': mcpToken.slice(-4),
+      updatedAt: now,
+    });
+    return { status: 200, json: { ok: true, mcpToken, mcpTokenLastFour: mcpToken.slice(-4) } };
+  }
+
+  if (action === 'wa-update-thread') {
+    await requireAction(authHeader, 'wa_reply', brandId);
+    const chatId = String(body.chatId || '').trim();
+    if (!chatId) throw new HttpError(400, 'chatId is required.');
+    const chatRef = brandWaChatRef(brandId, chatId);
+    const snap = await chatRef.get();
+    if (!snap.exists) throw new HttpError(404, 'Chat not found inside this brand.');
+    const patch: Record<string, unknown> = { updatedAt: new Date().toISOString() };
+    if (typeof body.stage === 'string' && body.stage) patch.stage = body.stage;
+    if (typeof body.customerType === 'string' && body.customerType) patch.customerType = body.customerType;
+    if (typeof body.nextFollowUpAt === 'string') patch.nextFollowUpAt = body.nextFollowUpAt.trim();
+    if (typeof body.notes === 'string') patch.notes = body.notes.slice(0, 1000);
+    if (body.status === 'open' || body.status === 'done') patch.status = body.status;
+    await chatRef.update(patch);
+    return { status: 200, json: { ok: true, chatId: chatRef.id } };
+  }
+
   if (action === 'wa-send-reply') {
     const { user } = await requireAction(authHeader, 'wa_reply', brandId);
     const chatId = String(body.chatId || '').trim();
@@ -483,7 +727,7 @@ export async function handleWhatsAppBrandAction(
     const [brandSnap, secretSnap, chatSnap] = await Promise.all([
       db().doc(`brands/${brandId}`).get(),
       db().doc(`brands/${brandId}/integrationSecrets/whatsapp`).get(),
-      db().doc(`waChats/${chatId}`).get(),
+      brandWaChatRef(brandId, chatId).get(),
     ]);
     if (!brandSnap.exists || !chatSnap.exists) throw new HttpError(404, 'Brand or WhatsApp chat not found.');
     const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
@@ -506,9 +750,9 @@ export async function handleWhatsAppBrandAction(
       text,
     });
     const now = new Date().toISOString();
-    await db().doc(`waChats/${chatId}/messages/${waMessageId}`).set({
+    await chatSnap.ref.collection('messages').doc(waMessageId).set({
       id: waMessageId,
-      chatId,
+      chatId: chatSnap.id,
       brandId,
       by: 'staff_app',
       text,
@@ -518,8 +762,10 @@ export async function handleWhatsAppBrandAction(
     });
     await chatSnap.ref.update({
       lastText: text.slice(0, 200),
+      lastMessageBy: 'staff',
       lastMessageAt: now,
       lastStaffAt: now,
+      stage: 'quoted',
       unread: 0,
       updatedAt: now,
     });
@@ -531,7 +777,7 @@ export async function handleWhatsAppBrandAction(
     const outboxId = String(body.outboxId || '').trim();
     if (!outboxId) throw new HttpError(400, 'outboxId is required.');
 
-    const outSnap = await db().doc(`waOutbox/${outboxId}`).get();
+    const outSnap = await brandWaOutboxRef(brandId, outboxId).get();
     if (!outSnap.exists) throw new HttpError(404, 'Draft not found.');
     const draft = outSnap.data() as {
       brandId: string;
@@ -546,7 +792,7 @@ export async function handleWhatsAppBrandAction(
     const now = new Date().toISOString();
     if (action === 'wa-discard-draft') {
       await outSnap.ref.update({ status: 'discarded', approvedBy: user.uid, updatedAt: now });
-      await db().doc(`waChats/${draft.chatId}`).set({ draftsWaiting: FieldValue.increment(-1), updatedAt: now }, { merge: true });
+      await brandWaChatRef(brandId, draft.chatId).set({ draftsWaiting: FieldValue.increment(-1), updatedAt: now }, { merge: true });
       return { status: 200, json: { ok: true, status: 'discarded' } };
     }
 
@@ -566,10 +812,11 @@ export async function handleWhatsAppBrandAction(
       toPhone: draft.toPhone,
       text,
     });
+    const chatRef = brandWaChatRef(brandId, draft.chatId);
     await outSnap.ref.update({ status: 'sent', text, approvedBy: user.uid, waMessageId, sentAt: now, updatedAt: now });
-    await db().doc(`waChats/${draft.chatId}/messages/${waMessageId}`).set({
+    await chatRef.collection('messages').doc(waMessageId).set({
       id: waMessageId,
-      chatId: draft.chatId,
+      chatId: chatRef.id,
       brandId,
       by: 'staff_app',
       text,
@@ -577,19 +824,19 @@ export async function handleWhatsAppBrandAction(
       waMessageId,
       sentByUid: user.uid,
     });
-    await db()
-      .doc(`waChats/${draft.chatId}`)
-      .set(
-        {
-          lastText: text.slice(0, 200),
-          lastMessageAt: now,
-          lastStaffAt: now,
-          unread: 0,
-          draftsWaiting: FieldValue.increment(-1),
-          updatedAt: now,
-        },
-        { merge: true },
-      );
+    await chatRef.set(
+      {
+        lastText: text.slice(0, 200),
+        lastMessageBy: 'staff',
+        lastMessageAt: now,
+        lastStaffAt: now,
+        stage: 'quoted',
+        unread: 0,
+        draftsWaiting: FieldValue.increment(-1),
+        updatedAt: now,
+      },
+      { merge: true },
+    );
     return { status: 200, json: { ok: true, waMessageId, status: 'sent' } };
   }
 
@@ -598,11 +845,16 @@ export async function handleWhatsAppBrandAction(
     const chatId = String(body.chatId || '').trim();
     const status = body.status === 'open' ? 'open' : 'done';
     if (!chatId) throw new HttpError(400, 'chatId is required.');
-    const chatRef = db().doc(`waChats/${chatId}`);
+    const chatRef = brandWaChatRef(brandId, chatId);
     const snap = await chatRef.get();
     if (!snap.exists) throw new HttpError(404, 'Chat not found.');
     if (snap.data()?.brandId !== brandId) throw new HttpError(403, 'Chat belongs to another brand.');
-    await chatRef.update({ status, unread: 0, updatedAt: new Date().toISOString() });
+    await chatRef.update({
+      status,
+      stage: status === 'done' ? 'closed' : 'unanswered',
+      unread: 0,
+      updatedAt: new Date().toISOString(),
+    });
     return { status: 200, json: { ok: true, status } };
   }
 
@@ -610,15 +862,15 @@ export async function handleWhatsAppBrandAction(
     await requireAction(authHeader, 'wa_manage', brandId);
     const chatId = typeof body.chatId === 'string' ? body.chatId.trim() : '';
     if (chatId) {
-      const chatRef = db().doc(`waChats/${chatId}`);
+      const chatRef = brandWaChatRef(brandId, chatId);
       const snap = await chatRef.get();
       if (snap.exists && snap.data()?.brandId !== brandId) throw new HttpError(403, 'Chat belongs to another brand.');
       const msgs = await chatRef.collection('messages').get();
       for (const m of msgs.docs) await m.ref.delete();
       await chatRef.delete().catch(() => {});
-      return { status: 200, json: { ok: true, deletedChatId: chatId } };
+      return { status: 200, json: { ok: true, deletedChatId: chatRef.id } };
     }
-    await db().doc(`waReports/${brandId}`).delete().catch(() => {});
+    await brandWaReportRef(brandId, 'latest').delete().catch(() => {});
     return { status: 200, json: { ok: true, clearedReport: true } };
   }
 
@@ -681,8 +933,9 @@ export async function handleWhatsAppWebhookRequest(req: {
 
   let processed = 0;
   for (const msg of parsed) {
-    const chatId = `${brand.id}__${msg.fromPhone}`;
-    const msgRef = db().doc(`waChats/${chatId}/messages/${msg.waMessageId}`);
+    const chatRef = brandWaChatRef(brand.id, msg.fromPhone);
+    const chatId = chatRef.id;
+    const msgRef = chatRef.collection('messages').doc(msg.waMessageId);
     if ((await msgRef.get()).exists) continue;
     processed += 1;
 
@@ -696,9 +949,8 @@ export async function handleWhatsAppWebhookRequest(req: {
       waMessageId: msg.waMessageId,
     });
 
-    const chatRef = db().doc(`waChats/${chatId}`);
     const prevChat = (await chatRef.get()).data() as
-      | { lastStaffAt?: string; status?: string; aiMode?: string; lastAfterHoursDay?: string }
+      | { lastStaffAt?: string; status?: string; aiMode?: string; lastAfterHoursDay?: string; customerType?: string }
       | undefined;
 
     await chatRef.set(
@@ -710,7 +962,10 @@ export async function handleWhatsAppWebhookRequest(req: {
         phone: `+${msg.fromPhone}`,
         chatJid: `${msg.fromPhone}@s.whatsapp.net`,
         label: 'enquiry',
+        customerType: prevChat?.customerType || 'new_enquiry',
+        stage: prevChat?.customerType === 'student' ? 'student_active' : 'unanswered',
         lastText: msg.text.slice(0, 200),
+        lastMessageBy: 'customer',
         lastMessageAt: msg.tsIso,
         lastCustomerAt: msg.tsIso,
         unread: FieldValue.increment(1),
@@ -748,7 +1003,7 @@ export async function handleWhatsAppWebhookRequest(req: {
           toPhone: msg.fromPhone,
           text: cfg.afterHoursMessage.trim(),
         });
-        await db().doc(`waChats/${chatId}/messages/${sent.waMessageId}`).set({
+        await chatRef.collection('messages').doc(sent.waMessageId).set({
           id: sent.waMessageId,
           chatId,
           brandId: brand.id,
@@ -830,7 +1085,7 @@ export async function handleWhatsAppWebhookRequest(req: {
           toPhone: msg.fromPhone,
           text: reply,
         });
-        await db().doc(`waChats/${chatId}/messages/${sent.waMessageId}`).set({
+        await chatRef.collection('messages').doc(sent.waMessageId).set({
           id: sent.waMessageId,
           chatId,
           brandId: brand.id,
@@ -840,7 +1095,7 @@ export async function handleWhatsAppWebhookRequest(req: {
           waMessageId: sent.waMessageId,
           aiReason: guard.reason,
         });
-        await chatRef.update({ lastText: reply.slice(0, 200), lastMessageAt: nowIso, updatedAt: nowIso });
+        await chatRef.update({ lastText: reply.slice(0, 200), lastMessageBy: 'ai', lastMessageAt: nowIso, updatedAt: nowIso });
         continue;
       } catch (err) {
         reason = `Auto-send failed (${err instanceof Error ? err.message.slice(0, 80) : 'network'}); saved as draft.`;
@@ -848,7 +1103,7 @@ export async function handleWhatsAppWebhookRequest(req: {
     }
 
     const outboxId = `wa-draft-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    await db().doc(`waOutbox/${outboxId}`).set({
+    await brandWaOutboxRef(brand.id, outboxId).set({
       id: outboxId,
       brandId: brand.id,
       chatId,

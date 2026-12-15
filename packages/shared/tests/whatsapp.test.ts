@@ -87,6 +87,7 @@ describe('whatsapp shared helpers', () => {
       enquiryCount: 1,
       workDoneCount: 1,
       pendingCount: 1,
+      followUpDueCount: 0,
     });
     expect(report.workDone[0]?.name).toBe('Rajesh Citylight');
     expect(report.pendingWork[0]?.priority).toBe('high');

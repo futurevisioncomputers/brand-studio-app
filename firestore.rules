@@ -200,7 +200,32 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // Dual-mode WhatsApp integration (all writes go through Admin-SDK Cloud Functions).
+    // Strict per-brand isolated WhatsApp subcollections under /brands/{brandId}/.
+    match /brands/{brandId}/waChats/{chatDoc=**} {
+      allow read: if canAccessBrand(brandId)
+        && roleForBrand(brandId) in ['admin', 'manager', 'brand_manager'];
+      allow write: if false;
+    }
+
+    match /brands/{brandId}/waOutbox/{itemId} {
+      allow read: if canAccessBrand(brandId)
+        && roleForBrand(brandId) in ['admin', 'manager', 'brand_manager'];
+      allow write: if false;
+    }
+
+    match /brands/{brandId}/waReports/{reportId} {
+      allow read: if canAccessBrand(brandId)
+        && roleForBrand(brandId) in ['admin', 'manager', 'brand_manager'];
+      allow write: if false;
+    }
+
+    match /brands/{brandId}/waSession/{docId} {
+      allow read: if canAccessBrand(brandId)
+        && roleForBrand(brandId) in ['admin', 'manager', 'brand_manager'];
+      allow write: if false;
+    }
+
+    // Legacy top-level WhatsApp paths kept temporarily so pre-migration reads work.
     match /waChats/{chatId} {
       allow read: if canAccessBrand(resource.data.brandId)
         && roleForBrand(resource.data.brandId) in ['admin', 'manager', 'brand_manager'];

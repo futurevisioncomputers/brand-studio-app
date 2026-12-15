@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react';
 import {
   type ScannerChatInput,
   type WhatsAppActionReport,
+  type WhatsAppFollowUpStage,
   type WhatsAppMessage,
   type WhatsAppOutboxItem,
+  type WhatsAppSessionState,
   type WhatsAppThread,
 } from '@brand-studio/shared';
 import {
@@ -36,12 +38,15 @@ export default function WhatsAppPage() {
     visibleBrands,
     activeBrand,
     can,
-    cliBridgeUrl,
     showToast,
     setActiveTab,
     setSettingsSection,
     saveWhatsAppConfig,
     generateWhatsAppScannerReport,
+    startWhatsAppCloudScanner,
+    getWhatsAppScannerStatus,
+    syncWhatsAppScannerReport,
+    updateWhatsAppThread,
     sendWhatsAppReply,
     approveWhatsAppDraft,
     discardWhatsAppDraft,
@@ -55,6 +60,7 @@ export default function WhatsAppPage() {
   const [threads, setThreads] = useState<WhatsAppThread[]>([]);
   const [outbox, setOutbox] = useState<WhatsAppOutboxItem[]>([]);
   const [report, setReport] = useState<WhatsAppActionReport | null>(null);
+  const [session, setSession] = useState<WhatsAppSessionState | null>(null);
   const [selectedChatId, setSelectedChatId] = useState<string>('');
   const [messages, setMessages] = useState<WhatsAppMessage[]>([]);
   const [threadFilter, setThreadFilter] = useState<'all' | 'drafts' | 'open' | 'done'>('all');
@@ -76,6 +82,7 @@ export default function WhatsAppPage() {
       setThreads([]);
       setOutbox([]);
       setReport(null);
+      setSession(null);
       return;
     }
     return subscribeToWhatsAppBrandData(
@@ -84,22 +91,28 @@ export default function WhatsAppPage() {
         onThreads: setThreads,
         onOutbox: setOutbox,
         onReport: setReport,
+        onSession: (s) => {
+          setSession(s);
+          if (s?.qrDataUrl) setScannerQr(s.qrDataUrl);
+          else if (s?.state === 'open') setScannerQr(null);
+        },
       },
       (err) => showToast({ message: err }),
     );
   }, [brand?.id]);
 
   useEffect(() => {
-    if (!selectedChatId || !isFirebaseConfigured) {
+    if (!brand || !selectedChatId || !isFirebaseConfigured) {
       setMessages([]);
       return;
     }
     return subscribeToWhatsAppMessages(
+      brand.id,
       selectedChatId,
       setMessages,
       (err) => showToast({ message: err }),
     );
-  }, [selectedChatId]);
+  }, [brand?.id, selectedChatId]);
 
   if (!brand) return null;
 
@@ -142,56 +155,44 @@ export default function WhatsAppPage() {
     }
   }
 
-  async function runPcScan() {
+  async function linkQrInCloud() {
     if (!brand) return;
     setScanning(true);
     setScannerInfo('');
     try {
-      const base = cliBridgeUrl.replace(/\/+$/, '');
-      const statusRes = await fetch(`${base}/whatsapp/status`).catch(() => null);
-      if (!statusRes?.ok) {
-        setScannerInfo('PC CLI Bridge or whatsapp-mcp is offline. Start both on this PC or paste exported chats JSON below.');
-        return;
-      }
-      const st = await statusRes.json();
+      const st = await startWhatsAppCloudScanner(brand.id);
+      setSession(st);
       setScannerQr(st.qrDataUrl || null);
-      if (!st.reachable) {
-        setScannerInfo(st.error || 'whatsapp-mcp is offline on this PC.');
-        return;
+      if (st.state === 'open') {
+        setScannerInfo(`Cloud QR Scanner linked as ${st.linkedNumber || 'your WhatsApp number'}. Syncing chats into brands/${brand.id}/waChats.`);
+      } else if (st.qrDataUrl) {
+        setScannerInfo('Scan this QR code with WhatsApp → Linked devices → Link a device.');
+      } else {
+        const latest = await getWhatsAppScannerStatus(brand.id).catch(() => st);
+        setSession(latest);
+        setScannerQr(latest.qrDataUrl || null);
+        setScannerInfo(`Cloud scanner state: ${latest.state}${latest.lastError ? ` — ${latest.lastError}` : ''}`);
       }
-      if (st.state === 'waiting_for_qr') {
-        setScannerInfo('Scan the QR code below with WhatsApp → Linked devices, then click Scan Chats again.');
-        return;
-      }
-      const scanRes = await fetch(`${base}/whatsapp/scan-chats`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          since: '30d',
-          personalFilter: brand.whatsapp?.personalFilter !== false,
-          enquiryMarkers: brand.whatsapp?.businessMarkers?.enquiry,
-          studentMarkers: brand.whatsapp?.businessMarkers?.student,
-          blockedPhones: brand.whatsapp?.blockedPhones,
-        }),
-      });
-      const scanned = await scanRes.json();
-      if (!scanRes.ok || !scanned.ok) {
-        setScannerInfo(scanned.error || 'Scanner could not retrieve chats.');
-        return;
-      }
-      const saved = await generateWhatsAppScannerReport(brand.id, {
-        chats: scanned.chats as ScannerChatInput[],
-        sourceType: 'whatsapp_mcp',
-        linkedPhone: scanned.linkedNumber || st.linkedNumber || undefined,
-        syncEnquiries,
-      });
+    } catch (err) {
+      setScannerInfo(err instanceof Error ? err.message : 'Failed to start Cloud QR Scanner.');
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  async function runCloudSyncReport() {
+    if (!brand) return;
+    setScanning(true);
+    setScannerInfo('');
+    try {
+      const saved = await syncWhatsAppScannerReport(brand.id, { sinceDays: 30, syncEnquiries });
       setReport(saved.report);
       setScannerInfo(
-        `Scanned ${scanned.scannedRawCount} chats (kept ${scanned.chats.length} business, skipped ${scanned.filteredOutCount} personal).`,
+        `Built report from ${saved.report.totals.scannedChats} isolated ${brand.name} chats (${saved.report.totals.pendingCount} unanswered, ${saved.report.totals.followUpDueCount ?? 0} follow-ups due).`,
       );
-      showToast({ message: `WhatsApp action report updated (${saved.report.totals.pendingCount} pending replies).` });
+      showToast({ message: `WhatsApp follow-up report updated (${saved.report.totals.pendingCount} pending replies).` });
     } catch (err) {
-      setScannerInfo(err instanceof Error ? err.message : 'Scanner failed.');
+      setScannerInfo(err instanceof Error ? err.message : 'Failed to refresh Cloud report.');
     } finally {
       setScanning(false);
     }
@@ -328,9 +329,14 @@ export default function WhatsAppPage() {
           <div className="rounded-3xl border border-stone-200 bg-white p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-extrabold text-slate-900">Retrieve Chats &amp; Build Action Report</h2>
+                <h2 className="text-base font-extrabold text-slate-900">
+                  Cloud QR Scanner &amp; Follow-Up Report ({brand.name})
+                </h2>
                 <p className="text-xs text-slate-500">
-                  Strictly read-only: pulls business chats from local <code>whatsapp-mcp</code> and never sends WhatsApp messages.
+                  Isolated per brand in <code>brands/{brand.id}/waChats</code>. Reads chats only — never auto-sends WhatsApp messages.
+                  {session?.linkedNumber || brand.whatsapp?.linkedScannerPhone
+                    ? ` Linked: ${session?.linkedNumber || brand.whatsapp?.linkedScannerPhone}`
+                    : ''}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -338,14 +344,25 @@ export default function WhatsAppPage() {
                   <input type="checkbox" checked={syncEnquiries} onChange={(e) => setSyncEnquiries(e.target.checked)} />
                   Save new leads to Enquiries
                 </label>
+                {canManage && (
+                  <button
+                    type="button"
+                    onClick={() => void linkQrInCloud()}
+                    disabled={scanning}
+                    className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-sky-800 px-4 py-2 text-xs font-bold text-white hover:bg-sky-900 disabled:opacity-50"
+                  >
+                    <QrCode className="h-3.5 w-3.5" />
+                    {session?.state === 'open' ? 'Cloud QR Linked' : 'Link QR in Cloud'}
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => void runPcScan()}
+                  onClick={() => void runCloudSyncReport()}
                   disabled={scanning}
                   className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
-                  {scanning ? 'Scanning…' : 'Scan Chats & Refresh Report'}
+                  {scanning ? 'Syncing…' : 'Sync Chats & Refresh Report'}
                 </button>
                 <button
                   type="button"
@@ -409,13 +426,14 @@ export default function WhatsAppPage() {
             />
           ) : (
             <div className="space-y-5">
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
                 {[
                   ['Scanned Chats', report.totals.scannedChats],
                   ['Personal Filtered', report.totals.filteredPersonal],
                   ['Enquiries', report.totals.enquiryCount],
                   ['Work Done', report.totals.workDoneCount],
                   ['Pending Replies', report.totals.pendingCount],
+                  ['Follow-Ups Due', report.totals.followUpDueCount ?? report.followUpsDue?.length ?? 0],
                 ].map(([label, val]) => (
                   <div key={String(label)} className="rounded-2xl border border-stone-200 bg-white p-4">
                     <p className="text-xs font-bold text-slate-500">{label}</p>
@@ -536,6 +554,65 @@ export default function WhatsAppPage() {
                   )}
                 </div>
               </div>
+
+              {(report.followUpsDue?.length ?? 0) > 0 && (
+                <div className="rounded-3xl border border-amber-200 bg-white p-5 space-y-3">
+                  <div className="flex items-center gap-2 text-amber-900">
+                    <Clock className="h-5 w-5" />
+                    <h3 className="font-extrabold">Follow-Ups Due (24h+ Since Last Staff Reply · {report.followUpsDue!.length})</h3>
+                  </div>
+                  <div className="grid gap-3 md:grid-cols-2">
+                    {report.followUpsDue!.map((f, i) => (
+                      <div key={`${f.phone}-${i}`} className="rounded-2xl border border-amber-200 bg-amber-50/40 p-3 text-xs space-y-1">
+                        <div className="flex justify-between font-bold text-slate-900">
+                          <span>{f.name} ({f.phone})</span>
+                          <span className="text-slate-500">{f.waitingSince.slice(0, 10)}</span>
+                        </div>
+                        <p className="text-slate-600">{f.customerMessage}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {threads.length > 0 && (
+                <div className="rounded-3xl border border-stone-200 bg-white p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-extrabold text-slate-900">
+                      Isolated Brand Chats ({threads.length} saved in <code>brands/{brand.id}/waChats</code>)
+                    </h3>
+                  </div>
+                  <div className="divide-y divide-stone-100">
+                    {threads.slice(0, 20).map((t) => (
+                      <div key={t.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900">
+                            {t.customerName} <span className="font-normal text-slate-500">({t.phone})</span>
+                          </p>
+                          <p className="truncate text-slate-600 max-w-xl">{t.lastText}</p>
+                        </div>
+                        {canReply && (
+                          <select
+                            aria-label={`Follow-up stage for ${t.customerName}`}
+                            value={t.stage || 'unanswered'}
+                            onChange={(e) =>
+                              void updateWhatsAppThread(brand.id, t.id, { stage: e.target.value as WhatsAppFollowUpStage })
+                            }
+                            className="rounded-xl border border-stone-300 bg-stone-50 px-2.5 py-1.5 text-xs font-bold text-slate-800"
+                          >
+                            <option value="unanswered">Unanswered</option>
+                            <option value="quoted">Quoted</option>
+                            <option value="follow_up_due">Follow-Up Due</option>
+                            <option value="student_active">Student / Customer</option>
+                            <option value="converted">Converted</option>
+                            <option value="closed">Closed</option>
+                          </select>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
