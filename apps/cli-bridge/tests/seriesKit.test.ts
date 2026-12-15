@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { checkSeriesPost, loadSeriesKit, packHistory, reelsFirstError, seriesForDay, seriesKitErrors, seriesPromptBlock } from '../src/seriesKit.mjs';
 import { buildPluginPackJobPrompt, validateCanvaPackManifest } from '../src/runner.mjs';
+import { HAS_BRAND_PLUGIN } from './localPlugins';
 
 const dirs: string[] = [];
 const tmp = () => {
@@ -201,7 +202,7 @@ describe('weekly series kit, reels first (owner rule books 2026-12-15)', () => {
     expect(seriesKitErrors({ ...k, series: [...k.series.slice(1), { ...k.series[0], topics: [{ id: 'a', title: 'A', cover: 'two words' }] }] }).join()).toMatch(/topic a/);
   });
 
-  it('the three real brand files are valid, cover every day, and follow their rule books', () => {
+  it.skipIf(!HAS_BRAND_PLUGIN)('the three real brand files are valid, cover every day, and follow their rule books', () => {
     for (const id of ['futurevision', 'nerdit', 'shaurya-creation']) {
       const k = loadSeriesKit(id);
       expect(k, id).toBeTruthy();
@@ -280,7 +281,7 @@ describe('pack check with series posts', () => {
     expect(check({ format: 'carousel' }, null)).toBe('');
   });
 
-  it('a one-off job asks a reels-first brand for Reels, and keeps the mix for other brands', () => {
+  it.skipIf(!HAS_BRAND_PLUGIN)('a one-off job asks a reels-first brand for Reels, and keeps the mix for other brands', () => {
     expect(buildPluginPackJobPrompt({ brandId: 'futurevision', packDir: 'D:/p' })).toContain('every one a 9:16 Reel');
     expect(buildPluginPackJobPrompt({ brandId: 'akruti-sarees', packDir: 'D:/p' })).toContain('mix carousel, reel, feed');
   });

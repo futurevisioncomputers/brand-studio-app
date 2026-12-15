@@ -1005,9 +1005,10 @@ describe('Brand Studio Graphical App', () => {
 
     expect(await screen.findByText(/Work Done \(1\)/i)).toBeInTheDocument();
     expect(screen.getByText(/Pending Work \(1\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/What To Do \(1\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/What To Reply \(1\)/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/Priya Enq \(919800000002\)/i)).toHaveLength(2);
+    // Contacts stay folded until Show Contacts is pressed on each card.
+    expect(screen.queryByText(/Priya Enq \(919800000002\)/i)).not.toBeInTheDocument();
+    for (const button of screen.getAllByRole('button', { name: /Show Contacts \(1\)/i })) fireEvent.click(button);
+    expect(screen.getByText(/Priya Enq \(919800000002\)/i)).toBeInTheDocument();
     expect(screen.getByText(/Rahul Student \(919800000003\)/i)).toBeInTheDocument();
     expect(screen.queryByText(/Mom \(919800000001\)/i)).not.toBeInTheDocument();
 

@@ -22,6 +22,7 @@ import { parseCanvaMcpStatus } from '../src/canvaCheck.mjs';
 import { makeCoverRoutine, makeDesignRoutine, makePcCall, runPcJobOnce, sendHeartbeat } from '../src/pcLink.mjs';
 import { runAllEnabledBrands } from '../src/nightly-articles.mjs';
 import { insidePcHours, nextPcWindowStart } from '../src/pcHours.mjs';
+import { HAS_NERDIT_PLUGIN } from './localPlugins';
 
 const IST = (hhmm: string, day = '2026-12-12') => new Date(`${day}T${hhmm}:00+05:30`);
 
@@ -258,7 +259,7 @@ describe('Local CLI Bridge', () => {
     }
   });
 
-  it('runs NERDIT social-craft hook & caption checks and orchestrates full plugin pack jobs via /generate-plugin-pack', async () => {
+  it.skipIf(!HAS_NERDIT_PLUGIN)('runs NERDIT social-craft hook & caption checks', async () => {
     const audit = await runNerditCraftAudit({
       posts: [
         {
@@ -271,7 +272,9 @@ describe('Local CLI Bridge', () => {
     expect(audit.ok).toBe(true);
     expect(audit.skipped).toBe(false);
     expect(audit.results[0].hookScore).toBeGreaterThanOrEqual(50);
+  });
 
+  it('orchestrates full plugin pack jobs via /generate-plugin-pack', async () => {
     const tmpPacksRoot = mkdtempSync(join(tmpdir(), 'bs-packs-root-'));
     try {
       const prompt = buildPluginPackJobPrompt({

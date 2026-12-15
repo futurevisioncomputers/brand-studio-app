@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { checkArticleMotions, renderArticleMotions } from '../src/runner.mjs';
+import { HAS_NERDIT_PLUGIN } from './localPlugins';
 
 const MD = [
   '# Python vs Data Analytics',
@@ -53,7 +54,7 @@ const chart = {
 const gifWidth = (b: Buffer) => b.readUInt16LE(6);
 const pngWidth = (b: Buffer) => b.readUInt32BE(16);
 
-describe('animated article visuals (fix 53)', () => {
+describe.skipIf(!HAS_NERDIT_PLUGIN)('animated article visuals (fix 53)', () => {
   let dir = '';
   afterEach(() => {
     if (dir) rmSync(dir, { recursive: true, force: true });

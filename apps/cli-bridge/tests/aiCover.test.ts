@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildCoverImagePrompt, COVER_COMPOSE_PY, makeAiCover } from '../src/aiCover.mjs';
 import { validateCanvaPackManifest } from '../src/runner.mjs';
+import { HAS_BRAND_PLUGIN } from './localPlugins';
 
 const dirs: string[] = [];
 function tmp() {
@@ -47,7 +48,7 @@ describe('AI article cover (owner 2026-12-14)', () => {
       title: 'Python for beginners',
       brandId: 'futurevision',
       packDir,
-      runCodex: async (_prompt: string, file: string) => plainPng(file, 1672, 941),
+      runCodex: async (_prompt: string, file: string) => writeFileSync(file, 'png'),
       runCompose: async (a: { out: string }) => writeFileSync(a.out, 'png'),
     });
     expect(out).toEqual({ file: './media/article-cover.png' });
@@ -63,7 +64,7 @@ describe('AI article cover (owner 2026-12-14)', () => {
     await expect(makeAiCover({ title: 'T', brandId: 'nerdit', packDir, runCodex: async () => {} })).rejects.toThrow(/Codex made no picture/);
   });
 
-  it('the layout script draws the exact title and footer at 1600x900', () => {
+  it.skipIf(!HAS_BRAND_PLUGIN)('the layout script draws the exact title and footer at 1600x900', () => {
     const d = tmp();
     const pic = join(d, 'picture.png');
     const out = join(d, 'cover.png');
