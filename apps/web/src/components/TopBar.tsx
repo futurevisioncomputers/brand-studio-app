@@ -123,6 +123,19 @@ export default function TopBar({ onOpenAddBrand }: { onOpenAddBrand: () => void 
             <span className="hidden sm:inline">Help</span>
           </button>
 
+          {firebaseReady && (
+            <button
+              type="button"
+              aria-label="Sign out of Brand Studio"
+              onClick={() => void signOutCloud()}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-sm font-bold text-rose-800 hover:bg-rose-100"
+              title="Sign out"
+            >
+              <LogOut className="h-4 w-4" />
+              <span className="hidden sm:inline">Sign out</span>
+            </button>
+          )}
+
           <div ref={profileRef} className="relative">
             <button
               type="button"

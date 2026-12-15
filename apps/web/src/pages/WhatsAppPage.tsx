@@ -23,6 +23,7 @@ import {
   Clock,
   Copy,
   Download,
+  LogOut,
   MessageCircle,
   Phone,
   QrCode,
@@ -64,6 +65,7 @@ export default function WhatsAppPage() {
     generateWhatsAppScannerReport,
     startWhatsAppCloudScanner,
     getWhatsAppScannerStatus,
+    logoutWhatsAppScanner,
     syncWhatsAppScannerReport,
     updateWhatsAppThread,
     sendWhatsAppReply,
@@ -439,6 +441,25 @@ export default function WhatsAppPage() {
       showToast({ message: err instanceof Error ? err.message : 'Failed to switch mode.' });
     } finally {
       setBusyAction(false);
+    }
+  }
+
+  async function logoutQrInCloud() {
+    if (!brand) return;
+    const targetAccountId = accountFilter === 'all' ? 'default' : accountFilter;
+    if (!window.confirm(`Unlink WhatsApp Cloud Scanner (${targetAccountId}) for ${brand.name}? Stored chats stay saved.`)) {
+      return;
+    }
+    setScanning(true);
+    try {
+      const st = await logoutWhatsAppScanner(brand.id, targetAccountId);
+      setSession(st);
+      setScannerQr(null);
+      setScannerInfo('WhatsApp device unlinked cleanly. Click Link QR in Cloud whenever you want to link again.');
+    } catch (err) {
+      setScannerInfo(err instanceof Error ? err.message : 'Failed to unlink WhatsApp scanner.');
+    } finally {
+      setScanning(false);
     }
   }
 
@@ -1290,6 +1311,18 @@ export default function WhatsAppPage() {
                   >
                     <QrCode className="h-3.5 w-3.5" />
                     {session?.state === 'open' ? 'Cloud QR Linked' : 'Link QR in Cloud'}
+                  </button>
+                )}
+                {canManage && (hasLinkedScanner || Boolean(session?.linkedNumber || brand.whatsapp?.linkedScannerPhone)) && (
+                  <button
+                    type="button"
+                    onClick={() => void logoutQrInCloud()}
+                    disabled={scanning}
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                    title="Unlink / Logout WhatsApp session"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Logout WhatsApp
                   </button>
                 )}
                 <button
