@@ -42,17 +42,45 @@ export const DEFAULT_WA_BUSINESS_MARKERS: WhatsAppBusinessMarkers = {
 };
 
 /**
- * Returns `true` when a saved/named contact lacks any business/student marker
+ * Returns `true` when a **saved** contact's name lacks any business/student marker
  * (`enq`, `enquiry`, `inquiry`, `Vesu`, `Citylight`, `Pal`, `student`, `students`),
  * indicating personal contact details whose messages should remain hidden.
+ * Unsaved numbers (including unsaved numbers showing only their public WhatsApp `pushName`)
+ * NEVER fall under the personal category and always show all messages.
  */
 export function isPersonalContactNameHidden(
-  name?: string | null,
+  target?:
+    | string
+    | null
+    | {
+        customerName?: string | null;
+        name?: string | null;
+        pushName?: string | null;
+        isSavedContact?: boolean;
+        isSavedEnq?: boolean;
+        label?: string | null;
+      },
   businessMarkers?: Partial<WhatsAppBusinessMarkers>,
 ): boolean {
-  const clean = String(name || '').trim();
+  const obj = target && typeof target === 'object' ? target : null;
+  const clean = String(obj ? obj.customerName ?? obj.name ?? '' : target ?? '').trim();
   if (!clean) return false;
   if (/^\+?[\d\s\-()]+$/.test(clean) || clean.startsWith('WhatsApp User ')) return false;
+
+  if (obj) {
+    if (obj.isSavedContact === false) return false;
+    const cleanPush = String(obj.pushName || '').trim();
+    if (
+      obj.isSavedContact === undefined &&
+      obj.isSavedEnq !== true &&
+      obj.label !== 'student' &&
+      cleanPush &&
+      cleanPush === clean
+    ) {
+      return false;
+    }
+  }
+
   if (/enq|enquir|inquir|vesu|city\s*light|students?/i.test(clean)) return false;
   const enqMarkers = businessMarkers?.enquiry ?? DEFAULT_WA_BUSINESS_MARKERS.enquiry;
   const studentMarkers = businessMarkers?.student ?? DEFAULT_WA_BUSINESS_MARKERS.student;
@@ -98,6 +126,7 @@ export interface WhatsAppThread {
   source: 'cloud_api' | 'scanner';
   customerName: string;
   pushName?: string;
+  isSavedContact?: boolean;
   phone: string;
   chatJid: string;
   label: 'new' | 'enquiry' | 'marketing' | 'other' | 'student';
@@ -337,6 +366,10 @@ export interface WhatsAppActionReport {
 export interface ScannerChatInput {
   phone: string;
   name?: string;
+  pushName?: string;
+  isSavedContact?: boolean;
+  isSavedEnq?: boolean;
+  label?: string;
   lastMessage?: string;
   lastMessageBy?: 'customer' | 'staff';
   lastMessageAt?: string;
@@ -742,7 +775,17 @@ export function buildScannerActionReportFallback(params: {
   const staleCutoffMs = Date.parse(nowIso) - 24 * 3_600_000;
 
   for (const chat of params.chats) {
-    const check = classifyScannerContact({ name: chat.name, phone: chat.phone, isGroup: chat.isGroup }, params.cfg);
+    const isUnsavedPushOnly =
+      chat.isSavedContact === false ||
+      (chat.isSavedContact === undefined &&
+        chat.isSavedEnq !== true &&
+        chat.label !== 'student' &&
+        Boolean(chat.pushName) &&
+        String(chat.pushName).trim() === String(chat.name || '').trim());
+    const check = classifyScannerContact(
+      { name: isUnsavedPushOnly ? '' : chat.name, phone: chat.phone, isGroup: chat.isGroup },
+      params.cfg,
+    );
     if (!check.allowed) {
       filteredPersonal += 1;
       continue;
@@ -753,7 +796,7 @@ export function buildScannerActionReportFallback(params: {
     const lastMsg = msgs[msgs.length - 1];
     const lastBy = chat.lastMessageBy ?? lastMsg?.by ?? 'customer';
     const lastTextRaw = String(chat.lastMessage ?? lastMsg?.text ?? '').trim() || 'No message preview';
-    const hidePersonalMsgs = isPersonalContactNameHidden(chat.name, params.cfg?.businessMarkers);
+    const hidePersonalMsgs = isPersonalContactNameHidden(chat, params.cfg?.businessMarkers);
     const lastText = hidePersonalMsgs ? 'Personal contact — messages hidden' : lastTextRaw;
     const lastAt = String(chat.lastMessageAt ?? lastMsg?.ts ?? nowIso);
     const displayName = String(chat.name || '').trim() || chat.phone;
@@ -907,6 +950,10 @@ export function buildAdvancedWhatsAppReport(params: {
     chats: sorted.map((t) => ({
       phone: String(t.phone || ''),
       name: t.customerName ? String(t.customerName) : undefined,
+      ...(t.pushName ? { pushName: String(t.pushName) } : {}),
+      ...(typeof t.isSavedContact === 'boolean' ? { isSavedContact: t.isSavedContact } : {}),
+      ...(typeof t.isSavedEnq === 'boolean' ? { isSavedEnq: t.isSavedEnq } : {}),
+      ...(t.label ? { label: t.label } : {}),
       lastMessage: t.lastText ? String(t.lastText) : undefined,
       lastMessageBy: t.lastMessageBy === 'customer' ? 'customer' : 'staff',
       lastMessageAt: t.lastMessageAt ? String(t.lastMessageAt) : undefined,

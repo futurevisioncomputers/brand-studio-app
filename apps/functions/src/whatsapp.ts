@@ -470,6 +470,10 @@ export async function loadPersistedBrandChatsAsInput(
     rows.push({
       phone: displayPhone,
       name: String(d.customerName || displayPhone),
+      ...(typeof d.pushName === 'string' && d.pushName ? { pushName: d.pushName } : {}),
+      ...(typeof d.isSavedContact === 'boolean' ? { isSavedContact: d.isSavedContact } : {}),
+      ...(typeof d.isSavedEnq === 'boolean' ? { isSavedEnq: d.isSavedEnq } : {}),
+      ...(typeof d.label === 'string' && d.label ? { label: d.label } : {}),
       lastMessage: String(d.lastText || ''),
       lastMessageBy: lastBy,
       lastMessageAt: lastAt || new Date().toISOString(),

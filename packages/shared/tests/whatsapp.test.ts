@@ -265,9 +265,12 @@ describe('whatsapp shared helpers', () => {
     expect(studentFromName.isSavedEnq).toBe(false);
     expect(studentFromName.isUnsaved).toBe(false);
 
-    // Privacy check: named contacts without inquiry/enq/Vesu/Citylight/Pal/student hide messages
-    expect(isPersonalContactNameHidden('Swati')).toBe(true);
+    // Privacy check: only ALREADY-SAVED contacts outside criteria hide messages; unsaved contacts with pushName show all messages
+    expect(isPersonalContactNameHidden({ customerName: 'Swati', isSavedContact: true })).toBe(true);
+    expect(isPersonalContactNameHidden({ customerName: 'Jagdish Somosa Wala', pushName: 'bajrgsaini' })).toBe(true);
     expect(isPersonalContactNameHidden('Mom Home')).toBe(true);
+    expect(isPersonalContactNameHidden({ customerName: 'Rounak agrawal', pushName: 'Rounak agrawal', isSavedContact: false })).toBe(false);
+    expect(isPersonalContactNameHidden({ customerName: 'Rounak agrawal', pushName: 'Rounak agrawal' })).toBe(false);
     expect(isPersonalContactNameHidden('+919800001111')).toBe(false);
     expect(isPersonalContactNameHidden('Riya Inquiry Python')).toBe(false);
     expect(isPersonalContactNameHidden('Amit Vesu')).toBe(false);

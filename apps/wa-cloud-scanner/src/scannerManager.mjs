@@ -104,6 +104,7 @@ export async function backfillBrandChatNames({
 
     const patch = {};
     if (saved) {
+      if (data?.isSavedContact !== true) patch.isSavedContact = true;
       const cls = classifyScannerContact({ savedName: saved, phone: digits, isGroup: false }, filterCfg);
       const needsStudentFix =
         cls.allowed &&
@@ -122,8 +123,9 @@ export async function backfillBrandChatNames({
           }
         }
       }
-    } else if (disp && curIsPlaceholder) {
-      patch.customerName = disp;
+    } else if (disp) {
+      if (data?.isSavedContact !== false) patch.isSavedContact = false;
+      if (curIsPlaceholder) patch.customerName = disp;
     }
 
     if (disp && curPush !== disp) {
@@ -355,6 +357,7 @@ export async function persistScannedMessageToBrand({
       ? { pushName: cleanPush.slice(0, 100) }
       : {}),
     label: effectiveLabel,
+    isSavedContact: Boolean(effectiveSavedName) || prev?.isSavedContact === true,
     isSavedEnq,
     followUpStep: derivedStep,
     ...(bestMatchedStep !== null ? { matchedFollowUpStep: bestMatchedStep } : {}),

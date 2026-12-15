@@ -216,7 +216,7 @@ export default function WhatsAppPage() {
   useEffect(() => {
     const activeTh = threads.find((t) => t.id === selectedChatId);
     const hideMsgs = Boolean(
-      activeTh && isPersonalContactNameHidden(activeTh.customerName, brand?.whatsapp?.businessMarkers),
+      activeTh && isPersonalContactNameHidden(activeTh, brand?.whatsapp?.businessMarkers),
     );
     if (!brand || !selectedChatId || !isFirebaseConfigured || hideMsgs) {
       setMessages([]);
@@ -394,7 +394,7 @@ export default function WhatsAppPage() {
         t.stage || '',
         formatIstDateTime(t.lastMessageAt),
         t.accountLabel || t.accountPhone || t.accountId || 'Main',
-        isPersonalContactNameHidden(t.customerName, brand.whatsapp?.businessMarkers)
+        isPersonalContactNameHidden(t, brand.whatsapp?.businessMarkers)
           ? 'Personal contact — messages hidden'
           : t.lastText,
       ]
@@ -415,7 +415,7 @@ export default function WhatsAppPage() {
   const selectedThread = visibleThreads.find((t) => t.id === selectedChatId) ?? accountScopedThreads.find((t) => t.id === selectedChatId) ?? visibleThreads[0];
   const activeDrafts = outbox.filter((o) => o.status === 'draft' && (!selectedThread || o.chatId === selectedThread.id));
   const selectedIsPersonalHidden = Boolean(
-    selectedThread && isPersonalContactNameHidden(selectedThread.customerName, brand?.whatsapp?.businessMarkers),
+    selectedThread && isPersonalContactNameHidden(selectedThread, brand?.whatsapp?.businessMarkers),
   );
 
   const accountOptions: { id: string; label: string; phone?: string | null; state?: string }[] =
@@ -758,7 +758,7 @@ export default function WhatsAppPage() {
                     </div>
                     <div className="mt-1.5 flex items-center justify-between gap-2">
                       <p className={`truncate text-xs ${active ? 'text-white/90' : 'text-slate-600'}`}>
-                        {isPersonalContactNameHidden(t.customerName, brand.whatsapp?.businessMarkers)
+                        {isPersonalContactNameHidden(t, brand.whatsapp?.businessMarkers)
                           ? 'Personal contact · messages hidden'
                           : t.lastText}
                       </p>
@@ -929,9 +929,9 @@ export default function WhatsAppPage() {
                       {formatNameAndPhone(selectedThread.customerName, selectedThread.phone).primary}
                     </p>
                     <p className="text-slate-600">
-                      Only contact name is shown. Messages are hidden because the contact name does not include{' '}
-                      <strong>Inquiry/Enq</strong>, <strong>Vesu</strong>, <strong>Citylight</strong>, <strong>Pal</strong>, or{' '}
-                      <strong>Student</strong> (personal contact details).
+                      Only contact name is shown. Messages are hidden because this contact number is already saved in
+                      your phonebook without <strong>Inquiry/Enq</strong>, <strong>Vesu</strong>,{' '}
+                      <strong>Citylight</strong>, <strong>Pal</strong>, or <strong>Student</strong> (personal contact).
                     </p>
                   </div>
                 ) : messages.length === 0 ? (
@@ -1636,7 +1636,16 @@ export default function WhatsAppPage() {
                     <ul className="space-y-2 max-h-96 overflow-y-auto pr-1">
                       {displayedReport.workDone.map((w, i) => {
                         const { primary, secondary } = formatNameAndPhone(w.name, w.phone);
-                        const hideMsg = isPersonalContactNameHidden(w.name, brand.whatsapp?.businessMarkers);
+                        const wDigits = String(w.phone || '').replace(/\D/g, '');
+                        const wThread = accountScopedThreads.find(
+                          (t) =>
+                            t.phone.replace(/\D/g, '') === wDigits &&
+                            (!w.accountId || (t.accountId || 'default') === w.accountId),
+                        );
+                        const hideMsg = isPersonalContactNameHidden(
+                          wThread || { customerName: w.name },
+                          brand.whatsapp?.businessMarkers,
+                        );
                         return (
                           <li key={`${w.phone}-${i}`}>
                             <button
@@ -1685,7 +1694,16 @@ export default function WhatsAppPage() {
                     <ul className="space-y-2 max-h-96 overflow-y-auto pr-1">
                       {displayedReport.pendingWork.map((p, i) => {
                         const { primary, secondary } = formatNameAndPhone(p.name, p.phone);
-                        const hideMsg = isPersonalContactNameHidden(p.name, brand.whatsapp?.businessMarkers);
+                        const pDigits = String(p.phone || '').replace(/\D/g, '');
+                        const pThread = accountScopedThreads.find(
+                          (t) =>
+                            t.phone.replace(/\D/g, '') === pDigits &&
+                            (!p.accountId || (t.accountId || 'default') === p.accountId),
+                        );
+                        const hideMsg = isPersonalContactNameHidden(
+                          pThread || { customerName: p.name },
+                          brand.whatsapp?.businessMarkers,
+                        );
                         return (
                           <li key={`${p.phone}-${i}`}>
                             <button
