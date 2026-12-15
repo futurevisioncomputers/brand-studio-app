@@ -15,7 +15,9 @@ export async function isAuthRegistered(db, brandId, accountId = 'default') {
   if (!snap?.exists || !snap.data()?.credsJson) return false;
   try {
     const parsed = JSON.parse(String(snap.data().credsJson), BufferJSON.reviver);
-    return Boolean(parsed?.registered && parsed?.me?.id);
+    return Boolean(
+      parsed?.me?.id && (parsed?.registered || parsed?.account || parsed?.lastAccountSyncTimestamp),
+    );
   } catch {
     return false;
   }

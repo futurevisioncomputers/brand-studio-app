@@ -37,9 +37,29 @@ export interface WhatsAppBusinessMarkers {
 }
 
 export const DEFAULT_WA_BUSINESS_MARKERS: WhatsAppBusinessMarkers = {
-  enquiry: ['enq', 'enquiry'],
-  student: ['student', 'citylight', 'city light', 'vesu', 'pal'],
+  enquiry: ['enq', 'enquir', 'inquir'],
+  student: ['student', 'students', 'citylight', 'city light', 'vesu', 'pal'],
 };
+
+/**
+ * Returns `true` when a saved/named contact lacks any business/student marker
+ * (`enq`, `enquiry`, `inquiry`, `Vesu`, `Citylight`, `Pal`, `student`, `students`),
+ * indicating personal contact details whose messages should remain hidden.
+ */
+export function isPersonalContactNameHidden(
+  name?: string | null,
+  businessMarkers?: Partial<WhatsAppBusinessMarkers>,
+): boolean {
+  const clean = String(name || '').trim();
+  if (!clean) return false;
+  if (/^\+?[\d\s\-()]+$/.test(clean) || clean.startsWith('WhatsApp User ')) return false;
+  if (/enq|enquir|inquir|vesu|city\s*light|students?/i.test(clean)) return false;
+  const enqMarkers = businessMarkers?.enquiry ?? DEFAULT_WA_BUSINESS_MARKERS.enquiry;
+  const studentMarkers = businessMarkers?.student ?? DEFAULT_WA_BUSINESS_MARKERS.student;
+  if (matchesMarkerWord(clean, enqMarkers, true)) return false;
+  if (matchesMarkerWord(clean, studentMarkers, false)) return false;
+  return true;
+}
 
 export interface BrandWhatsAppConfig {
   mode: WhatsAppMode;
@@ -504,13 +524,14 @@ export function resolveThreadFollowUpInfo(thread: Partial<WhatsAppThread>): {
   const phoneDigits = String(thread.phone || '').replace(/\D/g, '');
   const nameDigits = name.replace(/\D/g, '');
   const nameIsPhoneOnly = !name || (phoneDigits.length >= 6 && nameDigits === phoneDigits) || /^\+?[\d\s\-()]+$/.test(name);
+  const nameHasStudent = /student/i.test(name);
   const nameHasEnq = /enq/i.test(name);
 
   let isUnsaved = false;
   let isSavedEnq = false;
   let category: 'enquiry' | 'marketing' | 'other' | 'student' = 'enquiry';
 
-  if (thread.label === 'student' || thread.customerType === 'student' || thread.customerType === 'repeat_customer') {
+  if (nameHasStudent || thread.label === 'student' || thread.customerType === 'student' || thread.customerType === 'repeat_customer') {
     isSavedEnq = false;
     isUnsaved = false;
     category = 'student';
@@ -658,11 +679,11 @@ export function classifyScannerContact(
   }
 
   const markers = cfg?.businessMarkers ?? DEFAULT_WA_BUSINESS_MARKERS;
+  if (/student/i.test(name) || matchesMarkerWord(name, markers.student, false)) {
+    return { allowed: true, label: 'student' };
+  }
   if (matchesMarkerWord(name, markers.enquiry, true)) {
     return { allowed: true, label: 'enquiry' };
-  }
-  if (matchesMarkerWord(name, markers.student, false)) {
-    return { allowed: true, label: 'student' };
   }
   if (cfg?.personalFilter !== false) {
     return { allowed: false, reason: 'personal' };
@@ -731,7 +752,9 @@ export function buildScannerActionReportFallback(params: {
     const msgs = Array.isArray(chat.messages) ? chat.messages : [];
     const lastMsg = msgs[msgs.length - 1];
     const lastBy = chat.lastMessageBy ?? lastMsg?.by ?? 'customer';
-    const lastText = String(chat.lastMessage ?? lastMsg?.text ?? '').trim() || 'No message preview';
+    const lastTextRaw = String(chat.lastMessage ?? lastMsg?.text ?? '').trim() || 'No message preview';
+    const hidePersonalMsgs = isPersonalContactNameHidden(chat.name, params.cfg?.businessMarkers);
+    const lastText = hidePersonalMsgs ? 'Personal contact — messages hidden' : lastTextRaw;
     const lastAt = String(chat.lastMessageAt ?? lastMsg?.ts ?? nowIso);
     const displayName = String(chat.name || '').trim() || chat.phone;
     const parsedTs = Date.parse(lastAt);
@@ -740,7 +763,7 @@ export function buildScannerActionReportFallback(params: {
       workDone.push({
         phone: chat.phone,
         name: displayName,
-        summary: `Replied: ${lastText.slice(0, 120)}`,
+        summary: hidePersonalMsgs ? 'Personal contact — messages hidden' : `Replied: ${lastText.slice(0, 120)}`,
         lastMessageAt: lastAt,
         ...(chat.accountId ? { accountId: chat.accountId } : {}),
         ...(chat.accountLabel ? { accountLabel: chat.accountLabel } : {}),

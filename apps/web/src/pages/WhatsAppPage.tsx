@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildAdvancedWhatsAppReport,
   formatIstDateTime,
+  isPersonalContactNameHidden,
   resolveThreadFollowUpInfo,
   suggestedFollowUpMessageForThread,
   type ScannerChatInput,
@@ -31,7 +32,6 @@ import {
   Send,
   Settings,
   ShieldCheck,
-  Sparkles,
   Trash2,
   UserCheck,
   X,
@@ -94,6 +94,7 @@ export default function WhatsAppPage() {
     | 'marketing'
     | 'other'
     | 'saved_enq'
+    | 'student'
     | 'step_1'
     | 'step_2'
     | 'step_3'
@@ -118,6 +119,8 @@ export default function WhatsAppPage() {
   const [scannerInfo, setScannerInfo] = useState<string>('');
   const [manualPasteOpen, setManualPasteOpen] = useState(false);
   const [manualJsonText, setManualJsonText] = useState('');
+  const [showWorkDoneList, setShowWorkDoneList] = useState(false);
+  const [showPendingWorkList, setShowPendingWorkList] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [lastFetchedAt, setLastFetchedAt] = useState<number | null>(null);
   const [refreshSeq, setRefreshSeq] = useState(0);
@@ -211,7 +214,11 @@ export default function WhatsAppPage() {
   }
 
   useEffect(() => {
-    if (!brand || !selectedChatId || !isFirebaseConfigured) {
+    const activeTh = threads.find((t) => t.id === selectedChatId);
+    const hideMsgs = Boolean(
+      activeTh && isPersonalContactNameHidden(activeTh.customerName, brand?.whatsapp?.businessMarkers),
+    );
+    if (!brand || !selectedChatId || !isFirebaseConfigured || hideMsgs) {
       setMessages([]);
       return;
     }
@@ -224,7 +231,7 @@ export default function WhatsAppPage() {
       (err) => showToast({ message: err }),
       { force: forceMsgRead },
     );
-  }, [brand?.id, selectedChatId, refreshSeq]);
+  }, [brand?.id, selectedChatId, refreshSeq, threads, brand?.whatsapp?.businessMarkers]);
 
   const hasLinkedScanner =
     mode === 'scanner_readonly' &&
@@ -311,11 +318,12 @@ export default function WhatsAppPage() {
     if (threadFilter === 'marketing' && !(info.isUnsaved && info.category === 'marketing')) return false;
     if (threadFilter === 'other' && !(info.isUnsaved && info.category === 'other')) return false;
     if (threadFilter === 'saved_enq' && !info.isSavedEnq) return false;
+    if (threadFilter === 'student' && info.category !== 'student') return false;
     if (threadFilter === 'step_1' && !(info.category === 'enquiry' && info.step === 1 && (t.stage === 'followup_1' || !info.isUnsaved))) return false;
     if (threadFilter === 'step_2' && !(info.category === 'enquiry' && info.step === 2)) return false;
     if (threadFilter === 'step_3' && !(info.category === 'enquiry' && info.step === 3)) return false;
     if (threadFilter === 'step_4' && !(info.category === 'enquiry' && info.step === 4)) return false;
-    if (threadFilter === 'unanswered' && t.lastMessageBy !== 'customer') return false;
+    if (threadFilter === 'unanswered' && (t.lastMessageBy !== 'customer' || info.category !== 'enquiry')) return false;
     if (threadFilter === 'converted' && t.stage !== 'converted') return false;
     if (threadFilter === 'drafts' && !(t.draftsWaiting > 0)) return false;
     if (threadFilter === 'done' && t.status !== 'done') return false;
@@ -343,6 +351,7 @@ export default function WhatsAppPage() {
       return i.isUnsaved && i.category === 'other';
     }).length,
     savedEnq: accountScopedThreads.filter((t) => resolveThreadFollowUpInfo(t).isSavedEnq).length,
+    student: accountScopedThreads.filter((t) => resolveThreadFollowUpInfo(t).category === 'student').length,
     step1: accountScopedThreads.filter((t) => {
       const i = resolveThreadFollowUpInfo(t);
       return i.category === 'enquiry' && i.step === 1 && (t.stage === 'followup_1' || !i.isUnsaved) && t.stage !== 'converted' && t.stage !== 'closed';
@@ -385,7 +394,9 @@ export default function WhatsAppPage() {
         t.stage || '',
         formatIstDateTime(t.lastMessageAt),
         t.accountLabel || t.accountPhone || t.accountId || 'Main',
-        t.lastText,
+        isPersonalContactNameHidden(t.customerName, brand.whatsapp?.businessMarkers)
+          ? 'Personal contact — messages hidden'
+          : t.lastText,
       ]
         .map(esc)
         .join(',');
@@ -403,6 +414,9 @@ export default function WhatsAppPage() {
 
   const selectedThread = visibleThreads.find((t) => t.id === selectedChatId) ?? accountScopedThreads.find((t) => t.id === selectedChatId) ?? visibleThreads[0];
   const activeDrafts = outbox.filter((o) => o.status === 'draft' && (!selectedThread || o.chatId === selectedThread.id));
+  const selectedIsPersonalHidden = Boolean(
+    selectedThread && isPersonalContactNameHidden(selectedThread.customerName, brand?.whatsapp?.businessMarkers),
+  );
 
   const accountOptions: { id: string; label: string; phone?: string | null; state?: string }[] =
     accounts.length > 0
@@ -638,6 +652,7 @@ export default function WhatsAppPage() {
               ['marketing', `Marketing (${stepCounts.marketing})`],
               ['other', `Other (${stepCounts.other})`],
               ['saved_enq', `Saved ENQ (${stepCounts.savedEnq})`],
+              ['student', `Student (${stepCounts.student})`],
               ['step_1', `1 · Brochure (${stepCounts.step1})`],
               ['step_2', `2 · 2nd Follow-Up (${stepCounts.step2})`],
               ['step_3', `3 · 3rd Follow-Up (${stepCounts.step3})`],
@@ -742,7 +757,11 @@ export default function WhatsAppPage() {
                       </div>
                     </div>
                     <div className="mt-1.5 flex items-center justify-between gap-2">
-                      <p className={`truncate text-xs ${active ? 'text-white/90' : 'text-slate-600'}`}>{t.lastText}</p>
+                      <p className={`truncate text-xs ${active ? 'text-white/90' : 'text-slate-600'}`}>
+                        {isPersonalContactNameHidden(t.customerName, brand.whatsapp?.businessMarkers)
+                          ? 'Personal contact · messages hidden'
+                          : t.lastText}
+                      </p>
                       <div className="flex items-center gap-1 shrink-0">
                         {t.draftsWaiting > 0 && (
                           <span className="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-black text-slate-950">
@@ -903,7 +922,19 @@ export default function WhatsAppPage() {
 
               {/* WhatsApp Warm Chat Canvas */}
               <div className="flex-1 space-y-2.5 bg-[#efeae2] p-4 max-h-[380px] overflow-y-auto">
-                {messages.length === 0 ? (
+                {selectedIsPersonalHidden ? (
+                  <div className="mx-auto my-8 max-w-md rounded-2xl border border-stone-200 bg-white/95 p-5 text-center text-xs text-slate-700 shadow-xs space-y-2">
+                    <ShieldCheck className="mx-auto h-6 w-6 text-slate-500" />
+                    <p className="font-extrabold text-slate-900">
+                      {formatNameAndPhone(selectedThread.customerName, selectedThread.phone).primary}
+                    </p>
+                    <p className="text-slate-600">
+                      Only contact name is shown. Messages are hidden because the contact name does not include{' '}
+                      <strong>Inquiry/Enq</strong>, <strong>Vesu</strong>, <strong>Citylight</strong>, <strong>Pal</strong>, or{' '}
+                      <strong>Student</strong> (personal contact details).
+                    </p>
+                  </div>
+                ) : messages.length === 0 ? (
                   <div className="mx-auto max-w-md rounded-xl bg-white/95 px-4 py-3 text-center text-xs text-slate-700 shadow-xs">
                     <p className="font-bold text-slate-900">Latest Preview ({formatIstDateTime(selectedThread.lastMessageAt)})</p>
                     <p className="mt-1">{selectedThread.lastText}</p>
@@ -1446,18 +1477,17 @@ export default function WhatsAppPage() {
             <EmptyStateCard
               icon={<ClipboardList className="h-5 w-5 text-slate-600" />}
               title="No scanner report yet"
-              description="Click Sync Chats & Refresh Report (or paste chats JSON) to build your Work Done, Pending Work, What To Do, and What To Reply breakdown."
+              description="Click Sync Chats & Refresh Report (or paste chats JSON) to build your Work Done and Pending Work summary."
             />
           ) : (
             <div className="space-y-5">
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
                 {[
                   ['Scanned Chats', displayedReport.totals.scannedChats],
                   ['Personal Filtered', displayedReport.totals.filteredPersonal],
                   ['Enquiries', displayedReport.totals.enquiryCount],
                   ['Work Done', displayedReport.totals.workDoneCount],
                   ['Pending Replies', displayedReport.totals.pendingCount],
-                  ['Follow-Ups Due', displayedReport.totals.followUpDueCount ?? displayedReport.followUpsDue?.length ?? 0],
                 ].map(([label, val]) => (
                   <div key={String(label)} className="rounded-2xl border border-stone-200 bg-white p-4">
                     <p className="text-xs font-semibold text-slate-500">{label}</p>
@@ -1578,18 +1608,35 @@ export default function WhatsAppPage() {
               )}
 
               <div className="grid gap-5 lg:grid-cols-2">
-                {/* Work Done */}
+                {/* Work Done (compact summary — click button to view contact details) */}
                 <div className="rounded-3xl border border-stone-200 bg-white p-5 space-y-3">
-                  <div className="flex items-center gap-2 text-emerald-800">
-                    <CheckCircle2 className="h-5 w-5" />
-                    <h3 className="font-extrabold">Work Done ({displayedReport.workDone.length})</h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-emerald-800">
+                      <CheckCircle2 className="h-5 w-5" />
+                      <h3 className="font-extrabold">Work Done ({displayedReport.workDone.length})</h3>
+                    </div>
+                    {displayedReport.workDone.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowWorkDoneList((v) => !v)}
+                        className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                      >
+                        {showWorkDoneList ? 'Hide Contacts' : `Show Contacts (${displayedReport.workDone.length})`}
+                      </button>
+                    )}
                   </div>
                   {displayedReport.workDone.length === 0 ? (
                     <p className="text-xs text-slate-500">No replied/completed threads in this scan.</p>
+                  ) : !showWorkDoneList ? (
+                    <p className="text-xs text-slate-600">
+                      {displayedReport.workDone.length} replied contacts recorded. Click{' '}
+                      <strong>Show Contacts ({displayedReport.workDone.length})</strong> above to view details.
+                    </p>
                   ) : (
-                    <ul className="space-y-2.5">
+                    <ul className="space-y-2 max-h-96 overflow-y-auto pr-1">
                       {displayedReport.workDone.map((w, i) => {
                         const { primary, secondary } = formatNameAndPhone(w.name, w.phone);
+                        const hideMsg = isPersonalContactNameHidden(w.name, brand.whatsapp?.businessMarkers);
                         return (
                           <li key={`${w.phone}-${i}`}>
                             <button
@@ -1601,7 +1648,7 @@ export default function WhatsAppPage() {
                                 <span>{secondary ? `${primary} (${secondary})` : primary}</span>
                                 <span className="text-[11px] font-semibold text-slate-500">{formatIstDateTime(w.lastMessageAt)}</span>
                               </div>
-                              <p className="mt-1 text-slate-700">{w.summary}</p>
+                              {!hideMsg && <p className="mt-1 text-slate-700">{w.summary}</p>}
                             </button>
                           </li>
                         );
@@ -1610,18 +1657,35 @@ export default function WhatsAppPage() {
                   )}
                 </div>
 
-                {/* Pending Work */}
+                {/* Pending Work (compact summary — click button to view contact details) */}
                 <div className="rounded-3xl border border-stone-200 bg-white p-5 space-y-3">
-                  <div className="flex items-center gap-2 text-amber-800">
-                    <Clock className="h-5 w-5" />
-                    <h3 className="font-extrabold">Pending Work ({displayedReport.pendingWork.length})</h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-amber-800">
+                      <Clock className="h-5 w-5" />
+                      <h3 className="font-extrabold">Pending Work ({displayedReport.pendingWork.length})</h3>
+                    </div>
+                    {displayedReport.pendingWork.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowPendingWorkList((v) => !v)}
+                        className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100"
+                      >
+                        {showPendingWorkList ? 'Hide Contacts' : `Show Contacts (${displayedReport.pendingWork.length})`}
+                      </button>
+                    )}
                   </div>
                   {displayedReport.pendingWork.length === 0 ? (
                     <p className="text-xs text-slate-500">All scanned customer chats have already been answered.</p>
+                  ) : !showPendingWorkList ? (
+                    <p className="text-xs text-slate-600">
+                      {displayedReport.pendingWork.length} contacts awaiting reply. Click{' '}
+                      <strong>Show Contacts ({displayedReport.pendingWork.length})</strong> above to view details.
+                    </p>
                   ) : (
-                    <ul className="space-y-2.5">
+                    <ul className="space-y-2 max-h-96 overflow-y-auto pr-1">
                       {displayedReport.pendingWork.map((p, i) => {
                         const { primary, secondary } = formatNameAndPhone(p.name, p.phone);
+                        const hideMsg = isPersonalContactNameHidden(p.name, brand.whatsapp?.businessMarkers);
                         return (
                           <li key={`${p.phone}-${i}`}>
                             <button
@@ -1642,7 +1706,7 @@ export default function WhatsAppPage() {
                                   </span>
                                 </div>
                               </div>
-                              <p className="mt-1 text-slate-700">&ldquo;{p.customerMessage}&rdquo;</p>
+                              {!hideMsg && <p className="mt-1 text-slate-700">&ldquo;{p.customerMessage}&rdquo;</p>}
                             </button>
                           </li>
                         );
@@ -1650,119 +1714,7 @@ export default function WhatsAppPage() {
                     </ul>
                   )}
                 </div>
-
-                {/* What To Do */}
-                <div className="rounded-3xl border border-stone-200 bg-white p-5 space-y-3">
-                  <div className="flex items-center gap-2 text-slate-900">
-                    <ClipboardList className="h-5 w-5 text-teal-700" />
-                    <h3 className="font-extrabold">What To Do ({displayedReport.whatToDo.length})</h3>
-                  </div>
-                  <ul className="space-y-2.5">
-                    {displayedReport.whatToDo.map((t, i) => (
-                      <li key={i} className="rounded-2xl border border-stone-200 bg-stone-50/70 p-3 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="font-extrabold text-slate-900">{t.title}</p>
-                          {t.phone && (
-                            <button
-                              type="button"
-                              onClick={() => openChatByPhoneOrId(t.phone!, t.accountId)}
-                              className="text-[11px] font-bold text-teal-800 hover:underline"
-                            >
-                              Open Chat →
-                            </button>
-                          )}
-                        </div>
-                        <p className="mt-1 text-slate-600">{t.detail}</p>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-
-                {/* What To Reply */}
-                <div className="rounded-3xl border border-stone-200 bg-white p-5 space-y-3">
-                  <div className="flex items-center gap-2 text-teal-800">
-                    <Sparkles className="h-5 w-5" />
-                    <h3 className="font-extrabold">What To Reply ({displayedReport.suggestedReplies.length})</h3>
-                  </div>
-                  {displayedReport.suggestedReplies.length === 0 ? (
-                    <p className="text-xs text-slate-500">No reply drafts needed right now.</p>
-                  ) : (
-                    <div className="space-y-3">
-                      {displayedReport.suggestedReplies.map((r, i) => {
-                        const { primary, secondary } = formatNameAndPhone(r.name, r.phone);
-                        return (
-                          <div key={`${r.phone}-${i}`} className="rounded-2xl border border-teal-200 bg-teal-50/30 p-3.5 text-xs space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={() => openChatByPhoneOrId(r.phone, r.accountId)}
-                                className="font-extrabold text-slate-900 hover:underline text-left"
-                              >
-                                {secondary ? `${primary} (${secondary})` : primary}
-                              </button>
-                              <div className="flex items-center gap-2">
-                                {r.lastMessageAt && (
-                                  <span className="text-[11px] text-slate-500">{formatIstDateTime(r.lastMessageAt)}</span>
-                                )}
-                                {r.needsHumanCheck && (
-                                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
-                                    Check fee/details before sending
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                            <p className="text-slate-500 italic">&ldquo;{r.customerMessage}&rdquo;</p>
-                            <p className="rounded-xl border border-teal-100 bg-white p-2.5 font-medium text-slate-900">{r.draftReply}</p>
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[11px] text-slate-500">{r.reason}</span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void navigator.clipboard.writeText(r.draftReply);
-                                  setCopiedPhone(r.phone);
-                                  setTimeout(() => setCopiedPhone(''), 1800);
-                                }}
-                                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
-                              >
-                                {copiedPhone === r.phone ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                                {copiedPhone === r.phone ? 'Copied' : 'Copy Reply'}
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
               </div>
-
-              {(displayedReport.followUpsDue?.length ?? 0) > 0 && (
-                <div className="rounded-3xl border border-amber-200 bg-white p-5 space-y-3">
-                  <div className="flex items-center gap-2 text-amber-900">
-                    <Clock className="h-5 w-5" />
-                    <h3 className="font-extrabold">Follow-Ups Due (24h+ Since Last Staff Reply · {displayedReport.followUpsDue!.length})</h3>
-                  </div>
-                  <div className="grid gap-3 md:grid-cols-2">
-                    {displayedReport.followUpsDue!.map((f, i) => {
-                      const { primary, secondary } = formatNameAndPhone(f.name, f.phone);
-                      return (
-                        <button
-                          key={`${f.phone}-${i}`}
-                          type="button"
-                          onClick={() => openChatByPhoneOrId(f.phone, f.accountId)}
-                          className="rounded-2xl border border-amber-200 bg-amber-50/40 p-3 text-left text-xs space-y-1 hover:bg-amber-50"
-                        >
-                          <div className="flex flex-wrap justify-between gap-2 font-bold text-slate-900">
-                            <span>{secondary ? `${primary} (${secondary})` : primary}</span>
-                            <span className="text-slate-500">{formatIstDateTime(f.waitingSince)}</span>
-                          </div>
-                          <p className="text-slate-600">{f.customerMessage}</p>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
             </div>
           )}
         </div>

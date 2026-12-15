@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { classifyScannerContact, extractBaileysMessageText } from '../src/filter.mjs';
-import { clearFirestoreAuthState, useFirestoreAuthState } from '../src/firestoreAuth.mjs';
+import { clearFirestoreAuthState, isAuthRegistered, useFirestoreAuthState } from '../src/firestoreAuth.mjs';
 import { backfillBrandChatNames, persistScannedMessageToBrand } from '../src/scannerManager.mjs';
 
 function makeMockDb() {
@@ -472,4 +472,40 @@ test('extracts WhatsApp catalog, product, order, and interactive messages cleanl
     },
   });
   assert.match(inter.text || '', /View Catalog/);
+});
+
+test('treats contact containing student anywhere in name as student and detects paired Baileys creds even when registered flag is false', async () => {
+  assert.equal(classifyScannerContact({ name: 'RahulStudent', phone: '919800001234' }).label, 'student');
+  assert.equal(classifyScannerContact({ name: 'Raj Enq Student', phone: '919800001235' }).label, 'student');
+
+  const db = makeMockDb();
+  const saved = await persistScannedMessageToBrand({
+    db,
+    brandId: 'futurevision',
+    phone: '919800001235',
+    savedName: 'Raj Enq Student',
+    chatJid: '919800001235@s.whatsapp.net',
+    msgId: 'm-st-1',
+    text: 'Today batch timing?',
+    fromMe: false,
+    tsIso: '2026-12-15T12:00:00.000Z',
+    isGroup: false,
+  });
+  assert.equal(saved.label, 'student');
+  assert.equal(db.store.get('brands/futurevision/waChats/919800001235').customerType, 'student');
+  assert.equal(db.store.get('brands/futurevision/waChats/919800001235').isSavedEnq, false);
+
+  await db.doc('brands/futurevision/integrationSecrets/waScannerAuth').set({
+    credsJson: JSON.stringify({
+      registered: false,
+      me: { id: '919825771678:41@s.whatsapp.net' },
+      account: { details: 'ok' },
+    }),
+  });
+  assert.equal(await isAuthRegistered(db, 'futurevision', 'default'), true);
+
+  await db.doc('brands/otherbrand/integrationSecrets/waScannerAuth').set({
+    credsJson: JSON.stringify({ registered: false }),
+  });
+  assert.equal(await isAuthRegistered(db, 'otherbrand', 'default'), false);
 });

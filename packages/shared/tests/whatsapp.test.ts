@@ -7,6 +7,7 @@ import {
   classifyUnsavedChatCategory,
   detectFollowUpStepFromText,
   evaluateChatbotReplyGuard,
+  isPersonalContactNameHidden,
   maskPiiForLlm,
   normalizeDigitsForGuard,
   resolveThreadFollowUpInfo,
@@ -245,6 +246,34 @@ describe('whatsapp shared helpers', () => {
     expect(unsavedEnq.isUnsaved).toBe(true);
     expect(unsavedEnq.isSavedEnq).toBe(false);
     expect(unsavedEnq.category).toBe('enquiry');
+
+    expect(classifyScannerContact({ name: 'RahulStudent', phone: '919800001234' })).toEqual({
+      allowed: true,
+      label: 'student',
+    });
+    expect(classifyScannerContact({ name: 'Raj Enq Student', phone: '919800001235' })).toEqual({
+      allowed: true,
+      label: 'student',
+    });
+    const studentFromName = resolveThreadFollowUpInfo({
+      phone: '919800001235',
+      customerName: 'Raj Enq Student',
+      label: 'enquiry',
+      isSavedEnq: true,
+    });
+    expect(studentFromName.category).toBe('student');
+    expect(studentFromName.isSavedEnq).toBe(false);
+    expect(studentFromName.isUnsaved).toBe(false);
+
+    // Privacy check: named contacts without inquiry/enq/Vesu/Citylight/Pal/student hide messages
+    expect(isPersonalContactNameHidden('Swati')).toBe(true);
+    expect(isPersonalContactNameHidden('Mom Home')).toBe(true);
+    expect(isPersonalContactNameHidden('+919800001111')).toBe(false);
+    expect(isPersonalContactNameHidden('Riya Inquiry Python')).toBe(false);
+    expect(isPersonalContactNameHidden('Amit Vesu')).toBe(false);
+    expect(isPersonalContactNameHidden('Neha Citylight')).toBe(false);
+    expect(isPersonalContactNameHidden('Raj Pal')).toBe(false);
+    expect(isPersonalContactNameHidden('Devansh Students')).toBe(false);
 
     expect(detectFollowUpStepFromText('Citylight Center https://maps.app.goo.gl/abc')).toBe(1);
     expect(

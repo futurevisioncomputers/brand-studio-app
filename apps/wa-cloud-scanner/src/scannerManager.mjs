@@ -105,11 +105,21 @@ export async function backfillBrandChatNames({
     const patch = {};
     if (saved) {
       const cls = classifyScannerContact({ savedName: saved, phone: digits, isGroup: false }, filterCfg);
-      if (curIsPlaceholder || (cls.allowed && (!data?.isSavedEnq || curName !== saved))) {
+      const needsStudentFix =
+        cls.allowed &&
+        cls.label === 'student' &&
+        (data?.label !== 'student' || data?.customerType !== 'student' || data?.isSavedEnq === true);
+      if (curIsPlaceholder || needsStudentFix || (cls.allowed && (!data?.isSavedEnq || curName !== saved))) {
         if (curName !== saved) patch.customerName = saved;
         if (cls.allowed) {
           patch.label = cls.label;
           patch.isSavedEnq = cls.label === 'enquiry';
+          if (cls.label === 'student') {
+            patch.customerType = 'student';
+            if (data?.stage !== 'converted' && data?.stage !== 'closed') {
+              patch.stage = 'student_active';
+            }
+          }
         }
       }
     } else if (disp && curIsPlaceholder) {
@@ -279,7 +289,7 @@ export async function persistScannedMessageToBrand({
           ? prevName
           : candidateName || formattedPhone;
 
-  const isSavedEnq = check.label === 'enquiry' || Boolean(prev?.isSavedEnq && check.label !== 'student');
+  const isSavedEnq = check.label === 'student' ? false : check.label === 'enquiry' || Boolean(prev?.isSavedEnq);
   const effectiveLabel =
     check.label !== 'new'
       ? check.label
@@ -295,8 +305,9 @@ export async function persistScannedMessageToBrand({
               prevLabel: prev?.label,
             });
   const customerType =
-    prev?.customerType ||
-    (check.label === 'student' ? 'student' : 'new_enquiry');
+    check.label === 'student'
+      ? 'student'
+      : prev?.customerType || 'new_enquiry';
 
   const curStaffReplies = Number(prev?.staffReplyCount || 0) + (!msgExists && fromMe ? 1 : 0);
   const msgMatchedStep = detectFollowUpStepFromText(text, filterCfg?.followUpTemplates);
@@ -1016,6 +1027,10 @@ class BrandScannerSession {
         this.retries = 0;
         this.lastError = null;
         this.linkedNumber = sock.user?.id ? `+${jidNormalizedUser(sock.user.id).split('@')[0]}` : null;
+        if (state?.creds?.me?.id && !state.creds.registered) {
+          state.creds.registered = true;
+          this.credsSaveQueue = this.credsSaveQueue.then(() => saveCreds()).catch(() => {});
+        }
         await this.writeSessionDoc(true).catch(() => {});
       }
       if (connection === 'close') {

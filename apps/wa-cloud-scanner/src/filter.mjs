@@ -1,8 +1,8 @@
 import { normalizeMessageContent } from '@whiskeysockets/baileys';
 
 export const DEFAULT_WA_BUSINESS_MARKERS = {
-  enquiry: ['enq', 'enquiry'],
-  student: ['student', 'citylight', 'city light', 'vesu', 'pal'],
+  enquiry: ['enq', 'enquir', 'inquir'],
+  student: ['student', 'students', 'citylight', 'city light', 'vesu', 'pal'],
 };
 
 function escapeRegex(text) {
@@ -48,11 +48,12 @@ export function classifyScannerContact(input, cfg) {
   }
 
   const markers = cfg?.businessMarkers ?? DEFAULT_WA_BUSINESS_MARKERS;
+  const studentMarkers = markers.student ?? DEFAULT_WA_BUSINESS_MARKERS.student;
+  if (/student/i.test(savedName) || matchesMarkerWord(savedName, studentMarkers, false)) {
+    return { allowed: true, label: 'student' };
+  }
   if (matchesMarkerWord(savedName, markers.enquiry ?? DEFAULT_WA_BUSINESS_MARKERS.enquiry, true)) {
     return { allowed: true, label: 'enquiry' };
-  }
-  if (matchesMarkerWord(savedName, markers.student ?? DEFAULT_WA_BUSINESS_MARKERS.student, false)) {
-    return { allowed: true, label: 'student' };
   }
   if (cfg?.personalFilter !== false) {
     return { allowed: false, reason: 'personal' };
