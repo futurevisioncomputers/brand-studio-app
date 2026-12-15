@@ -97,6 +97,7 @@ export default function WhatsAppPage() {
   const [syncEnquiries, setSyncEnquiries] = useState(true);
   const [messagesPerChatOpt, setMessagesPerChatOpt] = useState<1 | 5 | 10 | 20>(brand?.whatsapp?.messagesPerChat ?? 10);
   const [includeMediaOpt, setIncludeMediaOpt] = useState<boolean>(Boolean(brand?.whatsapp?.includeMedia));
+  const [pairingPhoneInput, setPairingPhoneInput] = useState('');
   const [scannerQr, setScannerQr] = useState<string | null>(null);
   const [scannerInfo, setScannerInfo] = useState<string>('');
   const [manualPasteOpen, setManualPasteOpen] = useState(false);
@@ -365,19 +366,25 @@ export default function WhatsAppPage() {
     }
   }
 
-  async function linkQrInCloud() {
+  async function linkQrInCloud(usePairingPhone = false) {
     if (!brand) return;
     setScanning(true);
     setScannerInfo('');
     const targetAccountId = accountFilter === 'all' ? 'default' : accountFilter;
+    const pairingPhone = usePairingPhone && pairingPhoneInput.trim() ? pairingPhoneInput.trim() : undefined;
     try {
-      const st = await startWhatsAppCloudScanner(brand.id, { accountId: targetAccountId });
+      const st = await startWhatsAppCloudScanner(brand.id, {
+        accountId: targetAccountId,
+        ...(pairingPhone ? { pairingPhone } : {}),
+      });
       setSession(st);
       setScannerQr(st.qrDataUrl || null);
       if (st.state === 'open') {
         setScannerInfo(`Cloud QR Scanner linked as ${st.linkedNumber || 'your WhatsApp number'}. Syncing chats into brands/${brand.id}/waChats.`);
+      } else if (st.pairingCode) {
+        setScannerInfo(`8-digit Pairing Code ready: ${st.pairingCode}. In WhatsApp → Linked devices → Link a device → Link with phone number instead.`);
       } else if (st.qrDataUrl) {
-        setScannerInfo('Scan this QR code with WhatsApp → Linked devices → Link a device.');
+        setScannerInfo('Fresh QR ready — scan with WhatsApp → Linked devices → Link a device (max 4 linked devices on phone).');
       } else {
         const latest = await getWhatsAppScannerStatus(brand.id, targetAccountId).catch(() => st);
         setSession(latest);
@@ -1167,13 +1174,46 @@ export default function WhatsAppPage() {
             </div>
 
             {scannerInfo && <p className="rounded-xl bg-sky-50 px-3.5 py-2 text-xs font-semibold text-sky-950">{scannerInfo}</p>}
-            {activeQr && (
-              <div className="flex items-center gap-4 rounded-2xl border border-sky-200 bg-sky-50/40 p-4">
-                <img src={activeQr} alt="WhatsApp Web QR" className="h-36 w-36 rounded-xl border border-stone-200 bg-white" />
-                <div className="text-xs text-slate-700 space-y-1">
-                  <p className="font-extrabold text-slate-900">Link your WhatsApp mobile app</p>
-                  <p>Open WhatsApp on phone → Linked devices → Link a device → point camera at this QR, then click Sync Chats.</p>
-                </div>
+            {(activeQr || session?.pairingCode || session?.state !== 'open') && (
+              <div className="space-y-3 rounded-2xl border border-sky-200 bg-sky-50/40 p-4">
+                {(activeQr || session?.pairingCode) && (
+                  <div className="flex flex-wrap items-center gap-4">
+                    {activeQr && (
+                      <img src={activeQr} alt="WhatsApp Web QR" className="h-36 w-36 rounded-xl border border-stone-200 bg-white" />
+                    )}
+                    <div className="text-xs text-slate-700 space-y-1.5 flex-1 min-w-[220px]">
+                      {session?.pairingCode && (
+                        <div className="rounded-xl border border-teal-300 bg-white px-3.5 py-2">
+                          <p className="text-[11px] font-bold text-teal-800">8-Digit Pairing Code:</p>
+                          <p className="font-mono text-lg font-black tracking-widest text-slate-950">{session.pairingCode}</p>
+                        </div>
+                      )}
+                      <p className="font-extrabold text-slate-900">Link your WhatsApp mobile app</p>
+                      <p>Open WhatsApp → Linked devices → Link a device → scan QR or choose &ldquo;Link with phone number instead&rdquo;.</p>
+                      <p className="text-[11px] text-slate-500">
+                        Tip: If WhatsApp says &ldquo;Can&apos;t link new devices right now&rdquo;, remove an unused linked device (max 4), wait 2–3 min, or use the 8-digit phone code below.
+                      </p>
+                    </div>
+                  </div>
+                )}
+                {canManage && session?.state !== 'open' && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-sky-200/70">
+                    <input
+                      value={pairingPhoneInput}
+                      onChange={(e) => setPairingPhoneInput(e.target.value)}
+                      placeholder="Alternative: enter phone with country code (e.g. 919825771678) for 8-digit code"
+                      className="flex-1 min-w-[220px] rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={scanning || !pairingPhoneInput.trim()}
+                      onClick={() => void linkQrInCloud(true)}
+                      className="rounded-xl bg-teal-800 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-teal-900 disabled:opacity-50"
+                    >
+                      Get 8-Digit Phone Code
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

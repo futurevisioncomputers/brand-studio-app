@@ -17,7 +17,7 @@ import { getDownloadURL, getStorage } from 'firebase-admin/storage';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import { classifyScannerContact, extractBaileysMessageText, normalizePhoneDigits } from './filter.mjs';
-import { clearFirestoreAuthState, useFirestoreAuthState } from './firestoreAuth.mjs';
+import { clearFirestoreAuthState, isAuthRegistered, useFirestoreAuthState } from './firestoreAuth.mjs';
 
 const skipJid = (jid) => !jid || isJidBroadcast(jid) || isJidStatusBroadcast(jid) || isJidNewsletter(jid);
 
@@ -519,7 +519,10 @@ class BrandScannerSession {
     }
 
     if (!this.sock && (this.state === 'idle' || this.state === 'disconnected')) {
-      await this.start().catch(() => {});
+      const registered = await isAuthRegistered(this.db, this.brandId, this.accountId);
+      if (registered) {
+        await this.start('', false, '', false).catch(() => {});
+      }
     }
     if (this.sock && this.state === 'open') {
       await this.sock
@@ -539,19 +542,38 @@ class BrandScannerSession {
     return this.getPublicStatus();
   }
 
-  async start(pairingPhone = '', isRetry = false, customLabel = '') {
+  async start(pairingPhone = '', isRetry = false, customLabel = '', forceFreshUnlinked = false) {
     if (customLabel) this.accountLabel = customLabel;
-    if (this.sock && (this.state === 'open' || this.state === 'waiting_for_qr' || this.state === 'connecting')) {
+    if (this.sock && this.state === 'open') {
       return this.getPublicStatus();
+    }
+    if (this.sock && (this.state === 'waiting_for_qr' || this.state === 'connecting') && !forceFreshUnlinked) {
+      return this.getPublicStatus();
+    }
+    if (this.sock) {
+      try {
+        this.sock.end?.(undefined);
+      } catch {
+        // ignore old unlinked socket
+      }
+      this.sock = null;
     }
     if (!isRetry) {
       this.retries = 0;
     }
 
-    await this.refreshBrandFilter();
+    await this.refreshBrandFilter(true);
     this.state = 'starting';
+    this.qrDataUrl = null;
+    this.pairingCode = null;
     this.lastError = null;
-    await this.writeSessionDoc();
+    await this.writeSessionDoc(true);
+
+    // If previous attempt failed before registration completed, clear partial keys so WhatsApp gets a clean pairing handshake.
+    const registered = await isAuthRegistered(this.db, this.brandId, this.accountId);
+    if (!registered && !isRetry) {
+      await clearFirestoreAuthState(this.db, this.brandId, this.accountId).catch(() => {});
+    }
 
     const { state, saveCreds } = await useFirestoreAuthState(this.db, this.brandId, this.accountId);
     let version;
@@ -566,14 +588,17 @@ class BrandScannerSession {
       ...(version ? { version } : {}),
       auth: state,
       logger: this.logger,
-      browser: Browsers.ubuntu('Chrome'),
+      browser: Browsers.macOS('Desktop'),
       syncFullHistory: true,
       markOnlineOnConnect: false,
+      connectTimeoutMs: 60_000,
+      defaultQueryTimeoutMs: 60_000,
       shouldSyncHistoryMessage: () => true,
       getMessage: async () => undefined,
     });
     this.sock = sock;
     let pairingRequested = false;
+    const cleanPhone = normalizePhoneDigits(pairingPhone);
 
     sock.ev.on('creds.update', saveCreds);
 
@@ -674,13 +699,13 @@ class BrandScannerSession {
       if (qr) {
         this.state = 'waiting_for_qr';
         this.qrDataUrl = await QRCode.toDataURL(qr, { width: 320 }).catch(() => null);
-        const cleanPhone = normalizePhoneDigits(pairingPhone);
         if (cleanPhone && !pairingRequested) {
           pairingRequested = true;
           try {
+            await new Promise((r) => setTimeout(r, 800));
             this.pairingCode = await sock.requestPairingCode(cleanPhone);
-          } catch {
-            // fallback to QR image
+          } catch (pairErr) {
+            this.lastError = `Pairing code error: ${pairErr instanceof Error ? pairErr.message : 'retry in a moment'}`;
           }
         }
         await this.writeSessionDoc(true).catch(() => {});
@@ -702,35 +727,47 @@ class BrandScannerSession {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const errMsg = lastDisconnect?.error?.message || 'Disconnected from WhatsApp Web.';
         console.error(`[wa-cloud-scanner:${this.brandId}:${this.accountId}] close status=${statusCode} msg=${errMsg}`);
+        const wasWaitingQr = this.state === 'waiting_for_qr' || /QR refs attempts ended/i.test(errMsg);
         this.sock = null;
-        if (statusCode === DisconnectReason.loggedOut) {
+        if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
           this.state = 'logged_out';
           this.qrDataUrl = null;
-          this.lastError = 'Device was logged out from WhatsApp on phone. Re-scan QR to link again.';
+          this.pairingCode = null;
+          this.lastError =
+            statusCode === 401
+              ? 'WhatsApp disconnected this link (conflict or logged out). Click Link QR in Cloud to re-link.'
+              : 'Device was logged out from WhatsApp on phone. Re-scan QR to link again.';
           await clearFirestoreAuthState(this.db, this.brandId, this.accountId).catch(() => {});
+          await this.writeSessionDoc(true).catch(() => {});
+        } else if (wasWaitingQr) {
+          // NEVER loop-retry QR handshakes in background — avoids WhatsApp "Can't link new devices right now" rate limits!
+          this.state = 'idle';
+          this.qrDataUrl = null;
+          this.pairingCode = null;
+          this.lastError = 'QR timed out. Click Link QR in Cloud when ready to scan (or enter phone number for 8-digit code).';
           await this.writeSessionDoc(true).catch(() => {});
         } else if (statusCode === DisconnectReason.connectionReplaced) {
           this.state = 'replaced';
           this.lastError = 'Session was replaced by another connection.';
-          await this.writeSessionDoc().catch(() => {});
+          await this.writeSessionDoc(true).catch(() => {});
         } else if (statusCode === DisconnectReason.restartRequired) {
           this.state = 'reconnecting';
           await this.writeSessionDoc().catch(() => {});
           setTimeout(() => {
             void this.start(pairingPhone, true);
           }, 200);
-        } else if (this.retries < 5) {
+        } else if (this.retries < 3) {
           this.retries += 1;
           this.state = 'reconnecting';
           this.lastError = `Status ${statusCode || '?'}: ${errMsg}`;
           await this.writeSessionDoc().catch(() => {});
           setTimeout(() => {
             void this.start(pairingPhone, true);
-          }, 2000 * this.retries);
+          }, 3000 * this.retries);
         } else {
           this.state = 'disconnected';
           this.lastError = `Status ${statusCode || '?'}: ${errMsg}`;
-          await this.writeSessionDoc().catch(() => {});
+          await this.writeSessionDoc(true).catch(() => {});
         }
       }
     });
@@ -795,12 +832,14 @@ export class CloudScannerManager {
       if (!accSnap.empty) {
         for (const acc of accSnap.docs) {
           if (acc.data()?.mode !== 'scanner_readonly') continue;
+          const registered = await isAuthRegistered(this.db, doc.id, acc.id);
+          if (!registered) continue;
           const s = this.sessionFor(doc.id, acc.id, String(acc.data()?.label || ''));
           void s.start().catch(() => {});
         }
       } else if (doc.data()?.whatsapp?.mode === 'scanner_readonly') {
-        const authSnap = await this.db.doc(`brands/${doc.id}/integrationSecrets/waScannerAuth`).get();
-        if (authSnap.exists) {
+        const registered = await isAuthRegistered(this.db, doc.id, 'default');
+        if (registered) {
           const s = this.sessionFor(doc.id, 'default');
           void s.start().catch(() => {});
         }

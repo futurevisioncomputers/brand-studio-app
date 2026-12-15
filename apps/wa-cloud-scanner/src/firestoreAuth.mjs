@@ -10,6 +10,17 @@ export function authDocPathFor(brandId, accountId = 'default') {
   return `brands/${brandId}/integrationSecrets/${docName}`;
 }
 
+export async function isAuthRegistered(db, brandId, accountId = 'default') {
+  const snap = await db.doc(authDocPathFor(brandId, accountId)).get().catch(() => null);
+  if (!snap?.exists || !snap.data()?.credsJson) return false;
+  try {
+    const parsed = JSON.parse(String(snap.data().credsJson), BufferJSON.reviver);
+    return Boolean(parsed?.registered && parsed?.me?.id);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Isolated per-brand + per-account Baileys auth adapter stored under `brands/{brandId}/integrationSecrets/`.
  * Connecting multiple WhatsApp numbers under the same brand never overwrites another number's keys.

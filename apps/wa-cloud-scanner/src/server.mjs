@@ -43,7 +43,7 @@ app.use('/scanner', (req, res, next) => {
 
 async function handleStart(req, res, brandId, accountId) {
   const session = manager.sessionFor(brandId, accountId, String(req.body?.label || ''));
-  const status = await session.start(String(req.body?.pairingPhone || ''), false, String(req.body?.label || ''));
+  const status = await session.start(String(req.body?.pairingPhone || ''), false, String(req.body?.label || ''), true);
   res.json({ ok: true, ...status });
 }
 
