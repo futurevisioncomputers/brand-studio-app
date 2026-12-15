@@ -291,6 +291,7 @@ export async function persistScannedMessageToBrand({
               text,
               mediaType,
               adTitle,
+              fromMe,
               prevLabel: prev?.label,
             });
   const customerType =
@@ -644,8 +645,11 @@ class BrandScannerSession {
     const unixSec = Number(msg.messageTimestamp);
     const tsMs = Number.isFinite(unixSec) && unixSec > 0 ? unixSec * 1000 : Date.now();
     const prevAnchor = this.chatAnchors.get(chatJid);
+    const nextLatest = prevAnchor ? Math.max(prevAnchor.latestTsMs || 0, tsMs) : tsMs;
     if (!prevAnchor || tsMs < prevAnchor.tsMs) {
-      this.chatAnchors.set(chatJid, { key, tsMs });
+      this.chatAnchors.set(chatJid, { key, tsMs, latestTsMs: nextLatest });
+    } else if (nextLatest > (prevAnchor.latestTsMs || 0)) {
+      this.chatAnchors.set(chatJid, { ...prevAnchor, latestTsMs: nextLatest });
     }
 
     const normLid = isLidUser(key.remoteJid) ? jidNormalizedUser(key.remoteJid) : '';
@@ -737,16 +741,51 @@ class BrandScannerSession {
         await this.start('', false, '', true).catch(() => {});
       }
       isLinked = this.state === 'open';
+      if (this.sock && this.state === 'open' && this.messagesPerChat > 1 && this.chatAnchors.size === 0) {
+        const recentChats = await this.db
+          .collection(`brands/${this.brandId}/waChats`)
+          .orderBy('lastMessageAt', 'desc')
+          .limit(40)
+          .get()
+          .catch(() => null);
+        if (recentChats && !recentChats.empty) {
+          for (const cDoc of recentChats.docs) {
+            const cData = cDoc.data() || {};
+            const acc = String(cData.accountId || (cDoc.id.includes('__') ? cDoc.id.split('__')[0] : 'default')).trim() || 'default';
+            if (acc !== this.accountId || !cData.chatJid) continue;
+            const oldestSnap = await cDoc.ref.collection('messages').orderBy('ts', 'asc').limit(1).get().catch(() => null);
+            const mData = oldestSnap?.docs?.[0]?.data?.() || {};
+            const msgId = String(mData.waMessageId || mData.id || '');
+            const tsMs = Date.parse(String(mData.ts || cData.lastMessageAt || ''));
+            if (!msgId || msgId.startsWith('scan-') || !Number.isFinite(tsMs)) continue;
+            this.chatAnchors.set(String(cData.chatJid), {
+              key: {
+                remoteJid: String(cData.chatJid),
+                id: msgId,
+                fromMe: mData.by !== 'customer',
+              },
+              tsMs,
+              latestTsMs: Date.parse(String(cData.lastMessageAt || '')) || tsMs,
+            });
+          }
+        }
+      }
+      let requestedHistoryCount = 0;
       if (this.sock && this.state === 'open' && this.messagesPerChat > 1 && this.chatAnchors.size > 0 && typeof this.sock.fetchMessageHistory === 'function') {
-        for (const [, anchor] of [...this.chatAnchors.entries()].slice(0, 30)) {
+        const sortedAnchors = [...this.chatAnchors.entries()]
+          .sort((a, b) => (b[1].latestTsMs || b[1].tsMs || 0) - (a[1].latestTsMs || a[1].tsMs || 0))
+          .slice(0, 60);
+        for (const [, anchor] of sortedAnchors) {
+          requestedHistoryCount += 1;
           await this.sock.fetchMessageHistory(this.messagesPerChat, anchor.key, anchor.tsMs).catch(() => {});
         }
       }
-      // Give Baileys time to flush queued contacts/history events into Firestore before building the report.
-      for (let i = 0; i < 12; i += 1) {
+      // Give Baileys enough time to receive ON_DEMAND history batches + contacts before returning to UI.
+      const maxWaitSteps = requestedHistoryCount > 0 ? 18 : 12;
+      for (let i = 0; i < maxWaitSteps; i += 1) {
         await new Promise((r) => setTimeout(r, 500));
         const quietMs = Date.now() - (this.lastEventAt || 0);
-        if (i >= 4 && this.syncedCount === beforeCount && quietMs > 2000) break;
+        if (i >= (requestedHistoryCount > 0 ? 7 : 4) && this.syncedCount === beforeCount && quietMs > 2500) break;
       }
     }
     const backfilled = await this.backfillChatNamesFromMap().catch(() => 0);
@@ -894,7 +933,7 @@ class BrandScannerSession {
 
       // Respect brand config `messagesPerChat` (1 | 5 | 10 | 20) & `maxChatsPerSync` safely in 1Gi RAM.
       const perChatLimit = [1, 5, 10, 20].includes(Number(this.messagesPerChat)) ? Number(this.messagesPerChat) : 10;
-      const totalBatchLimit = Math.min(3000, Math.max(250, (this.maxChatsPerSync || 250) * perChatLimit));
+      const totalBatchLimit = Math.min(5000, Math.max(250, (this.maxChatsPerSync || 250) * perChatLimit));
       const sortedMsgs = [...(messages || [])].sort(
         (a, b) => Number(b?.messageTimestamp || 0) - Number(a?.messageTimestamp || 0),
       );
@@ -904,14 +943,19 @@ class BrandScannerSession {
 
       for (const m of sortedMsgs) {
         const rk = String(m?.key?.remoteJid || '');
+        if (!rk || skipJid(rk) || isJidGroup(rk)) continue;
         const cCount = perChatCounts.get(rk) || 0;
         if (cCount >= perChatLimit) continue;
-        perChatCounts.set(rk, cCount + 1);
         if (stored >= totalBatchLimit) break;
 
         const r = await this.ingestBaileysMessage(m).catch(() => ({ stored: false, reason: 'error' }));
-        if (r?.stored) stored += 1;
-        else if (r?.reason === 'personal' || r?.reason === 'blocked') filteredPersonal += 1;
+        if (r?.stored) {
+          perChatCounts.set(rk, cCount + 1);
+          stored += 1;
+        } else if (r?.reason === 'personal' || r?.reason === 'blocked') {
+          perChatCounts.set(rk, perChatLimit);
+          filteredPersonal += 1;
+        }
       }
 
       for (const c of (chats || []).slice(0, this.maxChatsPerSync || 250)) {

@@ -121,7 +121,17 @@ export default function WhatsAppPage() {
   const [busyAction, setBusyAction] = useState(false);
   const [lastFetchedAt, setLastFetchedAt] = useState<number | null>(null);
   const [refreshSeq, setRefreshSeq] = useState(0);
+  const lastForcedMsgSeqRef = useRef(0);
   const chatViewerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (brand?.whatsapp?.messagesPerChat && [1, 5, 10, 20].includes(Number(brand.whatsapp.messagesPerChat))) {
+      setMessagesPerChatOpt(brand.whatsapp.messagesPerChat);
+    }
+    if (typeof brand?.whatsapp?.includeMedia === 'boolean') {
+      setIncludeMediaOpt(brand.whatsapp.includeMedia);
+    }
+  }, [brand?.id, brand?.whatsapp?.messagesPerChat, brand?.whatsapp?.includeMedia]);
 
   useEffect(() => {
     setAccountFilter('all');
@@ -205,11 +215,14 @@ export default function WhatsAppPage() {
       setMessages([]);
       return;
     }
+    const forceMsgRead = refreshSeq !== lastForcedMsgSeqRef.current;
+    lastForcedMsgSeqRef.current = refreshSeq;
     return subscribeToWhatsAppMessages(
       brand.id,
       selectedChatId,
       setMessages,
       (err) => showToast({ message: err }),
+      { force: forceMsgRead },
     );
   }, [brand?.id, selectedChatId, refreshSeq]);
 

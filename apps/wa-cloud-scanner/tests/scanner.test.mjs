@@ -443,3 +443,33 @@ test('marks step 1 brochure when only address was sent and step 2/3/4 when follo
   assert.equal(db.store.get('brands/futurevision/waChats/919800009111').followUpStep, 3);
   assert.equal(db.store.get('brands/futurevision/waChats/919800009111').stage, 'followup_3');
 });
+
+test('extracts WhatsApp catalog, product, order, and interactive messages cleanly so catalog sends appear in chat', () => {
+  const prod = extractBaileysMessageText({
+    productMessage: {
+      product: { title: 'Python & Data Analytics Diploma', description: 'Live offline batches in Surat' },
+      body: 'Full syllabus inside catalog',
+    },
+  });
+  assert.match(prod.text || '', /Catalog Product/);
+  assert.match(prod.text || '', /Python & Data Analytics Diploma/);
+
+  const cat = extractBaileysMessageText({
+    catalogMessage: { title: 'Future Vision Course Catalog', description: 'All IT & Design courses' },
+  });
+  assert.match(cat.text || '', /WhatsApp Catalog/);
+  assert.match(cat.text || '', /Future Vision Course Catalog/);
+
+  const ord = extractBaileysMessageText({
+    orderMessage: { orderTitle: 'Brochure Request', itemCount: 2 },
+  });
+  assert.match(ord.text || '', /Catalog Order/);
+
+  const inter = extractBaileysMessageText({
+    interactiveMessage: {
+      header: { title: 'View Catalog' },
+      body: { text: 'Tap below to explore batches' },
+    },
+  });
+  assert.match(inter.text || '', /View Catalog/);
+});

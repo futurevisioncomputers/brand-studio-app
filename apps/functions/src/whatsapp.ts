@@ -783,6 +783,12 @@ export async function handleWhatsAppBrandAction(
       'whatsapp.lastScannerReportAt': report.generatedAt,
       updatedAt: report.generatedAt,
     };
+    if ([1, 5, 10, 20].includes(Number(body.messagesPerChat))) {
+      scannerMetaPatch['whatsapp.messagesPerChat'] = Number(body.messagesPerChat);
+    }
+    if (body.includeMedia !== undefined) {
+      scannerMetaPatch['whatsapp.includeMedia'] = Boolean(body.includeMedia);
+    }
     if (typeof body.linkedPhone === 'string' && body.linkedPhone.trim()) {
       scannerMetaPatch['whatsapp.linkedScannerPhone'] = body.linkedPhone.trim();
     }

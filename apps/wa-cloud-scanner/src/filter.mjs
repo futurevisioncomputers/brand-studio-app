@@ -66,8 +66,10 @@ export function classifyScannerContact(input, cfg) {
  */
 export function classifyUnsavedChatCategory(input = {}) {
   const hay = String(input.text || '').trim();
+  const hasCatalogFromStaff = Boolean(input.fromMe) && /^\[(?:WhatsApp Catalog|Catalog Product|Catalog Order)\]/i.test(hay);
   const hasAddressOrCourseEnq =
     Boolean(input.adTitle) ||
+    hasCatalogFromStaff ||
     /maps\.app\.goo\.gl|google\.com\/maps|goo\.gl\/maps|\[location\]|citylight|city\s*light|\bvesu\b|\bpal\b|canal\s*road|high\s*street|navmalnagam|raj\s*victoria|agrasen\s*bhavan|futurevisioncomputers|nerdit\.in|\b(?:address|location|branch|centre|center|direction|directions|timing|timings|batch|course|courses|fees|fee|admission|syllabus|curriculum|demo\s*class|certificate|placement|internship|enquir(?:y|e))\b/i.test(
       hay,
     );
@@ -78,7 +80,7 @@ export function classifyUnsavedChatCategory(input = {}) {
     media === 'image' ||
     media === 'document' ||
     media === 'video' ||
-    /^\[(?:photo|image|video|document)\b/i.test(hay) ||
+    /^\[(?:photo|image|video|document|Catalog Product|WhatsApp Catalog|Catalog Order)\b/i.test(hay) ||
     /\b(?:brochure|catalog(?:ue)?|pamphlet|flyer|poster|leaflets?|promotional|promo\s*code|advertisement|marketing|festival\s*(?:offer|sale)|special\s*offer|limited\s*(?:period\s*)?offer|flat\s*\d+\s*%|discount\s*up\s*to|diwali\s*offer|new\s*collection|wholesale|franchise|dealership|bulk\s*sms|loan\s*offer|credit\s*card|insurance|real\s*estate|property)\b/i.test(
       hay,
     );
@@ -174,10 +176,62 @@ export function detectFollowUpStepFromText(text, templates) {
   return null;
 }
 
-/** Extracts text, click-to-WhatsApp ad context, and optional media descriptor from a Baileys message payload. */
+/** Extracts text, catalog/product/interactive payloads, click-to-WhatsApp ad context, and optional media descriptor. */
 export function extractBaileysMessageText(message) {
-  const m = normalizeMessageContent(message);
+  let m = normalizeMessageContent(message);
+  if (m?.editedMessage?.message) {
+    m = normalizeMessageContent(m.editedMessage.message) || m;
+  } else if (m?.protocolMessage?.editedMessage) {
+    m = normalizeMessageContent(m.protocolMessage.editedMessage) || m;
+  }
   if (!m) return { text: null, adTitle: null, mediaType: null, mediaMime: null, mediaFileName: null };
+
+  const productText = m.productMessage
+    ? `[Catalog Product] ${[
+        m.productMessage.product?.title,
+        m.productMessage.body,
+        m.productMessage.product?.description,
+        m.productMessage.footer,
+      ]
+        .filter(Boolean)
+        .join(' — ') || 'Product item'}`
+    : null;
+  const catalogSrc = m.catalogMessage || m.sendCatalogMessage || null;
+  const catalogText = catalogSrc
+    ? `[WhatsApp Catalog] ${[catalogSrc.title, catalogSrc.description].filter(Boolean).join(' — ') || 'Catalog sent'}`
+    : null;
+  const orderText = m.orderMessage
+    ? `[Catalog Order] ${[
+        m.orderMessage.orderTitle || (m.orderMessage.itemCount ? `${m.orderMessage.itemCount} item(s)` : ''),
+        m.orderMessage.message,
+      ]
+        .filter(Boolean)
+        .join(' — ') || 'Order details'}`
+    : null;
+  const interactiveText = m.interactiveMessage
+    ? [
+        m.interactiveMessage.header?.title,
+        m.interactiveMessage.body?.text,
+        m.interactiveMessage.footer?.text,
+      ]
+        .filter(Boolean)
+        .join(' — ') || (m.interactiveMessage.nativeFlowMessage ? '[WhatsApp Catalog / Interactive]' : null)
+    : null;
+  const tplNode =
+    m.templateMessage?.hydratedTemplate ||
+    m.templateMessage?.hydratedFourRowTemplate ||
+    m.templateMessage?.fourRowTemplate ||
+    null;
+  const templateText = tplNode
+    ? [tplNode.hydratedTitleText, tplNode.hydratedContentText, tplNode.hydratedFooterText].filter(Boolean).join(' — ') || null
+    : null;
+  const buttonsText = m.buttonsMessage
+    ? [m.buttonsMessage.contentText || m.buttonsMessage.text, m.buttonsMessage.footerText].filter(Boolean).join(' — ') || null
+    : null;
+  const listText = m.listMessage
+    ? [m.listMessage.title, m.listMessage.description, m.listMessage.footerText].filter(Boolean).join(' — ') || null
+    : null;
+
   const text =
     m.conversation ||
     m.extendedTextMessage?.text ||
@@ -185,6 +239,13 @@ export function extractBaileysMessageText(message) {
     m.videoMessage?.caption ||
     m.documentMessage?.caption ||
     m.documentWithCaptionMessage?.message?.documentMessage?.caption ||
+    productText ||
+    catalogText ||
+    orderText ||
+    interactiveText ||
+    templateText ||
+    buttonsText ||
+    listText ||
     m.buttonsResponseMessage?.selectedDisplayText ||
     m.templateButtonReplyMessage?.selectedDisplayText ||
     m.listResponseMessage?.title ||
@@ -205,9 +266,13 @@ export function extractBaileysMessageText(message) {
   let mediaType = null;
   let mediaMime = null;
   let mediaFileName = null;
-  if (m.imageMessage) {
+  if (m.imageMessage || m.productMessage?.product?.productImage || m.interactiveMessage?.header?.imageMessage) {
     mediaType = 'image';
-    mediaMime = m.imageMessage.mimetype || 'image/jpeg';
+    mediaMime =
+      m.imageMessage?.mimetype ||
+      m.productMessage?.product?.productImage?.mimetype ||
+      m.interactiveMessage?.header?.imageMessage?.mimetype ||
+      'image/jpeg';
   } else if (m.videoMessage) {
     mediaType = 'video';
     mediaMime = m.videoMessage.mimetype || 'video/mp4';
@@ -221,7 +286,12 @@ export function extractBaileysMessageText(message) {
   }
 
   const ctx =
-    m.extendedTextMessage?.contextInfo || m.imageMessage?.contextInfo || m.videoMessage?.contextInfo || null;
+    m.extendedTextMessage?.contextInfo ||
+    m.imageMessage?.contextInfo ||
+    m.videoMessage?.contextInfo ||
+    m.productMessage?.contextInfo ||
+    m.interactiveMessage?.contextInfo ||
+    null;
   const ad = ctx?.externalAdReply;
   const adTitle = ad ? [ad.title, ad.body].filter(Boolean).join(' | ') || null : null;
   return { text, adTitle, mediaType, mediaMime, mediaFileName };

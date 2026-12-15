@@ -1360,6 +1360,7 @@ export function subscribeToWhatsAppMessages(
   chatId: string,
   onMessages: (msgs: WhatsAppMessage[]) => void,
   onError: (err: string) => void,
+  opts: { force?: boolean } = {},
 ): Unsubscribe {
   const clients = getFirebaseClients();
   if (!clients || !brandId || !chatId) {
@@ -1368,12 +1369,12 @@ export function subscribeToWhatsAppMessages(
   }
   const cacheKey = `${brandId}::${chatId}`;
   const cached = waMessagesCache.get(cacheKey);
-  if (cached && Date.now() - cached.fetchedAt < WA_REFRESH_INTERVAL_MS) {
+  if (!opts.force && cached && Date.now() - cached.fetchedAt < WA_REFRESH_INTERVAL_MS) {
     onMessages(cached.messages);
     return () => {};
   }
   let cancelled = false;
-  void getDocs(query(collection(clients.db, 'brands', brandId, 'waChats', chatId, 'messages'), orderBy('ts', 'desc'), limit(60)))
+  void getDocs(query(collection(clients.db, 'brands', brandId, 'waChats', chatId, 'messages'), orderBy('ts', 'desc'), limit(100)))
     .then((snap) => {
       if (cancelled) return;
       const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WhatsAppMessage, 'id'>) })).reverse();
