@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { brandBannedPhrases, BRANDS_DIR, checkSeriesPost, loadSeriesKit, seriesPromptBlock, seriesTemplateIds } from './seriesKit.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const APP_ROOT = resolve(HERE, '..', '..', '..');
@@ -113,6 +114,7 @@ export function validateCanvaPackManifest(
   catalogPath = CANVA_CATALOG_PATH,
   usedPath = CANVA_USED_TEMPLATES_PATH,
   currentPackDir = '',
+  brandsDir = BRANDS_DIR,
 ) {
   // Owner 2026-12-14: an AI-made article cover (after 2 Canva fails) is a cover-only pack with no template.
   // It never carries posts: posts stay Canva-only.
@@ -125,6 +127,31 @@ export function validateCanvaPackManifest(
     }
     return { ok: true, maker: 'ai' };
   }
+  // Owner 2026-12-15: a post with a seriesId uses its weekly series' own approved template, every week, and gets the
+  // series checks. Every other post (and any cover) keeps the fresh-template check below.
+  const allPosts = Array.isArray(pack?.posts) ? pack.posts : [];
+  const seriesPosts = allPosts.filter((p) => p?.seriesId);
+  const warnings = [];
+  let kit = null;
+  try {
+    kit = loadSeriesKit(pack?.brandId, brandsDir);
+    if (seriesPosts.length > 0) {
+      if (!kit) return { ok: false, error: `Pack rejected: brand "${pack?.brandId || '(missing)'}" has no weekly series (series.json).` };
+      const banned = brandBannedPhrases(pack.brandId, brandsDir);
+      for (const post of seriesPosts) {
+        const r = checkSeriesPost(post, kit, { packDir: currentPackDir, banned });
+        if (r.errors.length > 0) return { ok: false, error: `Pack rejected: post "${post.title || 'Untitled'}": ${r.errors.join(' ')}` };
+        warnings.push(...r.warnings.map((w) => `${post.title || 'Untitled'}: ${w}`));
+      }
+    }
+  } catch (err) {
+    if (seriesPosts.length > 0) return { ok: false, error: `Pack rejected: ${err.message}` };
+  }
+  const freshPosts = allPosts.filter((p) => !p?.seriesId);
+  if (seriesPosts.length > 0 && freshPosts.length === 0 && !pack?.cover && !pack?.article) {
+    return { ok: true, templateId: String(seriesPosts[0].templateId), templateIds: [], warnings };
+  }
+  const seriesOwned = new Set(seriesTemplateIds(kit));
   // A cover-only pack names its template in cover.templateId (fix 42 prompt shape).
   const coverTid = String(pack?.cover?.templateId || '').trim();
   const source = String(pack?.templateSource || '').trim() || (coverTid ? `canva:${coverTid.replace(/^canva:/, '')}` : '');
@@ -147,6 +174,7 @@ export function validateCanvaPackManifest(
   const usedMap = loadUsedCanvaTemplates(usedPath);
 
   function verifyFreshTemplateId(tid, label) {
+    if (seriesOwned.has(tid)) return `Pack rejected: ${label} Canva template "${tid}" belongs to a weekly series; a one-off design needs a fresh template.`;
     const matchingLines = catalogLines.filter((l) => l.includes(tid));
     if (matchingLines.length === 0) {
       return `Pack rejected: ${label} Canva template "${tid}" is not logged in canva-template-catalog.md.`;
@@ -167,8 +195,7 @@ export function validateCanvaPackManifest(
   if (primaryErr) return { ok: false, error: primaryErr };
 
   const collectedIds = [primaryId];
-  const posts = Array.isArray(pack?.posts) ? pack.posts : [];
-  for (const post of posts) {
+  for (const post of freshPosts) {
     const pTid = typeof post?.templateId === 'string' ? post.templateId.trim().replace(/^canva:/, '') : '';
     if (pTid) {
       if (!/^DA[A-Za-z0-9_-]{6,}$/.test(pTid)) {
@@ -182,7 +209,7 @@ export function validateCanvaPackManifest(
       collectedIds.push(pTid);
     }
   }
-  return { ok: true, templateId: primaryId, templateIds: Array.from(new Set(collectedIds)) };
+  return { ok: true, templateId: primaryId, templateIds: Array.from(new Set(collectedIds)), warnings };
 }
 
 /** Extracts balanced top-level `{...}` JSON object candidates, respecting string literals and escapes. */
@@ -505,8 +532,10 @@ export function buildPluginPackJobPrompt(input) {
   const safeBrief = String(input.topicPrompt || 'Weekly brand showcase').replace(/<\/?brief>/gi, '');
   const includeArticle = Boolean(input.includeArticle);
   // Fix 41: a fresh public gallery template per design, opened in Chrome; never a copy of the owner's own designs.
-  const templateRule =
-    '2. For EACH design open `canva.com/templates` in Chrome (claude-in-chrome), pick a fresh gallery template that fits, and press "Customize this template" (one fresh gallery template per design), so it opens in the owner\'s Canva account; then use the Canva MCP connector: `edit-design` -> `export-design`. Never `copy-design` one of the owner\'s own designs (they are earlier batches, which AGENTS.md forbids), and never draw visuals with Python/PIL or `create-design`.';
+  const seriesBlock = input.seriesId && !input.coverOnly ? seriesPromptBlock(input.seriesKit ?? loadSeriesKit(brandId), input.seriesId) : '';
+  const templateRule = seriesBlock
+    ? '2. This is a weekly series post: use the Canva MCP connector `create-design-from-brand-template` with the series template named below (or `copy-design` when its ID starts with DA), then edit and `export-design`. Do not open the template gallery, and never draw visuals with Python/PIL or `create-design`.'
+    : '2. For EACH design open `canva.com/templates` in Chrome (claude-in-chrome), pick a fresh gallery template that fits, and press "Customize this template" (one fresh gallery template per design), so it opens in the owner\'s Canva account; then use the Canva MCP connector: `edit-design` -> `export-design`. Never `copy-design` one of the owner\'s own designs (they are earlier batches, which AGENTS.md forbids), and never draw visuals with Python/PIL or `create-design`.';
 
   if (input.coverOnly) {
     // Fix 42: an article cover is a cover-only job: one 16:9 export, no social post.
@@ -537,7 +566,7 @@ export function buildPluginPackJobPrompt(input) {
     `Website: ${input.website || 'N/A'} | CTA: ${input.cta || 'Learn more'}`,
     `Target Output Directory: ${input.packDir}`,
     input.referencePhotosDir ? `Reference Product Photos Folder: ${input.referencePhotosDir}` : '',
-    `Requested Count: ${count} posts (mix carousel, reel, feed)${includeArticle ? ' + 1 blog article with a Canva 16:9 cover page & 2-4 animated teaching visuals (GIF + PNG)' : ''}`,
+    seriesBlock ? 'Requested Count: 1 post, in the format of its series' : `Requested Count: ${count} posts (mix carousel, reel, feed)${includeArticle ? ' + 1 blog article with a Canva 16:9 cover page & 2-4 animated teaching visuals (GIF + PNG)' : ''}`,
     `Reels Audio Mode: ${input.reelAudioMode || 'manual_instagram_music'}`,
     `Forbidden / Banned Phrases: ${banned} | Max IG Hashtags: ${maxTags}`,
     '',
@@ -546,12 +575,18 @@ export function buildPluginPackJobPrompt(input) {
     safeBrief,
     '</brief>',
     '',
-    'Mandatory Path A Canva Plugin Rules (fresh gallery templates in Chrome + the Canva MCP connector):',
+    seriesBlock,
+    '',
+    seriesBlock
+      ? 'Mandatory Path A Canva Plugin Rules (the series template + the Canva MCP connector):'
+      : 'Mandatory Path A Canva Plugin Rules (fresh gallery templates in Chrome + the Canva MCP connector):',
     '1. Follow `AGENTS.md`, `brand-studio-plugin/skills/brand-studio/SKILL.md`, and `nerdit-plugin-json-generator/skills/nerdit-social-posts/references/canva-template-catalog.md`.',
     templateRule,
     '3. If the Canva MCP connector is unavailable, FAIL immediately with a clear error message instead of falling back to local Python/PIL rendering.',
-    '4. Log every Canva template ID (`DA...`) into `canva-template-catalog.md`, and set `"templateSource": "canva:<primaryId>"` plus each post\'s `"templateId"` in `social-pack.json`.',
-    '5. Keep single brand logo per frame, stacked footer with branches + website (`futurevisioncomputers.com` or `nerdit.in`, zero "ENROL AT" or "FREE", globe icon on website bar), light pages, and >= 22px sublines.',
+    seriesBlock
+      ? '4. Do not log the series template in `canva-template-catalog.md` and leave out "templateSource": series templates are used every week.'
+      : '4. Log every Canva template ID (`DA...`) into `canva-template-catalog.md`, and set `"templateSource": "canva:<primaryId>"` plus each post\'s `"templateId"` in `social-pack.json`.',
+    '5. Keep single brand logo per frame, stacked footer with branches + website (`futurevisioncomputers.com` or `nerdit.in`, zero "ENROL AT" or "FREE", globe icon on website bar), light pages, and >= 22px sublines. In a Reel or Story the logo and website stay inside the safe zone, above the bottom 280 px.',
     '6. Validate hooks and captions with `nerdit-plugin-json-generator/skills/nerdit-social-craft/scripts/` (`hookscore.py`, `fold.py`, `humanize.py`) so hooks pass >=50 with 0 AI-slop errors.',
     includeArticle
       ? '7. For the article: create 1 fresh 16:9 Canva Blog Cover (`./media/article-cover.png`, `templateId: "DA..."`) using `nerdit-article-illustrator` catalog rules, write 2-4 animated visual specs (motion.md styles journey, data, story, bands, plus chart; every number from the article) and record them with `python apps/cli-bridge/src/article_motion.py` (stdin `{"outDir":"<Target Output Directory>","markdown":"...","motions":[...]}`; it writes `./motion/*.gif` + `./motion/*.png` and prints `visualFiles`), and include `"article": {"title","kind","targetKeyword","secondaryKeywords","coverFile":"./media/article-cover.png","coverTemplateId":"DA...","visualFiles":[...as printed...],"markdown":"# ..."}'

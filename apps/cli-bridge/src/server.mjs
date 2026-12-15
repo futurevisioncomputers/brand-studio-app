@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DEFAULT_BRAND_API, WRITER_TOKEN_PATH, readWriterToken, runAllEnabledFromCli } from './nightly-articles.mjs';
+import { loadSeriesKit, seriesPromptBlock } from './seriesKit.mjs';
 import { makeCoverRoutine, makeDesignRoutine, makePcCall, startPcLink } from './pcLink.mjs';
 import { PC_HOURS_NOTE, insidePcHours, nextPcWindowStart } from './pcHours.mjs';
 import { createCanvaChecker, runCanvaMcpCheck } from './canvaCheck.mjs';
@@ -440,6 +441,8 @@ export function createCliBridgeServer(deps = {}) {
           });
           return;
         }
+        // Owner 2026-12-15: an unknown series, or one with no approved template, is refused before any job starts.
+        if (body.seriesId && !body.coverOnly) seriesPromptBlock(loadSeriesKit(body.brandId), body.seriesId);
         // Fix 53 part 5: check Canva first (fresh, no cache). Not connected: no job, no folder, no work; the
         // design waits for Canva. It never falls back to another maker and does not use fix 40's 45 minutes.
         if (!(await canvaConnected({ force: true }))) {
@@ -468,7 +471,7 @@ export function createCliBridgeServer(deps = {}) {
         };
         saveJobRecord(jobRecord);
 
-        const prompt = buildPluginPackJobPrompt({ ...body, packDir });
+        const prompt = buildPluginPackJobPrompt({ ...body, packDir, seriesKit: undefined });
         void runWorkspaceJob(provider, prompt, PATH_A_DEFAULT_TIMEOUT_MS, (progressStep) => {
           jobRecord = { ...jobRecord, step: progressStep, updatedAt: new Date().toISOString() };
           saveJobRecord(jobRecord);
