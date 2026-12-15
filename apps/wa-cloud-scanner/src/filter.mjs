@@ -60,6 +60,120 @@ export function classifyScannerContact(input, cfg) {
   return { allowed: true, label: 'enquiry' };
 }
 
+/**
+ * Classifies an unsaved phone number (`label: 'new'`) into `'enquiry' | 'marketing' | 'other'`
+ * based on shared address / course context vs marketing brochure/image content.
+ */
+export function classifyUnsavedChatCategory(input = {}) {
+  const hay = String(input.text || '').trim();
+  const hasAddressOrCourseEnq =
+    Boolean(input.adTitle) ||
+    /maps\.app\.goo\.gl|google\.com\/maps|goo\.gl\/maps|\[location\]|citylight|city\s*light|\bvesu\b|\bpal\b|canal\s*road|high\s*street|navmalnagam|raj\s*victoria|agrasen\s*bhavan|futurevisioncomputers|nerdit\.in|\b(?:address|location|branch|centre|center|direction|directions|timing|timings|batch|course|courses|fees|fee|admission|syllabus|curriculum|demo\s*class|certificate|placement|internship|enquir(?:y|e))\b/i.test(
+      hay,
+    );
+  if (hasAddressOrCourseEnq || input.prevLabel === 'enquiry') return 'enquiry';
+
+  const media = String(input.mediaType || '').toLowerCase();
+  const hasMarketingOrImage =
+    media === 'image' ||
+    media === 'document' ||
+    media === 'video' ||
+    /^\[(?:photo|image|video|document)\b/i.test(hay) ||
+    /\b(?:brochure|catalog(?:ue)?|pamphlet|flyer|poster|leaflets?|promotional|promo\s*code|advertisement|marketing|festival\s*(?:offer|sale)|special\s*offer|limited\s*(?:period\s*)?offer|flat\s*\d+\s*%|discount\s*up\s*to|diwali\s*offer|new\s*collection|wholesale|franchise|dealership|bulk\s*sms|loan\s*offer|credit\s*card|insurance|real\s*estate|property)\b/i.test(
+      hay,
+    );
+  if (hasMarketingOrImage || input.prevLabel === 'marketing') return 'marketing';
+
+  return 'other';
+}
+
+function normalizeFollowUpCompare(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function scoreFollowUpTemplateMatch(msgText, tplText) {
+  const normTpl = normalizeFollowUpCompare(tplText);
+  if (normTpl.length < 18) return 0;
+  const normMsg = normalizeFollowUpCompare(msgText);
+  if (!normMsg) return 0;
+  const coreA = normTpl.slice(0, 56).trim();
+  const coreB = normTpl.length > 75 ? normTpl.slice(24, 76).trim() : '';
+  if (coreA.length >= 22 && normMsg.includes(coreA)) return 1.0;
+  if (coreB.length >= 22 && normMsg.includes(coreB)) return 0.95;
+  const tplWords = Array.from(new Set(normTpl.split(' ').filter((w) => w.length >= 4)));
+  const msgSet = new Set(normMsg.split(' ').filter((w) => w.length >= 4));
+  if (tplWords.length >= 6 && msgSet.size > 0) {
+    let hits = 0;
+    for (const w of tplWords) if (msgSet.has(w)) hits += 1;
+    const union = new Set([...tplWords, ...msgSet]).size;
+    const jaccard = union > 0 ? hits / union : 0;
+    const recall = hits / tplWords.length;
+    if (recall >= 0.78 && jaccard >= 0.55) return recall * 0.9;
+  }
+  return 0;
+}
+
+/**
+ * Checks a message against follow-up templates & address sharing:
+ * returns `1` (Brochure / address only), `2`, `3`, `4`, or `null` if unmatched.
+ */
+export function detectFollowUpStepFromText(text, templates) {
+  const msg = String(text || '').trim();
+  if (!msg) return null;
+
+  const tplCandidates = [
+    [4, scoreFollowUpTemplateMatch(msg, templates?.followUp4)],
+    [3, scoreFollowUpTemplateMatch(msg, templates?.followUp3)],
+    [2, scoreFollowUpTemplateMatch(msg, templates?.followUp2)],
+    [1, scoreFollowUpTemplateMatch(msg, templates?.brochure)],
+  ];
+  tplCandidates.sort((a, b) => b[1] - a[1]);
+  if (tplCandidates[0][1] >= 0.7) {
+    return tplCandidates[0][0];
+  }
+
+  if (
+    /\b(?:final\s*follow[\s-]*up|last\s*follow[\s-]*up|decided\s*to\s*join\s*the\s*course|still\s*like\s*batch\s*timings)\b/i.test(
+      msg,
+    ) ||
+    (/\bfriendly\s*reminder\b/i.test(msg) && /\b(?:course|enquir)\b/i.test(msg))
+  ) {
+    return 4;
+  }
+
+  if (
+    /\b(?:facing\s*any\s*difficulty\s*in\s*joining|3rd\s*follow[\s-]*up|third\s*follow[\s-]*up|seats\s*are\s*filling\s*fast|help\s*with\s*the\s*enrollment)\b/i.test(
+      msg,
+    )
+  ) {
+    return 3;
+  }
+
+  if (
+    /\b(?:update\s*regarding\s*joining|2nd\s*follow[\s-]*up|second\s*follow[\s-]*up|did\s*you\s*get\s*a\s*chance\s*to\s*check\s*our\s*brochure)\b/i.test(
+      msg,
+    ) ||
+    (/\bjust\s*following\s*up\b/i.test(msg) && /\b(?:brochure|batch|course)\b/i.test(msg))
+  ) {
+    return 2;
+  }
+
+  if (
+    /maps\.app\.goo\.gl|google\.com\/maps|goo\.gl\/maps|\[location\]|citylight\s*center|pal\s*adajan\s*center|vesu\s*center|navmalnagam|raj\s*victoria|high\s*street\s*,?\s*canal\s*road|\b(?:centre\s*addresses?|course\s*brochure)\b/i.test(
+      msg,
+    )
+  ) {
+    return 1;
+  }
+
+  return null;
+}
+
 /** Extracts text, click-to-WhatsApp ad context, and optional media descriptor from a Baileys message payload. */
 export function extractBaileysMessageText(message) {
   const m = normalizeMessageContent(message);
@@ -78,7 +192,9 @@ export function extractBaileysMessageText(message) {
     m.pollCreationMessage?.name ||
     m.pollCreationMessageV3?.name ||
     m.contactMessage?.displayName ||
-    m.locationMessage?.name ||
+    (m.locationMessage
+      ? `[location] ${[m.locationMessage.name, m.locationMessage.address].filter(Boolean).join(', ') || 'Shared location'}`
+      : null) ||
     (m.documentMessage?.fileName ? `[document] ${m.documentMessage.fileName}` : null) ||
     (m.imageMessage ? '[photo]' : null) ||
     (m.videoMessage ? '[video]' : null) ||

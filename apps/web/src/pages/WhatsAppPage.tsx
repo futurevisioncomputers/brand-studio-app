@@ -86,7 +86,20 @@ export default function WhatsAppPage() {
   const [selectedChatId, setSelectedChatId] = useState<string>('');
   const [messages, setMessages] = useState<WhatsAppMessage[]>([]);
   const [threadFilter, setThreadFilter] = useState<
-    'all' | 'unsaved' | 'saved_enq' | 'step_1' | 'step_2' | 'step_3' | 'step_4' | 'unanswered' | 'converted' | 'drafts' | 'done'
+    | 'all'
+    | 'unsaved'
+    | 'unsaved_enquiry'
+    | 'marketing'
+    | 'other'
+    | 'saved_enq'
+    | 'step_1'
+    | 'step_2'
+    | 'step_3'
+    | 'step_4'
+    | 'unanswered'
+    | 'converted'
+    | 'drafts'
+    | 'done'
   >('all');
   const [searchText, setSearchText] = useState('');
   const [replyText, setReplyText] = useState('');
@@ -153,8 +166,10 @@ export default function WhatsAppPage() {
               ...(patch.customerType ? { customerType: patch.customerType as WhatsAppThread['customerType'] } : {}),
               ...(patch.status ? { status: patch.status } : {}),
               ...(typeof patch.isSavedEnq === 'boolean'
-                ? { isSavedEnq: patch.isSavedEnq, label: patch.isSavedEnq ? 'enquiry' : 'new' }
-                : {}),
+                ? { isSavedEnq: patch.isSavedEnq, label: patch.isSavedEnq ? 'enquiry' : patch.label || 'new' }
+                : patch.label
+                  ? { label: patch.label, manualCategory: true }
+                  : {}),
               ...(patch.followUpStep ? { followUpStep: patch.followUpStep } : {}),
             }
           : t,
@@ -277,11 +292,14 @@ export default function WhatsAppPage() {
   const visibleThreads = accountScopedThreads.filter((t) => {
     const info = resolveThreadFollowUpInfo(t);
     if (threadFilter === 'unsaved' && !info.isUnsaved) return false;
+    if (threadFilter === 'unsaved_enquiry' && !(info.isUnsaved && info.category === 'enquiry')) return false;
+    if (threadFilter === 'marketing' && !(info.isUnsaved && info.category === 'marketing')) return false;
+    if (threadFilter === 'other' && !(info.isUnsaved && info.category === 'other')) return false;
     if (threadFilter === 'saved_enq' && !info.isSavedEnq) return false;
-    if (threadFilter === 'step_1' && (info.isUnsaved || info.step !== 1)) return false;
-    if (threadFilter === 'step_2' && (!info.isSavedEnq || info.step !== 2)) return false;
-    if (threadFilter === 'step_3' && (!info.isSavedEnq || info.step !== 3)) return false;
-    if (threadFilter === 'step_4' && (!info.isSavedEnq || info.step !== 4)) return false;
+    if (threadFilter === 'step_1' && !(info.category === 'enquiry' && info.step === 1 && (t.stage === 'followup_1' || !info.isUnsaved))) return false;
+    if (threadFilter === 'step_2' && !(info.category === 'enquiry' && info.step === 2)) return false;
+    if (threadFilter === 'step_3' && !(info.category === 'enquiry' && info.step === 3)) return false;
+    if (threadFilter === 'step_4' && !(info.category === 'enquiry' && info.step === 4)) return false;
     if (threadFilter === 'unanswered' && t.lastMessageBy !== 'customer') return false;
     if (threadFilter === 'converted' && t.stage !== 'converted') return false;
     if (threadFilter === 'drafts' && !(t.draftsWaiting > 0)) return false;
@@ -297,22 +315,34 @@ export default function WhatsAppPage() {
 
   const stepCounts = {
     unsaved: accountScopedThreads.filter((t) => resolveThreadFollowUpInfo(t).isUnsaved).length,
+    unsavedEnquiry: accountScopedThreads.filter((t) => {
+      const i = resolveThreadFollowUpInfo(t);
+      return i.isUnsaved && i.category === 'enquiry';
+    }).length,
+    marketing: accountScopedThreads.filter((t) => {
+      const i = resolveThreadFollowUpInfo(t);
+      return i.isUnsaved && i.category === 'marketing';
+    }).length,
+    other: accountScopedThreads.filter((t) => {
+      const i = resolveThreadFollowUpInfo(t);
+      return i.isUnsaved && i.category === 'other';
+    }).length,
     savedEnq: accountScopedThreads.filter((t) => resolveThreadFollowUpInfo(t).isSavedEnq).length,
     step1: accountScopedThreads.filter((t) => {
       const i = resolveThreadFollowUpInfo(t);
-      return !i.isUnsaved && i.step === 1 && t.stage !== 'converted' && t.stage !== 'closed';
+      return i.category === 'enquiry' && i.step === 1 && (t.stage === 'followup_1' || !i.isUnsaved) && t.stage !== 'converted' && t.stage !== 'closed';
     }).length,
     step2: accountScopedThreads.filter((t) => {
       const i = resolveThreadFollowUpInfo(t);
-      return i.isSavedEnq && i.step === 2 && t.stage !== 'converted' && t.stage !== 'closed';
+      return i.category === 'enquiry' && i.step === 2 && t.stage !== 'converted' && t.stage !== 'closed';
     }).length,
     step3: accountScopedThreads.filter((t) => {
       const i = resolveThreadFollowUpInfo(t);
-      return i.isSavedEnq && i.step === 3 && t.stage !== 'converted' && t.stage !== 'closed';
+      return i.category === 'enquiry' && i.step === 3 && t.stage !== 'converted' && t.stage !== 'closed';
     }).length,
     step4: accountScopedThreads.filter((t) => {
       const i = resolveThreadFollowUpInfo(t);
-      return i.isSavedEnq && i.step === 4 && t.stage !== 'converted' && t.stage !== 'closed';
+      return i.category === 'enquiry' && i.step === 4 && t.stage !== 'converted' && t.stage !== 'closed';
     }).length,
   };
 
@@ -327,7 +357,15 @@ export default function WhatsAppPage() {
       return [
         t.customerName,
         t.phone,
-        info.isUnsaved ? 'Unsaved (Save as ENQ)' : info.isSavedEnq ? 'Saved ENQ' : 'Student',
+        info.isUnsaved
+          ? info.category === 'marketing'
+            ? 'Unsaved (Marketing)'
+            : info.category === 'other'
+              ? 'Unsaved (Other)'
+              : 'Unsaved (Enquiry)'
+          : info.isSavedEnq
+            ? 'Saved ENQ'
+            : 'Student',
         `Step ${info.step}`,
         t.stage || '',
         formatIstDateTime(t.lastMessageAt),
@@ -561,7 +599,10 @@ export default function WhatsAppPage() {
           <div className="flex flex-wrap gap-1.5">
             {([
               ['all', `All (${accountScopedThreads.length})`],
-              ['unsaved', `Unsaved · Save ENQ (${stepCounts.unsaved})`],
+              ['unsaved', `All Unsaved (${stepCounts.unsaved})`],
+              ['unsaved_enquiry', `Unsaved · Enquiry (${stepCounts.unsavedEnquiry})`],
+              ['marketing', `Marketing (${stepCounts.marketing})`],
+              ['other', `Other (${stepCounts.other})`],
               ['saved_enq', `Saved ENQ (${stepCounts.savedEnq})`],
               ['step_1', `1 · Brochure (${stepCounts.step1})`],
               ['step_2', `2 · 2nd Follow-Up (${stepCounts.step2})`],
@@ -623,13 +664,25 @@ export default function WhatsAppPage() {
                               active
                                 ? 'bg-white/20 text-white'
                                 : info.isUnsaved
-                                  ? 'bg-amber-100 text-amber-900'
+                                  ? info.category === 'marketing'
+                                    ? 'bg-purple-100 text-purple-900'
+                                    : info.category === 'other'
+                                      ? 'bg-slate-200 text-slate-800'
+                                      : 'bg-amber-100 text-amber-900'
                                   : info.isSavedEnq
                                     ? 'bg-indigo-100 text-indigo-900'
                                     : 'bg-teal-100 text-teal-900'
                             }`}
                           >
-                            {info.isUnsaved ? 'Unsaved · Brochure' : info.isSavedEnq ? `ENQ · S${info.step}` : 'Student'}
+                            {info.isUnsaved
+                              ? info.category === 'marketing'
+                                ? 'Marketing'
+                                : info.category === 'other'
+                                  ? 'Other'
+                                  : 'Unsaved · Enquiry'
+                              : info.isSavedEnq
+                                ? `ENQ · S${info.step}`
+                                : 'Student'}
                           </span>
                         </div>
                         {secondary && (
@@ -710,20 +763,41 @@ export default function WhatsAppPage() {
                     return (
                       <>
                         {info.isUnsaved ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void patchThreadAndSync(selectedThread.id, {
-                                isSavedEnq: true,
-                                followUpStep: 1,
-                                stage: 'followup_1',
-                              })
-                            }
-                            className="inline-flex items-center gap-1 rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold text-slate-950 hover:bg-amber-300"
-                            title="Mark once you save this number in phonebook as ENQ"
-                          >
-                            <UserCheck className="h-3.5 w-3.5" /> Saved as ENQ?
-                          </button>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <div className="flex items-center gap-0.5 rounded-lg bg-white/10 p-0.5">
+                              {(['enquiry', 'marketing', 'other'] as const).map((cat) => (
+                                <button
+                                  key={cat}
+                                  type="button"
+                                  onClick={() =>
+                                    void patchThreadAndSync(selectedThread.id, {
+                                      label: cat,
+                                      manualCategory: true,
+                                    })
+                                  }
+                                  className={`rounded px-2 py-0.5 text-[10px] font-extrabold capitalize ${
+                                    info.category === cat ? 'bg-white text-[#075e54]' : 'text-white/85 hover:bg-white/15'
+                                  }`}
+                                >
+                                  {cat}
+                                </button>
+                              ))}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void patchThreadAndSync(selectedThread.id, {
+                                  isSavedEnq: true,
+                                  followUpStep: 1,
+                                  stage: 'followup_1',
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold text-slate-950 hover:bg-amber-300"
+                              title="Mark once you save this number in phonebook as ENQ"
+                            >
+                              <UserCheck className="h-3.5 w-3.5" /> Saved as ENQ?
+                            </button>
+                          </div>
                         ) : (
                           <div className="flex items-center gap-1 rounded-lg bg-white/10 p-0.5">
                             {([1, 2, 3, 4] as const).map((s) => (

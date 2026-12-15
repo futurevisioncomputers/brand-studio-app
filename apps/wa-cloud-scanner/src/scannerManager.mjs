@@ -16,7 +16,13 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { getDownloadURL, getStorage } from 'firebase-admin/storage';
 import pino from 'pino';
 import QRCode from 'qrcode';
-import { classifyScannerContact, extractBaileysMessageText, normalizePhoneDigits } from './filter.mjs';
+import {
+  classifyScannerContact,
+  classifyUnsavedChatCategory,
+  detectFollowUpStepFromText,
+  extractBaileysMessageText,
+  normalizePhoneDigits,
+} from './filter.mjs';
 import { clearFirestoreAuthState, isAuthRegistered, useFirestoreAuthState } from './firestoreAuth.mjs';
 
 const skipJid = (jid) => !jid || isJidBroadcast(jid) || isJidStatusBroadcast(jid) || isJidNewsletter(jid);
@@ -24,6 +30,163 @@ const skipJid = (jid) => !jid || isJidBroadcast(jid) || isJidStatusBroadcast(jid
 export function chatDocIdFor(accountId, customerDocId) {
   const cleanAcc = String(accountId || 'default').trim() || 'default';
   return cleanAcc === 'default' ? customerDocId : `${cleanAcc}__${customerDocId}`;
+}
+
+function isPlaceholderContactName(name, digits = '') {
+  const clean = String(name || '').trim();
+  if (!clean) return true;
+  if (clean.startsWith('WhatsApp User ')) return true;
+  if (digits && (clean === digits || clean === `+${digits}`)) return true;
+  return /^\+?[\d\s\-()]{5,}$/.test(clean);
+}
+
+function isReasonableContactName(name) {
+  return !isPlaceholderContactName(name);
+}
+
+/**
+ * Updates placeholder customer names (`+91...` / `WhatsApp User ...`) and saved ENQ classifications
+ * across all matching `brands/{brandId}/waChats` docs for `accountId` using a single collection read
+ * plus chunked Firestore batches (`<=400` ops) instead of per-document round-trips.
+ */
+export async function backfillBrandChatNames({
+  db,
+  brandId,
+  accountId = 'default',
+  savedNames = new Map(),
+  displayNames = new Map(),
+  lidMap = new Map(),
+  filterCfg,
+  targetJids = null,
+}) {
+  const byJid = new Map();
+  const byDigits = new Map();
+  const recordEntry = (jid, name, isSaved) => {
+    const clean = String(name || '').trim();
+    if (!isReasonableContactName(clean) || !jid || isJidGroup(jid) || skipJid(jid)) return;
+    const norm = jidNormalizedUser(jid);
+    const resolved = isLidUser(norm) ? lidMap.get(norm) || norm : norm;
+    for (const candidate of new Set([norm, resolved])) {
+      const prev = byJid.get(candidate) || { saved: '', disp: '' };
+      if (isSaved && !prev.saved) prev.saved = clean;
+      if (!isSaved && !prev.disp) prev.disp = clean;
+      byJid.set(candidate, prev);
+      const digits = normalizePhoneDigits(candidate.split('@')[0] || '');
+      if (digits) {
+        const prevD = byDigits.get(digits) || { saved: '', disp: '' };
+        if (isSaved && !prevD.saved) prevD.saved = clean;
+        if (!isSaved && !prevD.disp) prevD.disp = clean;
+        byDigits.set(digits, prevD);
+      }
+    }
+  };
+  for (const [jid, name] of savedNames.entries()) recordEntry(jid, name, true);
+  for (const [jid, name] of displayNames.entries()) recordEntry(jid, name, false);
+  if (byJid.size === 0 && byDigits.size === 0) return 0;
+
+  const cleanAcc = String(accountId || 'default').trim() || 'default';
+  const buildUpdatePatch = (data) => {
+    const digits = normalizePhoneDigits(data?.phone || '');
+    const chatJid = data?.chatJid ? jidNormalizedUser(String(data.chatJid)) : '';
+    const mappedJid = chatJid && isLidUser(chatJid) ? lidMap.get(chatJid) || chatJid : chatJid;
+    const hit =
+      (chatJid ? byJid.get(chatJid) : null) ||
+      (mappedJid ? byJid.get(mappedJid) : null) ||
+      (digits ? byJid.get(`${digits}@s.whatsapp.net`) : null) ||
+      (digits ? byDigits.get(digits) : null);
+    if (!hit) return null;
+
+    const saved = hit.saved;
+    const disp = hit.disp;
+    const curName = String(data?.customerName || '').trim();
+    const curPush = String(data?.pushName || '').trim();
+    const curIsPlaceholder = isPlaceholderContactName(curName, digits);
+
+    const patch = {};
+    if (saved) {
+      const cls = classifyScannerContact({ savedName: saved, phone: digits, isGroup: false }, filterCfg);
+      if (curIsPlaceholder || (cls.allowed && (!data?.isSavedEnq || curName !== saved))) {
+        if (curName !== saved) patch.customerName = saved;
+        if (cls.allowed) {
+          patch.label = cls.label;
+          patch.isSavedEnq = cls.label === 'enquiry';
+        }
+      }
+    } else if (disp && curIsPlaceholder) {
+      patch.customerName = disp;
+    }
+
+    if (disp && curPush !== disp) {
+      patch.pushName = disp.slice(0, 100);
+    }
+
+    if (Object.keys(patch).length === 0) return null;
+    patch.updatedAt = new Date().toISOString();
+    return patch;
+  };
+
+  // Targeted fast path for small incremental `contacts.upsert` / `chats.upsert` bursts.
+  if (Array.isArray(targetJids) && targetJids.length > 0 && targetJids.length <= 40) {
+    const seenDocs = new Set();
+    let updated = 0;
+    for (const jid of targetJids) {
+      if (!jid || isJidGroup(jid) || skipJid(jid)) continue;
+      const norm = jidNormalizedUser(jid);
+      const resolved = isLidUser(norm) ? lidMap.get(norm) || norm : norm;
+      const digits = normalizePhoneDigits(resolved.split('@')[0] || '');
+      if (!digits) continue;
+      const key = isLidUser(resolved) ? `lid_${digits}` : digits;
+      const storedId = chatDocIdFor(cleanAcc, key);
+      if (seenDocs.has(storedId)) continue;
+      seenDocs.add(storedId);
+      const ref = db.doc(`brands/${brandId}/waChats/${storedId}`);
+      const snap = await ref.get().catch(() => null);
+      if (!snap?.exists) continue;
+      const patch = buildUpdatePatch(snap.data());
+      if (!patch) continue;
+      if (typeof ref.update === 'function') {
+        await ref.update(patch).catch(() => {});
+      } else {
+        await ref.set(patch, { merge: true }).catch(() => {});
+      }
+      updated += 1;
+    }
+    return updated;
+  }
+
+  // Full backfill path: 1 collection read + chunked batches (<=400 writes) for all threads of `accountId`.
+  const col = db.collection(`brands/${brandId}/waChats`);
+  const snap = await col.get();
+  const pending = [];
+  for (const docSnap of snap.docs || []) {
+    const data = typeof docSnap.data === 'function' ? docSnap.data() : docSnap.data;
+    if (!data) continue;
+    const docAcc = String(data.accountId || (String(docSnap.id).includes('__') ? String(docSnap.id).split('__')[0] : 'default')).trim() || 'default';
+    if (docAcc !== cleanAcc) continue;
+    const patch = buildUpdatePatch({
+      ...data,
+      phone: data.phone || String(docSnap.id).replace(/^[^_]+__/, '').replace(/^lid_/, ''),
+    });
+    if (patch) {
+      pending.push({ ref: docSnap.ref || db.doc(`brands/${brandId}/waChats/${docSnap.id}`), patch });
+    }
+  }
+  if (pending.length === 0) return 0;
+
+  if (typeof db.batch === 'function') {
+    for (let i = 0; i < pending.length; i += 400) {
+      const batch = db.batch();
+      for (const item of pending.slice(i, i + 400)) {
+        batch.update(item.ref, item.patch);
+      }
+      await batch.commit();
+    }
+  } else {
+    for (const item of pending) {
+      await item.ref.set(item.patch, { merge: true }).catch(() => {});
+    }
+  }
+  return pending.length;
 }
 
 /**
@@ -105,16 +268,8 @@ export async function persistScannedMessageToBrand({
   const cleanPush = String(pushName || displayName || '').trim();
   const candidateName = String(effectiveSavedName || displayName || pushName || customerName || '').trim();
   const prevName = String(prev?.customerName || '').trim();
-  const prevNameIsPlaceholder =
-    !prevName ||
-    prevName === formattedPhone ||
-    prevName === digits ||
-    prevName.startsWith('WhatsApp User ');
-  const candidateIsPlaceholder =
-    !candidateName ||
-    candidateName === formattedPhone ||
-    candidateName === digits ||
-    candidateName.startsWith('WhatsApp User ');
+  const prevNameIsPlaceholder = isPlaceholderContactName(prevName, digits);
+  const candidateIsPlaceholder = isPlaceholderContactName(candidateName, digits);
   const resolvedName =
     effectiveSavedName
       ? effectiveSavedName
@@ -125,23 +280,43 @@ export async function persistScannedMessageToBrand({
           : candidateName || formattedPhone;
 
   const isSavedEnq = check.label === 'enquiry' || Boolean(prev?.isSavedEnq && check.label !== 'student');
+  const effectiveLabel =
+    check.label !== 'new'
+      ? check.label
+      : isSavedEnq
+        ? 'enquiry'
+        : prev?.manualCategory && ['enquiry', 'marketing', 'other'].includes(String(prev.label || ''))
+          ? String(prev.label)
+          : classifyUnsavedChatCategory({
+              text,
+              mediaType,
+              adTitle,
+              prevLabel: prev?.label,
+            });
   const customerType =
     prev?.customerType ||
     (check.label === 'student' ? 'student' : 'new_enquiry');
 
   const curStaffReplies = Number(prev?.staffReplyCount || 0) + (!msgExists && fromMe ? 1 : 0);
+  const msgMatchedStep = detectFollowUpStepFromText(text, filterCfg?.followUpTemplates);
+  const prevMatchedStep = Number(prev?.matchedFollowUpStep || 0);
+  const bestMatchedStep =
+    msgMatchedStep && msgMatchedStep > prevMatchedStep ? msgMatchedStep : prevMatchedStep > 0 ? prevMatchedStep : null;
+
   const derivedStep =
-    check.label === 'new' && !isSavedEnq
-      ? 1
-      : prev?.followUpStep && [1, 2, 3, 4].includes(Number(prev.followUpStep))
-        ? Number(prev.followUpStep)
-        : curStaffReplies <= 0
-          ? 1
-          : curStaffReplies === 1
-            ? 2
-            : curStaffReplies === 2
-              ? 3
-              : 4;
+    bestMatchedStep !== null
+      ? bestMatchedStep
+      : !isSavedEnq && effectiveLabel !== 'student'
+        ? 1
+        : prev?.followUpStep && [1, 2, 3, 4].includes(Number(prev.followUpStep))
+          ? Number(prev.followUpStep)
+          : curStaffReplies <= 0
+            ? 1
+            : curStaffReplies === 1
+              ? 2
+              : curStaffReplies === 2
+                ? 3
+                : 4;
 
   const topicHay = `${text || ''} ${adTitle || ''}`.toLowerCase();
   const topicHits = [];
@@ -167,9 +342,10 @@ export async function persistScannedMessageToBrand({
     ...(cleanPush && cleanPush !== formattedPhone && !cleanPush.startsWith('WhatsApp User ')
       ? { pushName: cleanPush.slice(0, 100) }
       : {}),
-    label: check.label,
+    label: effectiveLabel,
     isSavedEnq,
     followUpStep: derivedStep,
+    ...(bestMatchedStep !== null ? { matchedFollowUpStep: bestMatchedStep } : {}),
     ...(!msgExists && fromMe ? { staffReplyCount: FieldValue.increment(1) } : prev?.staffReplyCount === undefined ? { staffReplyCount: 0 } : {}),
     ...(mergedKeywords.length > 0 ? { matchedKeywords: mergedKeywords } : {}),
     customerType,
@@ -177,23 +353,33 @@ export async function persistScannedMessageToBrand({
     updatedAt: new Date().toISOString(),
   };
 
+  if (bestMatchedStep !== null && prev?.stage !== 'converted' && prev?.stage !== 'closed') {
+    patch.stage = `followup_${bestMatchedStep}`;
+  }
+
   if (isNewer) {
     patch.lastText = String(text || '').slice(0, 200);
     patch.lastMessageBy = fromMe ? 'staff' : 'customer';
     patch.lastMessageAt = tsIso;
     if (fromMe) {
       patch.lastStaffAt = tsIso;
-      if (!prev?.stage || prev.stage === 'unanswered') patch.stage = 'quoted';
+      if (bestMatchedStep !== null && prev?.stage !== 'converted' && prev?.stage !== 'closed') {
+        patch.stage = `followup_${bestMatchedStep}`;
+      } else if (!prev?.stage || prev.stage === 'unanswered') {
+        patch.stage = 'quoted';
+      }
     } else {
       patch.lastCustomerAt = tsIso;
-      patch.stage = prev?.customerType === 'student' ? 'student_active' : 'unanswered';
+      if (bestMatchedStep === null && !prev?.stage?.startsWith('followup_')) {
+        patch.stage = prev?.customerType === 'student' ? 'student_active' : 'unanswered';
+      }
       patch.unread = FieldValue.increment(1);
     }
     patch.status = 'open';
   }
 
   await chatRef.set(patch, { merge: true });
-  return { stored: true, label: check.label, phone: digits || customerKey, docId: storedDocId };
+  return { stored: true, label: effectiveLabel, phone: digits || customerKey, docId: storedDocId };
 }
 
 class BrandScannerSession {
@@ -221,6 +407,8 @@ class BrandScannerSession {
     this.syncedChatsSet = new Set();
     this.lastFilterRefreshAt = 0;
     this.lastSessionWriteAt = 0;
+    this.lastEventAt = 0;
+    this.credsSaveQueue = Promise.resolve();
     this.logger = pino({ level: process.env.LOG_LEVEL || 'warn' });
   }
 
@@ -253,16 +441,33 @@ class BrandScannerSession {
     return isJidGroup(jid) ? jid : jidNormalizedUser(jid);
   }
 
+  absorbPushNameFromKey(key, pushName) {
+    const clean = String(pushName || '').trim();
+    if (!isReasonableContactName(clean)) return;
+    const rawJid = key?.remoteJid ? jidNormalizedUser(key.remoteJid) : '';
+    const alt = key?.remoteJidAlt || key?.senderPn || '';
+    const altJid = alt && isPnUser(alt) ? jidNormalizedUser(alt) : '';
+    if (rawJid && isLidUser(rawJid) && altJid) {
+      this.rememberLid(rawJid, altJid);
+    }
+    if (altJid) this.displayNames.set(altJid, clean);
+    if (rawJid) {
+      const mapped = isLidUser(rawJid) ? this.lidMap.get(rawJid) || rawJid : rawJid;
+      this.displayNames.set(mapped, clean);
+      this.displayNames.set(rawJid, clean);
+    }
+  }
+
   absorbContact(c) {
     if (!c?.id) return;
     const lid = c.lid ? jidNormalizedUser(c.lid) : isLidUser(c.id) ? jidNormalizedUser(c.id) : null;
     const pn = c.phoneNumber ? jidNormalizedUser(c.phoneNumber) : isPnUser(c.id) ? jidNormalizedUser(c.id) : null;
     if (lid && pn) this.rememberLid(lid, pn);
     const jids = Array.from(new Set([jidNormalizedUser(c.id), pn, lid].filter(Boolean)));
-    const pub = c.verifiedName || c.notify || '';
+    const pub = c.verifiedName || c.notify || c.pushName || '';
     for (const jid of jids) {
-      if (c.name) this.savedNames.set(jid, String(c.name));
-      if (pub) this.displayNames.set(jid, String(pub));
+      if (c.name && isReasonableContactName(c.name)) this.savedNames.set(jid, String(c.name).trim());
+      if (pub && isReasonableContactName(pub)) this.displayNames.set(jid, String(pub).trim());
     }
   }
 
@@ -273,47 +478,29 @@ class BrandScannerSession {
       ? (c.pnJid && isPnUser(c.pnJid) ? jidNormalizedUser(c.pnJid) : this.lidMap.get(jidNormalizedUser(c.id)) || jidNormalizedUser(c.id))
       : jidNormalizedUser(c.id);
     const jids = Array.from(new Set([jidNormalizedUser(c.id), primaryJid, c.pnJid ? jidNormalizedUser(c.pnJid) : null, c.lidJid ? jidNormalizedUser(c.lidJid) : null].filter(Boolean)));
-    if (c.name) {
+    const chatTitle = String(c.name || c.conversationName || '').trim();
+    if (isReasonableContactName(chatTitle)) {
       for (const jid of jids) {
-        if (/enq/i.test(String(c.name))) {
-          this.savedNames.set(jid, String(c.name));
+        if (/enq/i.test(chatTitle)) {
+          this.savedNames.set(jid, chatTitle);
         } else {
-          this.displayNames.set(jid, String(c.name));
+          this.displayNames.set(jid, chatTitle);
         }
       }
     }
   }
 
-  async backfillChatNamesFromMap(jids) {
-    const seenDocs = new Set();
-    for (const jid of jids) {
-      if (!jid || isJidGroup(jid) || skipJid(jid)) continue;
-      const resolvedJid = isLidUser(jid) ? this.lidMap.get(jidNormalizedUser(jid)) || jid : jid;
-      const saved = this.savedNames.get(resolvedJid) || this.savedNames.get(jid);
-      const disp = this.displayNames.get(resolvedJid) || this.displayNames.get(jid);
-      const name = saved || disp;
-      if (!name) continue;
-      const digits = normalizePhoneDigits((resolvedJid.split('@')[0] || ''));
-      if (!digits) continue;
-      const key = isLidUser(resolvedJid) ? `lid_${digits}` : digits;
-      const storedId = chatDocIdFor(this.accountId, key);
-      if (seenDocs.has(storedId)) continue;
-      seenDocs.add(storedId);
-      const ref = this.db.doc(`brands/${this.brandId}/waChats/${storedId}`);
-      const snap = await ref.get().catch(() => null);
-      if (snap?.exists) {
-        const curName = String(snap.data()?.customerName || '');
-        const formatted = `+${digits}`;
-        if (!curName || curName === formatted || curName === digits || curName.startsWith('WhatsApp User ')) {
-          await ref
-            .update({
-              customerName: name,
-              ...(saved ? { label: 'enquiry', isSavedEnq: /enq/i.test(saved) } : { pushName: name }),
-            })
-            .catch(() => {});
-        }
-      }
-    }
+  async backfillChatNamesFromMap(jids = null) {
+    return backfillBrandChatNames({
+      db: this.db,
+      brandId: this.brandId,
+      accountId: this.accountId,
+      savedNames: this.savedNames,
+      displayNames: this.displayNames,
+      lidMap: this.lidMap,
+      filterCfg: this.filterCfg,
+      targetJids: jids,
+    });
   }
 
   async refreshBrandFilter(force = false) {
@@ -327,6 +514,7 @@ class BrandScannerSession {
       personalFilter: wa.personalFilter !== false,
       businessMarkers: wa.businessMarkers,
       blockedPhones: wa.blockedPhones ?? [],
+      followUpTemplates: wa.followUpTemplates || {},
     };
     const mpc = Number(wa.messagesPerChat || 10);
     this.messagesPerChat = [1, 5, 10, 20].includes(mpc) ? mpc : 10;
@@ -466,7 +654,7 @@ class BrandScannerSession {
       (normLid ? this.savedNames.get(normLid) : undefined) ??
       '';
     if (!key.fromMe && msg.pushName) {
-      this.displayNames.set(chatJid, String(msg.pushName));
+      this.absorbPushNameFromKey(key, msg.pushName);
     }
     const pushOrDisplay =
       this.displayNames.get(chatJid) ||
@@ -519,6 +707,12 @@ class BrandScannerSession {
     }
 
     const beforeCount = this.syncedCount;
+    if (this.state === 'starting' || this.state === 'connecting' || this.state === 'reconnecting') {
+      for (let i = 0; i < 20; i += 1) {
+        if (this.state !== 'starting' && this.state !== 'connecting' && this.state !== 'reconnecting') break;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
     let isLinked = this.state === 'open';
     if (!this.sock && (this.state === 'idle' || this.state === 'disconnected')) {
       const registered = await isAuthRegistered(this.db, this.brandId, this.accountId);
@@ -528,31 +722,47 @@ class BrandScannerSession {
       }
     }
     if (this.sock && this.state === 'open') {
-      isLinked = true;
-      await this.sock
-        .resyncAppState(['critical_block', 'critical_unblock_low', 'regular_high', 'regular_low', 'regular'], false)
-        .catch(() => {});
-      // Request deeper per-chat history up to selected `messagesPerChat` for recent threads when supported.
-      if (this.messagesPerChat > 1 && this.chatAnchors.size > 0 && typeof this.sock.fetchMessageHistory === 'function') {
+      let resyncFailed = false;
+      try {
+        await Promise.race([
+          this.sock.resyncAppState(['critical_block', 'critical_unblock_low', 'regular_high', 'regular_low', 'regular'], false),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('resync timeout')), 8000)),
+        ]);
+      } catch (err) {
+        if (/closed|end|timeout/i.test(err instanceof Error ? err.message : '')) {
+          resyncFailed = true;
+        }
+      }
+      if (resyncFailed && (await isAuthRegistered(this.db, this.brandId, this.accountId))) {
+        await this.start('', false, '', true).catch(() => {});
+      }
+      isLinked = this.state === 'open';
+      if (this.sock && this.state === 'open' && this.messagesPerChat > 1 && this.chatAnchors.size > 0 && typeof this.sock.fetchMessageHistory === 'function') {
         for (const [, anchor] of [...this.chatAnchors.entries()].slice(0, 30)) {
           await this.sock.fetchMessageHistory(this.messagesPerChat, anchor.key, anchor.tsMs).catch(() => {});
         }
       }
-      // Give Baileys 4s to flush queued offline messages/history events into Firestore before building the report.
-      for (let i = 0; i < 8; i += 1) {
+      // Give Baileys time to flush queued contacts/history events into Firestore before building the report.
+      for (let i = 0; i < 12; i += 1) {
         await new Promise((r) => setTimeout(r, 500));
-        if (i >= 3 && this.syncedCount === beforeCount) break;
+        const quietMs = Date.now() - (this.lastEventAt || 0);
+        if (i >= 4 && this.syncedCount === beforeCount && quietMs > 2000) break;
       }
     }
-    await this.backfillChatNamesFromMap([...this.savedNames.keys(), ...this.displayNames.keys()].slice(0, 500)).catch(
-      () => {},
-    );
+    const backfilled = await this.backfillChatNamesFromMap().catch(() => 0);
     await this.writeSessionDoc(true).catch(() => {});
-    return { ...this.getPublicStatus(), linked: isLinked, newSynced: this.syncedCount - beforeCount };
+    return { ...this.getPublicStatus(), linked: isLinked, newSynced: this.syncedCount - beforeCount, backfilled };
   }
 
   async start(pairingPhone = '', isRetry = false, customLabel = '', forceFreshUnlinked = false) {
     if (customLabel) this.accountLabel = customLabel;
+    // Let any in-flight `515 restartRequired` reconnection finish before starting a new QR socket.
+    if (this.state === 'reconnecting' && !isRetry) {
+      for (let i = 0; i < 15; i += 1) {
+        if (this.state !== 'reconnecting') break;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
     if (this.sock && this.state === 'open') {
       return this.getPublicStatus();
     }
@@ -577,6 +787,9 @@ class BrandScannerSession {
     this.pairingCode = null;
     this.lastError = null;
     await this.writeSessionDoc(true);
+
+    // Flush any pending creds write before reading auth state from Firestore (critical on 515 restart).
+    await this.credsSaveQueue.catch(() => {});
 
     // If previous attempt failed before registration completed, clear partial keys so WhatsApp gets a clean pairing handshake.
     const registered = await isAuthRegistered(this.db, this.brandId, this.accountId);
@@ -609,43 +822,74 @@ class BrandScannerSession {
     let pairingRequested = false;
     const cleanPhone = normalizePhoneDigits(pairingPhone);
 
-    sock.ev.on('creds.update', saveCreds);
+    sock.ev.on('creds.update', () => {
+      this.credsSaveQueue = this.credsSaveQueue
+        .then(() => saveCreds())
+        .catch(() => {});
+    });
 
     sock.ev.on('lid-mapping.update', (m) => {
+      this.lastEventAt = Date.now();
       if (m?.lid && m?.pn) this.rememberLid(m.lid, m.pn);
     });
 
     sock.ev.on('contacts.upsert', (contacts) => {
+      this.lastEventAt = Date.now();
       const updated = [];
       for (const c of contacts || []) {
         this.absorbContact(c);
         if (c?.id) updated.push(c.id);
       }
-      if (updated.length > 0) void this.backfillChatNamesFromMap(updated.slice(0, 40)).catch(() => {});
+      if (updated.length > 0) {
+        void this.backfillChatNamesFromMap(updated.length <= 40 ? updated : null).catch(() => {});
+      }
     });
 
     sock.ev.on('contacts.update', (contacts) => {
+      this.lastEventAt = Date.now();
       const updated = [];
       for (const c of contacts || []) {
         this.absorbContact(c);
         if (c?.id) updated.push(c.id);
       }
-      if (updated.length > 0) void this.backfillChatNamesFromMap(updated.slice(0, 40)).catch(() => {});
+      if (updated.length > 0) {
+        void this.backfillChatNamesFromMap(updated.length <= 40 ? updated : null).catch(() => {});
+      }
     });
 
     sock.ev.on('chats.upsert', (chats) => {
+      this.lastEventAt = Date.now();
       const updated = [];
       for (const c of chats || []) {
         this.absorbChat(c);
         if (c?.id) updated.push(c.id);
       }
-      if (updated.length > 0) void this.backfillChatNamesFromMap(updated.slice(0, 40)).catch(() => {});
+      if (updated.length > 0) {
+        void this.backfillChatNamesFromMap(updated.length <= 40 ? updated : null).catch(() => {});
+      }
     });
 
     sock.ev.on('messaging-history.set', async ({ contacts, chats, messages, lidPnMappings }) => {
+      this.lastEventAt = Date.now();
       for (const m of lidPnMappings || []) this.rememberLid(m?.lid, m?.pn);
       for (const c of contacts || []) this.absorbContact(c);
-      for (const c of chats || []) this.absorbChat(c);
+      for (const c of chats || []) {
+        this.absorbChat(c);
+        if (Array.isArray(c?.messages)) {
+          for (const entry of c.messages) {
+            const inner = entry?.message || entry;
+            if (inner?.key && !inner.key.fromMe && inner.pushName && !skipJid(inner.key.remoteJid) && !isJidGroup(inner.key.remoteJid)) {
+              this.absorbPushNameFromKey(inner.key, inner.pushName);
+            }
+          }
+        }
+      }
+      for (const m of messages || []) {
+        const key = m?.key || {};
+        if (!key.fromMe && m?.pushName && key.remoteJid && !skipJid(key.remoteJid) && !isJidGroup(key.remoteJid)) {
+          this.absorbPushNameFromKey(key, m.pushName);
+        }
+      }
       await this.refreshBrandFilter().catch(() => {});
 
       // Respect brand config `messagesPerChat` (1 | 5 | 10 | 20) & `maxChatsPerSync` safely in 1Gi RAM.
@@ -681,11 +925,9 @@ class BrandScannerSession {
         }
       }
 
-      await this.backfillChatNamesFromMap([...this.savedNames.keys(), ...this.displayNames.keys()].slice(0, 500)).catch(
-        () => {},
-      );
+      const backfilled = await this.backfillChatNamesFromMap().catch(() => 0);
       console.log(
-        `[wa-cloud-scanner:${this.brandId}:${this.accountId}] history contacts=${contacts?.length || 0} chats=${chats?.length || 0} msgs=${messages?.length || 0} perChat=${perChatLimit} stored=${stored} filtered=${filteredPersonal}`,
+        `[wa-cloud-scanner:${this.brandId}:${this.accountId}] history contacts=${contacts?.length || 0} saved=${this.savedNames.size} display=${this.displayNames.size} chats=${chats?.length || 0} msgs=${messages?.length || 0} perChat=${perChatLimit} stored=${stored} filtered=${filteredPersonal} backfilled=${backfilled}`,
       );
       await this.writeSessionDoc(true).catch(() => {});
     });
@@ -737,6 +979,10 @@ class BrandScannerSession {
         const errMsg = lastDisconnect?.error?.message || 'Disconnected from WhatsApp Web.';
         console.error(`[wa-cloud-scanner:${this.brandId}:${this.accountId}] close status=${statusCode} msg=${errMsg}`);
         const wasWaitingQr = this.state === 'waiting_for_qr' || /QR refs attempts ended/i.test(errMsg);
+        const isRestartRequired =
+          statusCode === DisconnectReason.restartRequired ||
+          statusCode === 515 ||
+          /restart required/i.test(errMsg);
         this.sock = null;
         if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
           this.state = 'logged_out';
@@ -748,6 +994,16 @@ class BrandScannerSession {
               : 'Device was logged out from WhatsApp on phone. Re-scan QR to link again.';
           await clearFirestoreAuthState(this.db, this.brandId, this.accountId).catch(() => {});
           await this.writeSessionDoc(true).catch(() => {});
+        } else if (isRestartRequired) {
+          // 515 restartRequired arrives right after QR scan / pairing code to complete link — must run BEFORE `wasWaitingQr`!
+          this.state = 'reconnecting';
+          this.qrDataUrl = null;
+          this.pairingCode = null;
+          this.lastError = null;
+          await this.writeSessionDoc(true).catch(() => {});
+          setTimeout(() => {
+            void this.start(pairingPhone, true);
+          }, 300);
         } else if (wasWaitingQr) {
           // NEVER loop-retry QR handshakes in background — avoids WhatsApp "Can't link new devices right now" rate limits!
           this.state = 'idle';
@@ -759,12 +1015,6 @@ class BrandScannerSession {
           this.state = 'replaced';
           this.lastError = 'Session was replaced by another connection.';
           await this.writeSessionDoc(true).catch(() => {});
-        } else if (statusCode === DisconnectReason.restartRequired) {
-          this.state = 'reconnecting';
-          await this.writeSessionDoc().catch(() => {});
-          setTimeout(() => {
-            void this.start(pairingPhone, true);
-          }, 200);
         } else if (this.retries < 3) {
           this.retries += 1;
           this.state = 'reconnecting';

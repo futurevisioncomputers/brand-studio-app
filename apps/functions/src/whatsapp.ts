@@ -4,6 +4,7 @@ import {
   buildAdvancedWhatsAppReport,
   buildScannerActionReportFallback,
   classifyScannerContact,
+  classifyUnsavedChatCategory,
   detectLeadKeywords,
   evaluateChatbotReplyGuard,
   istDayAndTime,
@@ -504,6 +505,18 @@ async function persistUploadedChatsToBrand(
     const lastAt = String(c.lastMessageAt ?? lastMsg?.ts ?? nowIso);
     const chatRef = brandWaChatRef(brand.id, digits);
 
+    const existingSnap = await chatRef.get();
+    const prevData = existingSnap.exists ? (existingSnap.data() as Record<string, unknown>) : null;
+    const effectiveLabel =
+      check.label !== 'new'
+        ? check.label
+        : prevData?.manualCategory && ['enquiry', 'marketing', 'other'].includes(String(prevData.label || ''))
+          ? String(prevData.label)
+          : classifyUnsavedChatCategory({
+              text: lastText,
+              adTitle: c.adTitle,
+              prevLabel: typeof prevData?.label === 'string' ? prevData.label : undefined,
+            });
     await chatRef.set(
       {
         id: digits,
@@ -512,7 +525,8 @@ async function persistUploadedChatsToBrand(
         customerName: String(c.name || '').trim() || `+${digits}`,
         phone: `+${digits}`,
         chatJid: `${digits}@s.whatsapp.net`,
-        label: check.label,
+        label: effectiveLabel,
+        isSavedEnq: check.label === 'enquiry' || Boolean(prevData?.isSavedEnq),
         customerType: check.label === 'student' ? 'student' : 'new_enquiry',
         stage: lastBy === 'staff' ? 'quoted' : 'unanswered',
         lastText: lastText.slice(0, 200),
@@ -916,7 +930,17 @@ export async function handleWhatsAppBrandAction(
     if (typeof body.isSavedEnq === 'boolean') {
       patch.isSavedEnq = body.isSavedEnq;
       if (body.isSavedEnq) patch.label = 'enquiry';
-      else patch.label = 'new';
+      else if (typeof body.label === 'string' && ['enquiry', 'marketing', 'other', 'new'].includes(body.label)) {
+        patch.label = body.label;
+      } else {
+        patch.label = 'new';
+      }
+    } else if (typeof body.label === 'string' && ['enquiry', 'marketing', 'other', 'new', 'student'].includes(body.label)) {
+      patch.label = body.label;
+      patch.manualCategory = true;
+    }
+    if (typeof body.manualCategory === 'boolean') {
+      patch.manualCategory = body.manualCategory;
     }
     const rawStep = Number(body.followUpStep);
     if ([1, 2, 3, 4].includes(rawStep)) {

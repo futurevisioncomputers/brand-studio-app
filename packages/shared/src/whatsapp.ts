@@ -20,6 +20,7 @@ export interface WhatsAppFollowUpTemplates {
   followUp3?: string;
   followUp4?: string;
 }
+export type WhatsAppUnsavedCategory = 'enquiry' | 'marketing' | 'other';
 export type WhatsAppChatIntent =
   | 'greeting'
   | 'course_info'
@@ -79,8 +80,10 @@ export interface WhatsAppThread {
   pushName?: string;
   phone: string;
   chatJid: string;
-  label: 'new' | 'enquiry' | 'student';
+  label: 'new' | 'enquiry' | 'marketing' | 'other' | 'student';
   isSavedEnq?: boolean;
+  manualCategory?: boolean;
+  matchedFollowUpStep?: WhatsAppFollowUpStep;
   followUpStep?: WhatsAppFollowUpStep;
   staffReplyCount?: number;
   customerType?: WhatsAppCustomerType;
@@ -246,6 +249,9 @@ export interface WhatsAppAdvancedReport extends WhatsAppActionReport {
   funnel?: {
     totalStoredChats: number;
     unsavedCount: number;
+    unsavedEnquiryCount?: number;
+    marketingCount?: number;
+    otherCount?: number;
     savedEnqCount: number;
     studentCount: number;
     convertedCount: number;
@@ -361,12 +367,136 @@ export function defaultFollowUpTemplatesForBrand(brandName: string, website?: st
 }
 
 /**
- * Resolves whether a WhatsApp thread is an Unsaved number (needs saving as ENQ + brochure only)
+ * Segregates unsaved (no contact saved) WhatsApp threads into Enquiry (address / course shared),
+ * Marketing (brochure / promotional image sent), or Other.
+ */
+export function classifyUnsavedChatCategory(input: {
+  text?: string | null;
+  mediaType?: string | null;
+  adTitle?: string | null;
+  prevLabel?: string | null;
+}): WhatsAppUnsavedCategory {
+  const hay = String(input.text || '').trim();
+  const hasAddressOrCourseEnq =
+    Boolean(input.adTitle) ||
+    /maps\.app\.goo\.gl|google\.com\/maps|goo\.gl\/maps|\[location\]|citylight|city\s*light|\bvesu\b|\bpal\b|canal\s*road|high\s*street|navmalnagam|raj\s*victoria|agrasen\s*bhavan|futurevisioncomputers|nerdit\.in|\b(?:address|location|branch|centre|center|direction|directions|timing|timings|batch|course|courses|fees|fee|admission|syllabus|curriculum|demo\s*class|certificate|placement|internship|enquir(?:y|e))\b/i.test(
+      hay,
+    );
+  if (hasAddressOrCourseEnq || input.prevLabel === 'enquiry') return 'enquiry';
+
+  const media = String(input.mediaType || '').toLowerCase();
+  const hasMarketingOrImage =
+    media === 'image' ||
+    media === 'document' ||
+    media === 'video' ||
+    /^\[(?:photo|image|video|document)\b/i.test(hay) ||
+    /\b(?:brochure|catalog(?:ue)?|pamphlet|flyer|poster|leaflets?|promotional|promo\s*code|advertisement|marketing|festival\s*(?:offer|sale)|special\s*offer|limited\s*(?:period\s*)?offer|flat\s*\d+\s*%|discount\s*up\s*to|diwali\s*offer|new\s*collection|wholesale|franchise|dealership|bulk\s*sms|loan\s*offer|credit\s*card|insurance|real\s*estate|property)\b/i.test(
+      hay,
+    );
+  if (hasMarketingOrImage || input.prevLabel === 'marketing') return 'marketing';
+
+  return 'other';
+}
+
+function normalizeFollowUpCompare(text?: string | null): string {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function scoreFollowUpTemplateMatch(msgText: string, tplText?: string | null): number {
+  const normTpl = normalizeFollowUpCompare(tplText);
+  if (normTpl.length < 18) return 0;
+  const normMsg = normalizeFollowUpCompare(msgText);
+  if (!normMsg) return 0;
+  const coreA = normTpl.slice(0, 56).trim();
+  const coreB = normTpl.length > 75 ? normTpl.slice(24, 76).trim() : '';
+  if (coreA.length >= 22 && normMsg.includes(coreA)) return 1.0;
+  if (coreB.length >= 22 && normMsg.includes(coreB)) return 0.95;
+  const tplWords = Array.from(new Set(normTpl.split(' ').filter((w) => w.length >= 4)));
+  const msgSet = new Set(normMsg.split(' ').filter((w) => w.length >= 4));
+  if (tplWords.length >= 6 && msgSet.size > 0) {
+    let hits = 0;
+    for (const w of tplWords) if (msgSet.has(w)) hits += 1;
+    const union = new Set([...tplWords, ...msgSet]).size;
+    const jaccard = union > 0 ? hits / union : 0;
+    const recall = hits / tplWords.length;
+    if (recall >= 0.78 && jaccard >= 0.55) return recall * 0.9;
+  }
+  return 0;
+}
+
+/**
+ * Checks message text against brand follow-up / brochure templates:
+ * - Step 1: only address / brochure / maps link shared
+ * - Step 2 / 3 / 4: matches the respective follow-up template
+ */
+export function detectFollowUpStepFromText(
+  text?: string | null,
+  templates?: Partial<WhatsAppFollowUpTemplates>,
+): WhatsAppFollowUpStep | null {
+  const msg = String(text || '').trim();
+  if (!msg) return null;
+
+  const tplCandidates: [WhatsAppFollowUpStep, number][] = [
+    [4, scoreFollowUpTemplateMatch(msg, templates?.followUp4)],
+    [3, scoreFollowUpTemplateMatch(msg, templates?.followUp3)],
+    [2, scoreFollowUpTemplateMatch(msg, templates?.followUp2)],
+    [1, scoreFollowUpTemplateMatch(msg, templates?.brochure)],
+  ];
+  tplCandidates.sort((a, b) => b[1] - a[1]);
+  if (tplCandidates[0][1] >= 0.7) {
+    return tplCandidates[0][0];
+  }
+
+  if (
+    /\b(?:final\s*follow[\s-]*up|last\s*follow[\s-]*up|decided\s*to\s*join\s*the\s*course|still\s*like\s*batch\s*timings)\b/i.test(
+      msg,
+    ) ||
+    (/\bfriendly\s*reminder\b/i.test(msg) && /\b(?:course|enquir)\b/i.test(msg))
+  ) {
+    return 4;
+  }
+
+  if (
+    /\b(?:facing\s*any\s*difficulty\s*in\s*joining|3rd\s*follow[\s-]*up|third\s*follow[\s-]*up|seats\s*are\s*filling\s*fast|help\s*with\s*the\s*enrollment)\b/i.test(
+      msg,
+    )
+  ) {
+    return 3;
+  }
+
+  if (
+    /\b(?:update\s*regarding\s*joining|2nd\s*follow[\s-]*up|second\s*follow[\s-]*up|did\s*you\s*get\s*a\s*chance\s*to\s*check\s*our\s*brochure)\b/i.test(
+      msg,
+    ) ||
+    (/\bjust\s*following\s*up\b/i.test(msg) && /\b(?:brochure|batch|course)\b/i.test(msg))
+  ) {
+    return 2;
+  }
+
+  if (
+    /maps\.app\.goo\.gl|google\.com\/maps|goo\.gl\/maps|\[location\]|citylight\s*center|pal\s*adajan\s*center|vesu\s*center|navmalnagam|raj\s*victoria|high\s*street\s*,?\s*canal\s*road|\b(?:centre\s*addresses?|course\s*brochure)\b/i.test(
+      msg,
+    )
+  ) {
+    return 1;
+  }
+
+  return null;
+}
+
+/**
+ * Resolves whether a WhatsApp thread is an Unsaved number (segregated as Enquiry / Marketing / Other)
  * or a Saved ENQ inquiry, along with its active 4-step follow-up stage.
  */
 export function resolveThreadFollowUpInfo(thread: Partial<WhatsAppThread>): {
   isUnsaved: boolean;
   isSavedEnq: boolean;
+  category: 'enquiry' | 'marketing' | 'other' | 'student';
   step: WhatsAppFollowUpStep;
   stepLabel: string;
 } {
@@ -378,28 +508,45 @@ export function resolveThreadFollowUpInfo(thread: Partial<WhatsAppThread>): {
 
   let isUnsaved = false;
   let isSavedEnq = false;
+  let category: 'enquiry' | 'marketing' | 'other' | 'student' = 'enquiry';
 
-  if (thread.isSavedEnq === true || thread.label === 'enquiry' || nameHasEnq) {
+  if (thread.label === 'student' || thread.customerType === 'student' || thread.customerType === 'repeat_customer') {
+    isSavedEnq = false;
+    isUnsaved = false;
+    category = 'student';
+  } else if (thread.isSavedEnq === true || nameHasEnq) {
     isSavedEnq = true;
     isUnsaved = false;
-  } else if (thread.label === 'student' || thread.customerType === 'student' || thread.customerType === 'repeat_customer') {
+    category = 'enquiry';
+  } else if (thread.label === 'marketing') {
     isSavedEnq = false;
+    isUnsaved = true;
+    category = 'marketing';
+  } else if (thread.label === 'other') {
+    isSavedEnq = false;
+    isUnsaved = true;
+    category = 'other';
+  } else if (thread.label === 'enquiry' && thread.isSavedEnq !== false && !nameIsPhoneOnly) {
+    // Legacy saved enquiry thread where customerName was saved without explicit `isSavedEnq` flag.
+    isSavedEnq = true;
     isUnsaved = false;
-  } else if (thread.label === 'new' || thread.isSavedEnq === false || nameIsPhoneOnly) {
+    category = 'enquiry';
+  } else {
     isUnsaved = true;
     isSavedEnq = false;
+    category = 'enquiry';
   }
 
   let step: WhatsAppFollowUpStep = 1;
-  if (isUnsaved) {
-    step = 1;
-  } else if (thread.followUpStep && [1, 2, 3, 4].includes(thread.followUpStep)) {
+  if (thread.followUpStep && [1, 2, 3, 4].includes(thread.followUpStep)) {
     step = thread.followUpStep;
   } else if (thread.stage === 'followup_1') step = 1;
   else if (thread.stage === 'followup_2') step = 2;
   else if (thread.stage === 'followup_3') step = 3;
   else if (thread.stage === 'followup_4') step = 4;
-  else {
+  else if (isUnsaved) {
+    step = 1;
+  } else {
     const replies = Number(thread.staffReplyCount ?? (thread.lastStaffAt ? 1 : 0));
     if (replies <= 0) step = 1;
     else if (replies === 1) step = 2;
@@ -410,6 +557,7 @@ export function resolveThreadFollowUpInfo(thread: Partial<WhatsAppThread>): {
   return {
     isUnsaved,
     isSavedEnq,
+    category,
     step,
     stepLabel: FOLLOW_UP_STEP_LABELS[step],
   };
@@ -748,6 +896,9 @@ export function buildAdvancedWhatsAppReport(params: {
   });
 
   let unsavedCount = 0;
+  let unsavedEnquiryCount = 0;
+  let marketingCount = 0;
+  let otherCount = 0;
   let savedEnqCount = 0;
   let studentCount = 0;
   let convertedCount = 0;
@@ -783,8 +934,12 @@ export function buildAdvancedWhatsAppReport(params: {
     const custMs = Date.parse(custAt);
     const hoursWaiting = isWaitingCustomer && Number.isFinite(custMs) ? Math.max(0, Math.round((nowMs - custMs) / 3_600_000)) : 0;
 
-    if (info.isUnsaved) unsavedCount += 1;
-    else if (info.isSavedEnq) savedEnqCount += 1;
+    if (info.isUnsaved) {
+      unsavedCount += 1;
+      if (info.category === 'marketing') marketingCount += 1;
+      else if (info.category === 'other') otherCount += 1;
+      else unsavedEnquiryCount += 1;
+    } else if (info.isSavedEnq) savedEnqCount += 1;
     else studentCount += 1;
     if (isConverted) convertedCount += 1;
 
@@ -922,6 +1077,9 @@ export function buildAdvancedWhatsAppReport(params: {
     funnel: {
       totalStoredChats: sorted.length,
       unsavedCount,
+      unsavedEnquiryCount,
+      marketingCount,
+      otherCount,
       savedEnqCount,
       studentCount,
       convertedCount,

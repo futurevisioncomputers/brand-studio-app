@@ -4,6 +4,8 @@ import {
   buildAdvancedWhatsAppReport,
   buildScannerActionReportFallback,
   classifyScannerContact,
+  classifyUnsavedChatCategory,
+  detectFollowUpStepFromText,
   evaluateChatbotReplyGuard,
   maskPiiForLlm,
   normalizeDigitsForGuard,
@@ -216,5 +218,44 @@ describe('whatsapp shared helpers', () => {
     const step2Ans = answerWhatsAppReportQuestion(report, { intent: 'step_queue', step: 2 });
     expect(step2Ans.items).toHaveLength(1);
     expect(step2Ans.items[0]?.name).toBe('ENQ 501 Riya');
+  });
+
+  it('segregates unsaved threads into enquiry (address shared), marketing (image/brochure), or other', () => {
+    expect(classifyUnsavedChatCategory({ text: 'Citylight Center https://maps.app.goo.gl/abc' })).toBe('enquiry');
+    expect(classifyUnsavedChatCategory({ text: '[photo]', mediaType: 'image' })).toBe('marketing');
+    expect(classifyUnsavedChatCategory({ text: 'Special Diwali Discount 50% off brochure' })).toBe('marketing');
+    expect(classifyUnsavedChatCategory({ text: 'Parcel delivered at gate' })).toBe('other');
+
+    const unsavedMarketing = resolveThreadFollowUpInfo({
+      phone: '919800009999',
+      customerName: '+919800009999',
+      label: 'marketing',
+      isSavedEnq: false,
+    });
+    expect(unsavedMarketing.isUnsaved).toBe(true);
+    expect(unsavedMarketing.isSavedEnq).toBe(false);
+    expect(unsavedMarketing.category).toBe('marketing');
+
+    const unsavedEnq = resolveThreadFollowUpInfo({
+      phone: '919800009998',
+      customerName: 'Amit',
+      label: 'enquiry',
+      isSavedEnq: false,
+    });
+    expect(unsavedEnq.isUnsaved).toBe(true);
+    expect(unsavedEnq.isSavedEnq).toBe(false);
+    expect(unsavedEnq.category).toBe('enquiry');
+
+    expect(detectFollowUpStepFromText('Citylight Center https://maps.app.goo.gl/abc')).toBe(1);
+    expect(
+      detectFollowUpStepFromText(
+        'Hello, We wanted to follow up and check if you have any update regarding joining the skill based courses.',
+      ),
+    ).toBe(2);
+    expect(
+      detectFollowUpStepFromText(
+        'Hello, this is a friendly reminder from Future Vision Computers about the course you had enquired about.',
+      ),
+    ).toBe(4);
   });
 });

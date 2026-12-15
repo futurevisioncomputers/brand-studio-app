@@ -1549,6 +1549,8 @@ export async function cloudUpdateWhatsAppThread(
     notes?: string;
     status?: 'open' | 'done';
     isSavedEnq?: boolean;
+    label?: 'new' | 'enquiry' | 'marketing' | 'other' | 'student';
+    manualCategory?: boolean;
     followUpStep?: 1 | 2 | 3 | 4;
   },
 ): Promise<void> {

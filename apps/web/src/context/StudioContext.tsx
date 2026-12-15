@@ -653,6 +653,8 @@ interface StudioContextValue {
       notes?: string;
       status?: 'open' | 'done';
       isSavedEnq?: boolean;
+      label?: 'new' | 'enquiry' | 'marketing' | 'other' | 'student';
+      manualCategory?: boolean;
       followUpStep?: 1 | 2 | 3 | 4;
     },
   ) => Promise<void>;
@@ -3691,6 +3693,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       notes?: string;
       status?: 'open' | 'done';
       isSavedEnq?: boolean;
+      label?: 'new' | 'enquiry' | 'marketing' | 'other' | 'student';
+      manualCategory?: boolean;
       followUpStep?: 1 | 2 | 3 | 4;
     },
   ): Promise<void> {
