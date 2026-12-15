@@ -1588,9 +1588,9 @@ export const unwiredPublishAdapter: PublishAdapter = {
   },
 };
 
-/** 15-minute multi-brand scheduler: recovers stuck `posting` items, atomically claims `scheduled` posts, and enforces a 7m budget. */
+/** Active-hours IST scheduler (every 30 min, 08:00–23:30 IST): cuts overnight reads and memory allocation. */
 export const runScheduledSocialPosts = onSchedule(
-  { schedule: 'every 15 minutes', timeoutSeconds: 540, memory: '1GiB' },
+  { schedule: '0,30 8-23 * * *', timeZone: 'Asia/Kolkata', timeoutSeconds: 540, memory: '512MiB' },
   async () => {
     const startMs = Date.now();
     const nowIso = new Date(startMs).toISOString();

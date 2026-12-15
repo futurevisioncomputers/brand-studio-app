@@ -1769,7 +1769,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         })
         .catch(() => undefined);
     void read();
-    const t = window.setInterval(() => void read(), 2 * 60 * 1000);
+    const t = window.setInterval(() => void read(), 5 * 60 * 1000);
     return () => {
       stopped = true;
       window.clearInterval(t);

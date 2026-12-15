@@ -302,52 +302,56 @@ export function subscribeToCloudWorkspace(
       (err) => onError(err.message),
     ),
   );
-  unsubs.push(
-    onSnapshot(
-      query(collection(db, 'trackedLinks'), ...scopedFilter),
-      (snap) => {
-        listeners.onTrackedLinks(snap.docs.map((d) => ({ code: d.id, ...(d.data() as Omit<TrackedLink, 'code'>) })));
-      },
-      (err) => onError(err.message),
-    ),
-  );
-  unsubs.push(
-    onSnapshot(
-      query(collection(db, 'enquiries'), ...scopedFilter),
-      (snap) => {
-        listeners.onEnquiries(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Enquiry, 'id'>) })));
-      },
-      (err) => onError(err.message),
-    ),
-  );
-  unsubs.push(
-    onSnapshot(
-      query(collection(db, 'festivals'), ...scopedFilter),
-      (snap) => {
-        listeners.onFestivals(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FestivalEvent, 'id'>) })));
-      },
-      (err) => onError(err.message),
-    ),
-  );
-  if (listeners.onReportSnapshots) {
-    const onReports = listeners.onReportSnapshots;
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'reportSnapshots'), ...scopedFilter),
-        (snap) => {
-          onReports(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReportSnapshot, 'id'>) })));
-        },
-        (err) => onError(err.message),
-      ),
-    );
-  }
+  let stopped = false;
+  const loadSecondaryWorkspaceData = () => {
+    void Promise.all([
+      getDocs(query(collection(db, 'trackedLinks'), ...scopedFilter, limit(250)))
+        .then((snap) => {
+          if (!stopped) {
+            listeners.onTrackedLinks(snap.docs.map((d) => ({ code: d.id, ...(d.data() as Omit<TrackedLink, 'code'>) })));
+          }
+        })
+        .catch((err) => !stopped && onError(err instanceof Error ? err.message : 'Failed to load links')),
+      getDocs(query(collection(db, 'enquiries'), ...scopedFilter, limit(250)))
+        .then((snap) => {
+          if (!stopped) {
+            listeners.onEnquiries(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Enquiry, 'id'>) })));
+          }
+        })
+        .catch((err) => !stopped && onError(err instanceof Error ? err.message : 'Failed to load enquiries')),
+      getDocs(query(collection(db, 'festivals'), ...scopedFilter, limit(100)))
+        .then((snap) => {
+          if (!stopped) {
+            listeners.onFestivals(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FestivalEvent, 'id'>) })));
+          }
+        })
+        .catch((err) => !stopped && onError(err instanceof Error ? err.message : 'Failed to load festivals')),
+      listeners.onReportSnapshots
+        ? getDocs(query(collection(db, 'reportSnapshots'), ...scopedFilter, limit(100)))
+            .then((snap) => {
+              if (!stopped) {
+                listeners.onReportSnapshots?.(
+                  snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReportSnapshot, 'id'>) })),
+                );
+              }
+            })
+            .catch((err) => !stopped && onError(err instanceof Error ? err.message : 'Failed to load report snapshots'))
+        : Promise.resolve(),
+    ]);
+  };
+  loadSecondaryWorkspaceData();
+  const secondaryTimer = window.setInterval(loadSecondaryWorkspaceData, 5 * 60_000);
 
   return () => {
+    stopped = true;
+    window.clearInterval(secondaryTimer);
     for (const unsub of unsubs) unsub();
   };
 }
 
-/** Subscribes to `brands/{brandId}/socialConnectionStatus` docs whenever the visible brand list updates. */
+const brandConnectionsCache = new Map<string, { fetchedAt: number; data: Record<string, SocialConnectionSummary[]> }>();
+
+/** Reads `brands/{brandId}/socialConnectionStatus` on a 5-min cache rather than holding permanent listeners per brand. */
 export function subscribeToBrandConnections(
   brandIds: string[],
   onConnections: (connections: Record<string, SocialConnectionSummary[]>) => void,
@@ -358,20 +362,38 @@ export function subscribeToBrandConnections(
     onConnections({});
     return () => {};
   }
+  const cacheKey = [...brandIds].sort().join(',');
+  const cached = brandConnectionsCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < 5 * 60_000) {
+    onConnections(cached.data);
+  }
   const { db } = clients;
-  const state: Record<string, SocialConnectionSummary[]> = {};
-  const unsubs = brandIds.map((brandId) =>
-    onSnapshot(
-      collection(db, 'brands', brandId, 'socialConnectionStatus'),
-      (snap) => {
-        state[brandId] = snap.docs.map((d) => d.data() as SocialConnectionSummary);
-        onConnections({ ...state });
-      },
-      (err) => onError(err.message),
-    ),
-  );
+  let stopped = false;
+  const load = (force = false) => {
+    const latest = brandConnectionsCache.get(cacheKey);
+    if (!force && latest && Date.now() - latest.fetchedAt < 5 * 60_000) return;
+    void Promise.all(
+      brandIds.map(async (brandId) => {
+        const snap = await getDocs(collection(db, 'brands', brandId, 'socialConnectionStatus'));
+        return [brandId, snap.docs.map((d) => d.data() as SocialConnectionSummary)] as const;
+      }),
+    )
+      .then((entries) => {
+        if (stopped) return;
+        const map: Record<string, SocialConnectionSummary[]> = {};
+        for (const [id, list] of entries) map[id] = list;
+        brandConnectionsCache.set(cacheKey, { fetchedAt: Date.now(), data: map });
+        onConnections(map);
+      })
+      .catch((err) => {
+        if (!stopped) onError(err instanceof Error ? err.message : 'Failed to load social connections.');
+      });
+  };
+  load(false);
+  const timer = window.setInterval(() => load(true), 5 * 60_000);
   return () => {
-    for (const unsub of unsubs) unsub();
+    stopped = true;
+    window.clearInterval(timer);
   };
 }
 

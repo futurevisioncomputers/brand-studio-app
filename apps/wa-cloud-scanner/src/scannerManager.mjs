@@ -420,6 +420,9 @@ class BrandScannerSession {
 
   async syncNow() {
     await this.refreshBrandFilter().catch(() => {});
+    if (!this.sock && (this.state === 'idle' || this.state === 'disconnected')) {
+      await this.start().catch(() => {});
+    }
     if (this.sock && this.state === 'open') {
       await this.sock
         .resyncAppState(['critical_block', 'critical_unblock_low', 'regular_high', 'regular_low', 'regular'], false)

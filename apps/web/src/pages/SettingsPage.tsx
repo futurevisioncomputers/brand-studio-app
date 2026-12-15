@@ -108,7 +108,7 @@ export default function SettingsPage() {
         })
         .catch(() => undefined);
     void read();
-    const t = window.setInterval(read, 60_000);
+    const t = window.setInterval(read, 5 * 60_000);
     return () => {
       stopped = true;
       window.clearInterval(t);
