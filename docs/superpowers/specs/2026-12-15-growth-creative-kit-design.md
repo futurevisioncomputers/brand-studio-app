@@ -143,3 +143,28 @@ Every Monday the brand-research skill reads our stats (Tasks 17–19, built on 1
 4. Shaurya: logo file, prices on posts (yes or no), and where real model photos and clips will be kept.
 
 Decisions 2–4 switch on more series when answered.
+
+## Update, 15 December 2026: the owner's rule books
+
+The owner supplied four rule books after this design. They replace it wherever they differ. The copies are `brand-studio-plugin/skills/brand-playbook/rule-book.md` and `brands/<brand>/rule-book.md`.
+
+| This design said | Now |
+|---|---|
+| Cheat-sheet and guide carousels | Cheat-sheet Reels of 5 to 8 frames; no carousels or feed posters on Instagram and Facebook |
+| Safe zone 150 / 280 / 108 px | x 65–1015, y 270–1250 |
+| Footer with branches and website on carousels | Last frame of a Reel only, never on a cover |
+| NERDIT on light pages | Navy Reels and covers; light pages stay for LinkedIn pictures, intros and thumbnails |
+| Hook types per series | Six openers, never the same twice in a row, and one interactive part per Reel |
+| Tally Tuesday | AI Plugin Tuesday (the owner's message, 15 December) |
+
+Decisions made while building, each easy to change:
+
+- **Safe lines.** The rule book's drawing was missing from the file. The numbers come from the source it names ([Hopper HQ](https://www.hopperhq.com/blog/instagram-reel-size/), Meta's 14% top, 35% bottom, 6% sides). That source also asks for 40% clear at the bottom right, so a Reel box may not cross x 540 below y 1150.
+- **Two checkers, one set of rules.** The NERDIT plugin's `brand-reels` skill (merged the same day) checks a brief before filming; `seriesKit.mjs` checks a finished design job. `series.json` holds the week for both, and a test in `brand-reels` fails when they differ.
+- **Red on indigo.** The book asks for one red word on the indigo box. Its contrast is 2.4 to 1, so the word sits on a red highlight instead.
+- **NERDIT Jobs covers** may have 4 words, because the book's own example ("Ye job, ye skills") has 4.
+- **Tool names** are allowed in plain text when the tool is what the Reel teaches.
+- **Old packs** with carousels can still be imported by hand. Only new design jobs are refused.
+- **Self-reported values.** `longestShot`, `seconds` and the text boxes are written by the design job. The check trusts them; the owner still watches the Reel before approving it.
+
+The three pilot designs of 15 December do not fit the rule books and are not approved.

@@ -64,3 +64,10 @@
 - [ ] Future Vision cheat-sheet carousel, NERDIT quiz Reel, Shaurya guide carousel, in Canva. **Stop for the owner's OK.** Only then publish each as a brand template and write its ID and `approvedAt` in `series.json`.
 
 After the OK: the other 9 templates, then Task 8 onward of the 14 Dec plan, with series in place of angles.
+
+## Update, 15 December 2026: rule books
+
+- [x] Rule books copied in; `series.json` version 2 (Reels first, openers, interactive parts, AI topics); playbooks, skills and rule files updated.
+- [x] `seriesKit.mjs` checks the rule books; new jobs for the three brands are refused when they return a carousel or feed poster.
+- [x] NERDIT course Reels (`nerdit-social-posts`) are navy, inside the safe lines, with cover words and VISIT NERDIT.IN.
+- [ ] New pilots, one per brand: Future Vision AI Plugin Tuesday cover, NERDIT commands cheat-sheet Reel, Shaurya Creation cover. **Stop for the owner's OK**, then publish the templates and write `templateId` and `approvedAt`.

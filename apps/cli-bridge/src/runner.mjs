@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { brandBannedPhrases, BRANDS_DIR, checkSeriesPost, loadSeriesKit, seriesPromptBlock, seriesTemplateIds } from './seriesKit.mjs';
+import { brandBannedPhrases, BRANDS_DIR, checkSeriesPost, loadSeriesKit, packHistory, seriesPromptBlock, seriesTemplateIds } from './seriesKit.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const APP_ROOT = resolve(HERE, '..', '..', '..');
@@ -138,8 +138,10 @@ export function validateCanvaPackManifest(
     if (seriesPosts.length > 0) {
       if (!kit) return { ok: false, error: `Pack rejected: brand "${pack?.brandId || '(missing)'}" has no weekly series (series.json).` };
       const banned = brandBannedPhrases(pack.brandId, brandsDir);
+      let { lastOpener } = packHistory(pack.brandId, currentPackDir);
       for (const post of seriesPosts) {
-        const r = checkSeriesPost(post, kit, { packDir: currentPackDir, banned });
+        const r = checkSeriesPost(post, kit, { packDir: currentPackDir, banned, lastOpener });
+        lastOpener = post.opener || lastOpener;
         if (r.errors.length > 0) return { ok: false, error: `Pack rejected: post "${post.title || 'Untitled'}": ${r.errors.join(' ')}` };
         warnings.push(...r.warnings.map((w) => `${post.title || 'Untitled'}: ${w}`));
       }
@@ -532,7 +534,9 @@ export function buildPluginPackJobPrompt(input) {
   const safeBrief = String(input.topicPrompt || 'Weekly brand showcase').replace(/<\/?brief>/gi, '');
   const includeArticle = Boolean(input.includeArticle);
   // Fix 41: a fresh public gallery template per design, opened in Chrome; never a copy of the owner's own designs.
-  const seriesBlock = input.seriesId && !input.coverOnly ? seriesPromptBlock(input.seriesKit ?? loadSeriesKit(brandId), input.seriesId) : '';
+  const kit = input.coverOnly ? null : (input.seriesKit ?? loadSeriesKit(brandId));
+  const seriesBlock = input.seriesId && !input.coverOnly ? seriesPromptBlock(kit, input.seriesId, packHistory(brandId, input.packDir)) : '';
+  const mix = kit?.reelsFirst ? 'every one a 9:16 Reel with its own cover, 15-45 s; no carousel and no feed poster' : 'mix carousel, reel, feed';
   const templateRule = seriesBlock
     ? '2. This is a weekly series post: use the Canva MCP connector `create-design-from-brand-template` with the series template named below (or `copy-design` when its ID starts with DA), then edit and `export-design`. Do not open the template gallery, and never draw visuals with Python/PIL or `create-design`.'
     : '2. For EACH design open `canva.com/templates` in Chrome (claude-in-chrome), pick a fresh gallery template that fits, and press "Customize this template" (one fresh gallery template per design), so it opens in the owner\'s Canva account; then use the Canva MCP connector: `edit-design` -> `export-design`. Never `copy-design` one of the owner\'s own designs (they are earlier batches, which AGENTS.md forbids), and never draw visuals with Python/PIL or `create-design`.';
@@ -566,7 +570,7 @@ export function buildPluginPackJobPrompt(input) {
     `Website: ${input.website || 'N/A'} | CTA: ${input.cta || 'Learn more'}`,
     `Target Output Directory: ${input.packDir}`,
     input.referencePhotosDir ? `Reference Product Photos Folder: ${input.referencePhotosDir}` : '',
-    seriesBlock ? 'Requested Count: 1 post, in the format of its series' : `Requested Count: ${count} posts (mix carousel, reel, feed)${includeArticle ? ' + 1 blog article with a Canva 16:9 cover page & 2-4 animated teaching visuals (GIF + PNG)' : ''}`,
+    seriesBlock ? 'Requested Count: 1 post, in the format of its series' : `Requested Count: ${count} posts (${mix})${includeArticle ? ' + 1 blog article with a Canva 16:9 cover page & 2-4 animated teaching visuals (GIF + PNG)' : ''}`,
     `Reels Audio Mode: ${input.reelAudioMode || 'manual_instagram_music'}`,
     `Forbidden / Banned Phrases: ${banned} | Max IG Hashtags: ${maxTags}`,
     '',
@@ -586,7 +590,9 @@ export function buildPluginPackJobPrompt(input) {
     seriesBlock
       ? '4. Do not log the series template in `canva-template-catalog.md` and leave out "templateSource": series templates are used every week.'
       : '4. Log every Canva template ID (`DA...`) into `canva-template-catalog.md`, and set `"templateSource": "canva:<primaryId>"` plus each post\'s `"templateId"` in `social-pack.json`.',
-    '5. Keep single brand logo per frame, stacked footer with branches + website (`futurevisioncomputers.com` or `nerdit.in`, zero "ENROL AT" or "FREE", globe icon on website bar), light pages, and >= 22px sublines. In a Reel or Story the logo and website stay inside the safe zone, above the bottom 280 px.',
+    kit?.reelsFirst
+      ? `5. Follow \`brand-studio-plugin/skills/brand-playbook/rule-book.md\` and \`brand-studio-plugin/brands/${brandId}/rule-book.md\`: one logo per frame, the brand\'s own colours, the address or website on the last frame only and never on a cover, zero "ENROL AT" or "FREE", all Reel text inside y 270-1250 and x 65-1015.`
+      : '5. Keep single brand logo per frame, stacked footer with branches + website (`futurevisioncomputers.com` or `nerdit.in`, zero "ENROL AT" or "FREE", globe icon on website bar), light pages, and >= 22px sublines. In a Reel or Story the logo and website stay inside the safe zone, above the bottom 280 px.',
     '6. Validate hooks and captions with `nerdit-plugin-json-generator/skills/nerdit-social-craft/scripts/` (`hookscore.py`, `fold.py`, `humanize.py`) so hooks pass >=50 with 0 AI-slop errors.',
     includeArticle
       ? '7. For the article: create 1 fresh 16:9 Canva Blog Cover (`./media/article-cover.png`, `templateId: "DA..."`) using `nerdit-article-illustrator` catalog rules, write 2-4 animated visual specs (motion.md styles journey, data, story, bands, plus chart; every number from the article) and record them with `python apps/cli-bridge/src/article_motion.py` (stdin `{"outDir":"<Target Output Directory>","markdown":"...","motions":[...]}`; it writes `./motion/*.gif` + `./motion/*.png` and prints `visualFiles`), and include `"article": {"title","kind","targetKeyword","secondaryKeywords","coverFile":"./media/article-cover.png","coverTemplateId":"DA...","visualFiles":[...as printed...],"markdown":"# ..."}'

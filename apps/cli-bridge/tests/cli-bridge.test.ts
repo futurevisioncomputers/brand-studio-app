@@ -313,7 +313,7 @@ describe('Local CLI Bridge', () => {
               posts: [
                 {
                   title: 'Build 3 Python AI Projects in Surat',
-                  format: 'feed',
+                  format: 'reel',
                   templateId: 'DAHdFRESH02',
                   platforms: ['instagram', 'facebook'],
                   instagramCaption: 'Build 3 Python AI apps in Surat.\nDetails at futurevisioncomputers.com',
