@@ -624,7 +624,7 @@ interface StudioContextValue {
   deleteWhatsAppAccount: (brandId: string, accountId: string) => Promise<void>;
   syncWhatsAppScannerReport: (
     brandId: string,
-    input?: { sinceDays?: number; syncEnquiries?: boolean; accountId?: string },
+    input?: { sinceDays?: number; syncEnquiries?: boolean; accountId?: string; force?: boolean },
   ) => Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }>;
   updateWhatsAppThread: (
     brandId: string,
@@ -3630,7 +3630,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   async function syncWhatsAppScannerReport(
     brandId: string,
-    input?: { sinceDays?: number; syncEnquiries?: boolean; accountId?: string },
+    input?: { sinceDays?: number; syncEnquiries?: boolean; accountId?: string; force?: boolean },
   ): Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }> {
     if (isFirebaseConfigured) {
       return cloudSyncWhatsAppScannerReport(brandId, input);

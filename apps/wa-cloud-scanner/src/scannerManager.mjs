@@ -189,6 +189,8 @@ class BrandScannerSession {
     this.filterCfg = undefined;
     this.syncedCount = 0;
     this.syncedChatsSet = new Set();
+    this.lastFilterRefreshAt = 0;
+    this.lastSessionWriteAt = 0;
     this.logger = pino({ level: process.env.LOG_LEVEL || 'warn' });
   }
 
@@ -269,7 +271,10 @@ class BrandScannerSession {
     }
   }
 
-  async refreshBrandFilter() {
+  async refreshBrandFilter(force = false) {
+    if (!force && this.filterCfg && Date.now() - this.lastFilterRefreshAt < 5 * 60_000) {
+      return;
+    }
     const snap = await this.db.doc(`brands/${this.brandId}`).get();
     if (!snap.exists) throw new Error(`Brand "${this.brandId}" not found.`);
     const wa = snap.data()?.whatsapp || {};
@@ -282,10 +287,15 @@ class BrandScannerSession {
     if (accSnap?.exists && accSnap.data()?.label) {
       this.accountLabel = String(accSnap.data().label);
     }
+    this.lastFilterRefreshAt = Date.now();
     return wa;
   }
 
-  async writeSessionDoc() {
+  async writeSessionDoc(force = false) {
+    if (!force && Date.now() - this.lastSessionWriteAt < 15_000) {
+      return;
+    }
+    this.lastSessionWriteAt = Date.now();
     const now = new Date().toISOString();
     const payload = {
       brandId: this.brandId,
@@ -561,7 +571,7 @@ class BrandScannerSession {
             // fallback to QR image
           }
         }
-        await this.writeSessionDoc().catch(() => {});
+        await this.writeSessionDoc(true).catch(() => {});
       }
       if (connection === 'connecting' && this.state !== 'waiting_for_qr') {
         this.state = 'connecting';
@@ -574,7 +584,7 @@ class BrandScannerSession {
         this.retries = 0;
         this.lastError = null;
         this.linkedNumber = sock.user?.id ? `+${jidNormalizedUser(sock.user.id).split('@')[0]}` : null;
-        await this.writeSessionDoc().catch(() => {});
+        await this.writeSessionDoc(true).catch(() => {});
       }
       if (connection === 'close') {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
@@ -586,7 +596,7 @@ class BrandScannerSession {
           this.qrDataUrl = null;
           this.lastError = 'Device was logged out from WhatsApp on phone. Re-scan QR to link again.';
           await clearFirestoreAuthState(this.db, this.brandId, this.accountId).catch(() => {});
-          await this.writeSessionDoc().catch(() => {});
+          await this.writeSessionDoc(true).catch(() => {});
         } else if (statusCode === DisconnectReason.connectionReplaced) {
           this.state = 'replaced';
           this.lastError = 'Session was replaced by another connection.';

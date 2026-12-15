@@ -39,6 +39,7 @@ import { BrandAvatar } from '../components/ui/BrandAvatar';
 import { EmptyStateCard } from '../components/ui/StudioControls';
 import { useStudio } from '../context/StudioContext';
 import {
+  fetchWhatsAppBrandData,
   subscribeToWhatsAppBrandData,
   subscribeToWhatsAppMessages,
 } from '../services/cloudStore';
@@ -99,6 +100,7 @@ export default function WhatsAppPage() {
   const [manualPasteOpen, setManualPasteOpen] = useState(false);
   const [manualJsonText, setManualJsonText] = useState('');
   const [busyAction, setBusyAction] = useState(false);
+  const [lastFetchedAt, setLastFetchedAt] = useState<number | null>(null);
   const chatViewerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -111,6 +113,7 @@ export default function WhatsAppPage() {
       setReport(null);
       setSession(null);
       setAccounts([]);
+      setLastFetchedAt(null);
       return;
     }
     return subscribeToWhatsAppBrandData(
@@ -125,10 +128,54 @@ export default function WhatsAppPage() {
           else if (s?.state === 'open') setScannerQr(null);
         },
         onAccounts: setAccounts,
+        onFetchedAt: setLastFetchedAt,
       },
       (err) => showToast({ message: err }),
     );
   }, [brand?.id]);
+
+  async function patchThreadAndSync(
+    chatId: string,
+    patch: Parameters<typeof updateWhatsAppThread>[2],
+  ) {
+    if (!brand) return;
+    setThreads((prev) =>
+      prev.map((t) =>
+        t.id === chatId
+          ? {
+              ...t,
+              ...(patch.stage ? { stage: patch.stage as WhatsAppFollowUpStage } : {}),
+              ...(patch.customerType ? { customerType: patch.customerType as WhatsAppThread['customerType'] } : {}),
+              ...(patch.status ? { status: patch.status } : {}),
+              ...(typeof patch.isSavedEnq === 'boolean'
+                ? { isSavedEnq: patch.isSavedEnq, label: patch.isSavedEnq ? 'enquiry' : 'new' }
+                : {}),
+              ...(patch.followUpStep ? { followUpStep: patch.followUpStep } : {}),
+            }
+          : t,
+      ),
+    );
+    await updateWhatsAppThread(brand.id, chatId, patch);
+  }
+
+  async function refreshStoredReportNow() {
+    if (!brand || !isFirebaseConfigured) return;
+    setScanning(true);
+    try {
+      const data = await fetchWhatsAppBrandData(brand.id, { force: true });
+      setThreads(data.threads);
+      setOutbox(data.outbox);
+      setReport(data.report);
+      setSession(data.session);
+      setAccounts(data.accounts);
+      setLastFetchedAt(data.fetchedAt);
+      showToast({ message: `Refreshed ${brand.name} WhatsApp data (${data.threads.length} chats).` });
+    } catch (err) {
+      showToast({ message: err instanceof Error ? err.message : 'Failed to refresh WhatsApp data.' });
+    } finally {
+      setScanning(false);
+    }
+  }
 
   useEffect(() => {
     if (!brand || !selectedChatId || !isFirebaseConfigured) {
@@ -351,8 +398,20 @@ export default function WhatsAppPage() {
         sinceDays: 30,
         syncEnquiries,
         accountId: accountFilter,
+        force: true,
       });
       if (accountFilter === 'all') setReport(saved.report);
+      if (isFirebaseConfigured) {
+        const refreshed = await fetchWhatsAppBrandData(brand.id, { force: true }).catch(() => null);
+        if (refreshed) {
+          setThreads(refreshed.threads);
+          setOutbox(refreshed.outbox);
+          setReport(refreshed.report ?? saved.report);
+          setSession(refreshed.session);
+          setAccounts(refreshed.accounts);
+          setLastFetchedAt(refreshed.fetchedAt);
+        }
+      }
       setScannerInfo(
         `Built report from ${saved.report.totals.scannedChats} ${brand.name} chats (${saved.report.totals.pendingCount} unanswered, ${saved.report.totals.followUpDueCount ?? 0} follow-ups due).`,
       );
@@ -579,7 +638,7 @@ export default function WhatsAppPage() {
                           <button
                             type="button"
                             onClick={() =>
-                              void updateWhatsAppThread(brand.id, selectedThread.id, {
+                              void patchThreadAndSync(selectedThread.id, {
                                 isSavedEnq: true,
                                 followUpStep: 1,
                                 stage: 'followup_1',
@@ -597,7 +656,7 @@ export default function WhatsAppPage() {
                                 key={s}
                                 type="button"
                                 onClick={() =>
-                                  void updateWhatsAppThread(brand.id, selectedThread.id, {
+                                  void patchThreadAndSync(selectedThread.id, {
                                     followUpStep: s,
                                     stage: `followup_${s}`,
                                   })
@@ -616,7 +675,7 @@ export default function WhatsAppPage() {
                           aria-label={`Follow-up stage for ${selectedThread.customerName}`}
                           value={selectedThread.stage || 'unanswered'}
                           onChange={(e) =>
-                            void updateWhatsAppThread(brand.id, selectedThread.id, {
+                            void patchThreadAndSync(selectedThread.id, {
                               stage: e.target.value as WhatsAppFollowUpStage,
                             })
                           }
@@ -783,7 +842,7 @@ export default function WhatsAppPage() {
                               type="button"
                               onClick={() => {
                                 void navigator.clipboard.writeText(stepSuggestion.text);
-                                void updateWhatsAppThread(brand.id, selectedThread.id, {
+                                void patchThreadAndSync(selectedThread.id, {
                                   followUpStep: nextStep,
                                   stage: `followup_${nextStep}`,
                                 });
@@ -868,16 +927,35 @@ export default function WhatsAppPage() {
             </p>
           </div>
         </div>
-        {canManage && (
-          <button
-            type="button"
-            onClick={openSettings}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2 text-sm font-bold text-slate-800 hover:bg-stone-50"
-          >
-            <Settings className="h-4 w-4" />
-            Switch Mode / Settings
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {mode !== 'none' && (
+            <div className="flex items-center gap-2 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs text-slate-600">
+              <span>
+                5-min auto-refresh · {lastFetchedAt ? `Fetched ${formatIstDateTime(new Date(lastFetchedAt).toISOString())}` : 'Ready'}
+              </span>
+              <button
+                type="button"
+                disabled={scanning}
+                onClick={() => void refreshStoredReportNow()}
+                className="inline-flex items-center gap-1 rounded-lg bg-stone-100 px-2.5 py-1 font-bold text-slate-800 hover:bg-stone-200 disabled:opacity-50"
+                title="Fetch latest DB report & chats now (otherwise refreshes every 5 minutes)"
+              >
+                <RefreshCw className={`h-3 w-3 ${scanning ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+            </div>
+          )}
+          {canManage && (
+            <button
+              type="button"
+              onClick={openSettings}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2 text-sm font-bold text-slate-800 hover:bg-stone-50"
+            >
+              <Settings className="h-4 w-4" />
+              Switch Mode / Settings
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Mode Selection Gate when Disabled */}

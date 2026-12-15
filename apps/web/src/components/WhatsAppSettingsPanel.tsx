@@ -12,7 +12,7 @@ import { InfoTip } from './ui/InfoTip';
 import { Field } from './ui/StudioControls';
 import { useStudio } from '../context/StudioContext';
 import { isFirebaseConfigured } from '../firebase';
-import { subscribeToWhatsAppBrandData } from '../services/cloudStore';
+import { fetchWhatsAppAccountsData } from '../services/cloudStore';
 import { HELP_TEXT } from '../help/helpText';
 
 export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }) {
@@ -114,16 +114,15 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
         .catch(() => {});
     }
     if (!isFirebaseConfigured) return;
-    return subscribeToWhatsAppBrandData(
-      brand.id,
-      {
-        onThreads: () => {},
-        onOutbox: () => {},
-        onReport: () => {},
-        onAccounts: (list) => setAccounts(list),
-      },
-      () => {},
-    );
+    let cancelled = false;
+    void fetchWhatsAppAccountsData(brand.id)
+      .then((list) => {
+        if (!cancelled) setAccounts(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [brand.id]);
 
   const activeAccount = accounts.find((a) => a.id === selectedAccountId);
@@ -167,6 +166,7 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
         pairingPhone: pairingPhone.trim() || undefined,
       });
       setScannerStatus(s);
+      void fetchWhatsAppAccountsData(brand.id, { force: true }).then(setAccounts).catch(() => {});
       if (s.qrDataUrl) {
         showToast({ message: `Scan QR with WhatsApp → Linked devices for ${targetLabel}.` });
       } else if (s.state === 'open') {

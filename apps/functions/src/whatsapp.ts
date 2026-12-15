@@ -370,6 +370,14 @@ export async function rebuildAndSaveBrandWaReport(
   return adv;
 }
 
+/** Rebuilds cached DB report ONLY if missing or older than 5 minutes (prevents read spikes on per-thread edits). */
+export async function rebuildBrandWaReportIfStale(
+  brand: BrandProfile,
+  accountFilter = 'all',
+): Promise<WhatsAppAdvancedReport> {
+  return getOrBuildCachedBrandWaReport(brand, accountFilter, false);
+}
+
 /** Reads the cached DB report (1 Firestore read) unless missing, stale (>5 min), or explicitly refreshed. */
 export async function getOrBuildCachedBrandWaReport(
   brand: BrandProfile,
@@ -702,6 +710,18 @@ export async function handleWhatsAppBrandAction(
           : 'whatsapp_mcp';
 
     const accountFilter = typeof body.accountId === 'string' && body.accountId.trim() ? body.accountId.trim() : 'all';
+    const reportKey = accountFilter !== 'all' ? `account_${accountFilter}` : 'latest';
+    if (incomingChats.length === 0 && body.force !== true) {
+      const cachedSnap = await brandWaReportRef(brandId, reportKey).get();
+      if (cachedSnap.exists) {
+        const cached = cachedSnap.data() as WhatsAppAdvancedReport;
+        const ageMs = Date.now() - Date.parse(String(cached.generatedAt || ''));
+        if (cached.funnel && cached.queues && Number.isFinite(ageMs) && ageMs < 5 * 60_000) {
+          return { status: 200, json: { ok: true, report: cached, syncedEnquiries: 0, cached: true } };
+        }
+      }
+    }
+
     if (incomingChats.length > 0) {
       await persistUploadedChatsToBrand(brand, incomingChats, cfg, sourceType);
     } else if (brand.whatsapp?.mode === 'scanner_readonly') {
@@ -890,7 +910,7 @@ export async function handleWhatsAppBrandAction(
     await chatRef.update(patch);
     const brandSnap = await db().doc(`brands/${brandId}`).get();
     if (brandSnap.exists) {
-      await rebuildAndSaveBrandWaReport({ id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) }).catch(() => undefined);
+      await rebuildBrandWaReportIfStale({ id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) }).catch(() => undefined);
     }
     return { status: 200, json: { ok: true, chatId: chatRef.id } };
   }
@@ -951,7 +971,7 @@ export async function handleWhatsAppBrandAction(
       unread: 0,
       updatedAt: now,
     });
-    await rebuildAndSaveBrandWaReport(brand).catch(() => undefined);
+    await rebuildBrandWaReportIfStale(brand).catch(() => undefined);
     return { status: 200, json: { ok: true, waMessageId } };
   }
 

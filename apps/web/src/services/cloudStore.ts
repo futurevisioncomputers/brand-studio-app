@@ -3,7 +3,10 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   setDoc,
   updateDoc,
@@ -1180,6 +1183,104 @@ export async function cloudLoadLearning(brandId: string): Promise<{
   return { learn, ask: ask as never, audience: audience as never };
 }
 
+export const WA_REFRESH_INTERVAL_MS = 5 * 60_000;
+
+interface CachedWhatsAppBrandSnapshot {
+  fetchedAt: number;
+  threads: WhatsAppThread[];
+  outbox: WhatsAppOutboxItem[];
+  report: WhatsAppActionReport | null;
+  session: WhatsAppSessionState | null;
+  accounts: WhatsAppAccountSummary[];
+}
+
+const waBrandCache = new Map<string, CachedWhatsAppBrandSnapshot>();
+const waAccountsCache = new Map<string, { fetchedAt: number; accounts: WhatsAppAccountSummary[] }>();
+const waMessagesCache = new Map<string, { fetchedAt: number; messages: WhatsAppMessage[] }>();
+
+export function invalidateWhatsAppBrandCache(brandId: string): void {
+  waBrandCache.delete(brandId);
+  waAccountsCache.delete(brandId);
+}
+
+/**
+ * Fetches WhatsApp report, threads (capped at 150), outbox, session & accounts once,
+ * enforcing a 5-minute cooldown unless `force = true` (explicit button click).
+ * Eliminates real-time `onSnapshot` read explosions across every message/tab switch.
+ */
+export async function fetchWhatsAppBrandData(
+  brandId: string,
+  opts: { force?: boolean } = {},
+): Promise<{
+  fetchedAt: number;
+  threads: WhatsAppThread[];
+  outbox: WhatsAppOutboxItem[];
+  report: WhatsAppActionReport | null;
+  session: WhatsAppSessionState | null;
+  accounts: WhatsAppAccountSummary[];
+}> {
+  const clients = getFirebaseClients();
+  if (!clients || !brandId) {
+    return { fetchedAt: Date.now(), threads: [], outbox: [], report: null, session: null, accounts: [] };
+  }
+  const existing = waBrandCache.get(brandId);
+  if (!opts.force && existing && Date.now() - existing.fetchedAt < WA_REFRESH_INTERVAL_MS) {
+    return existing;
+  }
+
+  const { db } = clients;
+  const [chatsSnap, outboxSnap, reportSnap, sessionSnap, accountsSnap] = await Promise.all([
+    getDocs(query(collection(db, 'brands', brandId, 'waChats'), orderBy('lastMessageAt', 'desc'), limit(150))),
+    getDocs(query(collection(db, 'brands', brandId, 'waOutbox'), limit(40))),
+    getDoc(doc(db, 'brands', brandId, 'waReports', 'latest')),
+    getDoc(doc(db, 'brands', brandId, 'waSession', 'state')),
+    getDocs(collection(db, 'brands', brandId, 'waAccounts')),
+  ]);
+
+  const threads = chatsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WhatsAppThread, 'id'>) }));
+  threads.sort((a, b) => String(b.lastMessageAt || '').localeCompare(String(a.lastMessageAt || '')));
+
+  const outbox = outboxSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WhatsAppOutboxItem, 'id'>) }));
+  outbox.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+  const report = reportSnap.exists()
+    ? { id: reportSnap.id, ...(reportSnap.data() as Omit<WhatsAppActionReport, 'id'>) }
+    : null;
+  const session = sessionSnap.exists() ? { ...(sessionSnap.data() as WhatsAppSessionState), brandId } : null;
+  const accounts = accountsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WhatsAppAccountSummary, 'id'>) }));
+  accounts.sort((a, b) => (a.id === 'default' ? -1 : b.id === 'default' ? 1 : a.label.localeCompare(b.label)));
+
+  const next: CachedWhatsAppBrandSnapshot = {
+    fetchedAt: Date.now(),
+    threads,
+    outbox,
+    report,
+    session,
+    accounts,
+  };
+  waBrandCache.set(brandId, next);
+  waAccountsCache.set(brandId, { fetchedAt: next.fetchedAt, accounts });
+  return next;
+}
+
+/** Lightweight account-only fetch for Settings (never reads `waChats` or `waReports`). */
+export async function fetchWhatsAppAccountsData(
+  brandId: string,
+  opts: { force?: boolean } = {},
+): Promise<WhatsAppAccountSummary[]> {
+  const clients = getFirebaseClients();
+  if (!clients || !brandId) return [];
+  const cached = waAccountsCache.get(brandId);
+  if (!opts.force && cached && Date.now() - cached.fetchedAt < WA_REFRESH_INTERVAL_MS) {
+    return cached.accounts;
+  }
+  const snap = await getDocs(collection(clients.db, 'brands', brandId, 'waAccounts'));
+  const accounts = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WhatsAppAccountSummary, 'id'>) }));
+  accounts.sort((a, b) => (a.id === 'default' ? -1 : b.id === 'default' ? 1 : a.label.localeCompare(b.label)));
+  waAccountsCache.set(brandId, { fetchedAt: Date.now(), accounts });
+  return accounts;
+}
+
 export function subscribeToWhatsAppBrandData(
   brandId: string,
   callbacks: {
@@ -1188,11 +1289,11 @@ export function subscribeToWhatsAppBrandData(
     onReport: (report: WhatsAppActionReport | null) => void;
     onSession?: (session: WhatsAppSessionState | null) => void;
     onAccounts?: (accounts: WhatsAppAccountSummary[]) => void;
+    onFetchedAt?: (ts: number) => void;
   },
   onError: (err: string) => void,
 ): Unsubscribe {
-  const clients = getFirebaseClients();
-  if (!clients || !brandId) {
+  if (!getFirebaseClients() || !brandId) {
     callbacks.onThreads([]);
     callbacks.onOutbox([]);
     callbacks.onReport(null);
@@ -1200,60 +1301,27 @@ export function subscribeToWhatsAppBrandData(
     callbacks.onAccounts?.([]);
     return () => {};
   }
-  const { db } = clients;
-  const u1 = onSnapshot(
-    collection(db, 'brands', brandId, 'waChats'),
-    (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WhatsAppThread, 'id'>) }));
-      list.sort((a, b) => String(b.lastMessageAt || '').localeCompare(String(a.lastMessageAt || '')));
-      callbacks.onThreads(list);
-    },
-    (err) => onError(err.message),
-  );
-  const u2 = onSnapshot(
-    collection(db, 'brands', brandId, 'waOutbox'),
-    (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WhatsAppOutboxItem, 'id'>) }));
-      list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-      callbacks.onOutbox(list);
-    },
-    (err) => onError(err.message),
-  );
-  const u3 = onSnapshot(
-    doc(db, 'brands', brandId, 'waReports', 'latest'),
-    (snap) => {
-      callbacks.onReport(snap.exists() ? ({ id: snap.id, ...(snap.data() as Omit<WhatsAppActionReport, 'id'>) }) : null);
-    },
-    (err) => onError(err.message),
-  );
-  const u4 = callbacks.onSession
-    ? onSnapshot(
-        doc(db, 'brands', brandId, 'waSession', 'state'),
-        (snap) => {
-          callbacks.onSession?.(
-            snap.exists() ? ({ ...(snap.data() as WhatsAppSessionState), brandId }) : null,
-          );
-        },
-        (err) => onError(err.message),
-      )
-    : () => {};
-  const u5 = callbacks.onAccounts
-    ? onSnapshot(
-        collection(db, 'brands', brandId, 'waAccounts'),
-        (snap) => {
-          const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WhatsAppAccountSummary, 'id'>) }));
-          list.sort((a, b) => (a.id === 'default' ? -1 : b.id === 'default' ? 1 : a.label.localeCompare(b.label)));
-          callbacks.onAccounts?.(list);
-        },
-        (err) => onError(err.message),
-      )
-    : () => {};
+  let cancelled = false;
+  const run = (force = false) => {
+    void fetchWhatsAppBrandData(brandId, { force })
+      .then((data) => {
+        if (cancelled) return;
+        callbacks.onThreads(data.threads);
+        callbacks.onOutbox(data.outbox);
+        callbacks.onReport(data.report);
+        callbacks.onSession?.(data.session);
+        callbacks.onAccounts?.(data.accounts);
+        callbacks.onFetchedAt?.(data.fetchedAt);
+      })
+      .catch((err) => {
+        if (!cancelled) onError(err instanceof Error ? err.message : 'Failed to fetch WhatsApp data.');
+      });
+  };
+  run(false);
+  const timer = window.setInterval(() => run(true), WA_REFRESH_INTERVAL_MS);
   return () => {
-    u1();
-    u2();
-    u3();
-    u4();
-    u5();
+    cancelled = true;
+    window.clearInterval(timer);
   };
 }
 
@@ -1268,15 +1336,26 @@ export function subscribeToWhatsAppMessages(
     onMessages([]);
     return () => {};
   }
-  return onSnapshot(
-    collection(clients.db, 'brands', brandId, 'waChats', chatId, 'messages'),
-    (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WhatsAppMessage, 'id'>) }));
-      list.sort((a, b) => String(a.ts || '').localeCompare(String(b.ts || '')));
+  const cacheKey = `${brandId}::${chatId}`;
+  const cached = waMessagesCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < WA_REFRESH_INTERVAL_MS) {
+    onMessages(cached.messages);
+    return () => {};
+  }
+  let cancelled = false;
+  void getDocs(query(collection(clients.db, 'brands', brandId, 'waChats', chatId, 'messages'), orderBy('ts', 'desc'), limit(60)))
+    .then((snap) => {
+      if (cancelled) return;
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WhatsAppMessage, 'id'>) })).reverse();
+      waMessagesCache.set(cacheKey, { fetchedAt: Date.now(), messages: list });
       onMessages(list);
-    },
-    (err) => onError(err.message),
-  );
+    })
+    .catch((err) => {
+      if (!cancelled) onError(err instanceof Error ? err.message : 'Failed to load messages.');
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 export async function cloudSaveWhatsAppConfig(
@@ -1404,13 +1483,14 @@ export async function cloudDeleteWhatsAppAccount(brandId: string, accountId: str
 
 export async function cloudSyncWhatsAppScannerReport(
   brandId: string,
-  input?: { sinceDays?: number; syncEnquiries?: boolean; accountId?: string },
+  input?: { sinceDays?: number; syncEnquiries?: boolean; accountId?: string; force?: boolean },
 ): Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }> {
   return callCloudFunction('brandApi', {
     action: 'wa-scanner-sync-report',
     brandId,
     sinceDays: input?.sinceDays ?? 30,
     syncEnquiries: Boolean(input?.syncEnquiries),
+    ...(input?.force ? { force: true } : {}),
     ...(input?.accountId ? { accountId: input.accountId } : {}),
   });
 }
