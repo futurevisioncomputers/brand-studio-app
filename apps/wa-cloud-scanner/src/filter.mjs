@@ -283,23 +283,25 @@ export function extractBaileysMessageText(message) {
   let mediaType = null;
   let mediaMime = null;
   let mediaFileName = null;
+  let mediaFileSize = 0;
   if (m.imageMessage || m.productMessage?.product?.productImage || m.interactiveMessage?.header?.imageMessage) {
+    const imgNode = m.imageMessage || m.productMessage?.product?.productImage || m.interactiveMessage?.header?.imageMessage;
     mediaType = 'image';
-    mediaMime =
-      m.imageMessage?.mimetype ||
-      m.productMessage?.product?.productImage?.mimetype ||
-      m.interactiveMessage?.header?.imageMessage?.mimetype ||
-      'image/jpeg';
+    mediaMime = imgNode?.mimetype || 'image/jpeg';
+    mediaFileSize = Number(imgNode?.fileLength || 0);
   } else if (m.videoMessage) {
     mediaType = 'video';
     mediaMime = m.videoMessage.mimetype || 'video/mp4';
+    mediaFileSize = Number(m.videoMessage.fileLength || 0);
   } else if (m.audioMessage) {
     mediaType = 'audio';
     mediaMime = m.audioMessage.mimetype || 'audio/ogg; codecs=opus';
+    mediaFileSize = Number(m.audioMessage.fileLength || 0);
   } else if (m.documentMessage) {
     mediaType = 'document';
     mediaMime = m.documentMessage.mimetype || 'application/octet-stream';
     mediaFileName = m.documentMessage.fileName || null;
+    mediaFileSize = Number(m.documentMessage.fileLength || 0);
   }
 
   const ctx =
@@ -311,5 +313,41 @@ export function extractBaileysMessageText(message) {
     null;
   const ad = ctx?.externalAdReply;
   const adTitle = ad ? [ad.title, ad.body].filter(Boolean).join(' | ') || null : null;
-  return { text, adTitle, mediaType, mediaMime, mediaFileName };
+  return { text, adTitle, mediaType, mediaMime, mediaFileName, mediaFileSize };
+}
+
+export const MAX_WA_VIDEO_BYTES = 1.5 * 1024 * 1024;
+export const MAX_WA_DOC_OR_AUDIO_BYTES = 2 * 1024 * 1024;
+export const MAX_WA_RAW_IMAGE_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Decides before downloading from WhatsApp whether a media payload should be fetched & stored:
+ * - Never downloads Photo/Video/Voice/Document for `personal` chats
+ * - Skips heavy videos (`>1.5 MB`) and oversize docs/audio (`>2 MB`)
+ * - Skips re-downloading media already stored on this message
+ */
+export function shouldDownloadWaMedia({
+  includeMedia,
+  mediaType,
+  mediaFileSize = 0,
+  label = 'inquiry',
+  existingMediaUrl = '',
+}) {
+  if (!includeMedia || !mediaType) return { download: false, reason: 'disabled' };
+  if (!['image', 'video', 'audio', 'document'].includes(mediaType)) {
+    return { download: false, reason: 'unsupported_type' };
+  }
+  if (existingMediaUrl) return { download: false, reason: 'already_uploaded' };
+  if (label === 'personal') return { download: false, reason: 'personal_skip' };
+  const size = Number(mediaFileSize || 0);
+  if (mediaType === 'video' && (size === 0 || size > MAX_WA_VIDEO_BYTES)) {
+    return { download: false, reason: 'skip_heavy_video' };
+  }
+  if ((mediaType === 'document' || mediaType === 'audio') && size > MAX_WA_DOC_OR_AUDIO_BYTES) {
+    return { download: false, reason: 'skip_oversize_file' };
+  }
+  if (mediaType === 'image' && size > MAX_WA_RAW_IMAGE_BYTES) {
+    return { download: false, reason: 'skip_oversize_image' };
+  }
+  return { download: true };
 }

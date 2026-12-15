@@ -21,7 +21,10 @@ import {
   classifyUnsavedChatCategory,
   detectFollowUpStepFromText,
   extractBaileysMessageText,
+  MAX_WA_DOC_OR_AUDIO_BYTES,
+  MAX_WA_VIDEO_BYTES,
   normalizePhoneDigits,
+  shouldDownloadWaMedia,
 } from './filter.mjs';
 import { clearFirestoreAuthState, isAuthRegistered, useFirestoreAuthState } from './firestoreAuth.mjs';
 
@@ -226,6 +229,8 @@ export async function persistScannedMessageToBrand({
   mediaType,
   mediaMime,
   mediaFileName,
+  mediaFileSize,
+  resolveMediaUpload,
   fromMe,
   tsIso,
   isGroup,
@@ -250,27 +255,9 @@ export async function persistScannedMessageToBrand({
   const msgRef = chatRef.collection('messages').doc(String(msgId || `wa-${Date.now()}`));
   const by = fromMe ? 'staff_phone' : 'customer';
 
-  const msgExists = (await msgRef.get()).exists;
-  await msgRef.set(
-    {
-      id: msgRef.id,
-      chatId: storedDocId,
-      brandId,
-      accountId: cleanAcc,
-      ...(accountLabel ? { accountLabel } : {}),
-      ...(accountPhone ? { accountPhone } : {}),
-      by,
-      text: String(text || '').slice(0, 4000),
-      ...(adTitle ? { adTitle: String(adTitle).slice(0, 200) } : {}),
-      ...(mediaUrl ? { mediaUrl: String(mediaUrl), mediaType: String(mediaType || 'image') } : {}),
-      ...(mediaMime ? { mediaMime: String(mediaMime).slice(0, 120) } : {}),
-      ...(mediaFileName ? { mediaFileName: String(mediaFileName).slice(0, 160) } : {}),
-      ts: tsIso,
-      waMessageId: msgRef.id,
-    },
-    { merge: true },
-  );
-
+  const existingMsgSnap = await msgRef.get();
+  const msgExists = existingMsgSnap.exists;
+  const existingMediaUrl = msgExists ? String(existingMsgSnap.data()?.mediaUrl || '') : '';
   const existing = await chatRef.get();
   const prev = existing.exists ? existing.data() : null;
   const prevLatest = prev?.lastMessageAt ? String(prev.lastMessageAt) : '';
@@ -328,6 +315,49 @@ export async function persistScannedMessageToBrand({
     check.label === 'student'
       ? 'student'
       : prev?.customerType || 'new_enquiry';
+
+  let finalMediaUrl = mediaUrl || '';
+  let finalMediaType = mediaType || '';
+  let finalMediaMime = mediaMime || '';
+  let finalMediaFileName = mediaFileName || '';
+  if (!finalMediaUrl && typeof resolveMediaUpload === 'function' && effectiveLabel !== 'personal') {
+    const decision = shouldDownloadWaMedia({
+      includeMedia: Boolean(filterCfg?.includeMedia),
+      mediaType,
+      mediaFileSize,
+      label: effectiveLabel,
+      existingMediaUrl,
+    });
+    if (decision.download) {
+      const uploaded = await resolveMediaUpload().catch(() => null);
+      if (uploaded?.mediaUrl) {
+        finalMediaUrl = uploaded.mediaUrl;
+        finalMediaType = uploaded.mediaType || finalMediaType;
+        finalMediaMime = uploaded.mediaMime || finalMediaMime;
+        finalMediaFileName = uploaded.mediaFileName || finalMediaFileName;
+      }
+    }
+  }
+
+  await msgRef.set(
+    {
+      id: msgRef.id,
+      chatId: storedDocId,
+      brandId,
+      accountId: cleanAcc,
+      ...(accountLabel ? { accountLabel } : {}),
+      ...(accountPhone ? { accountPhone } : {}),
+      by,
+      text: String(text || '').slice(0, 4000),
+      ...(adTitle ? { adTitle: String(adTitle).slice(0, 200) } : {}),
+      ...(finalMediaUrl ? { mediaUrl: String(finalMediaUrl), mediaType: String(finalMediaType || 'image') } : {}),
+      ...(finalMediaMime ? { mediaMime: String(finalMediaMime).slice(0, 120) } : {}),
+      ...(finalMediaFileName ? { mediaFileName: String(finalMediaFileName).slice(0, 160) } : {}),
+      ts: tsIso,
+      waMessageId: msgRef.id,
+    },
+    { merge: true },
+  );
 
   const derivedStep =
     bestMatchedStep !== null
@@ -542,6 +572,7 @@ class BrandScannerSession {
       businessMarkers: wa.businessMarkers,
       blockedPhones: wa.blockedPhones ?? [],
       followUpTemplates: wa.followUpTemplates || {},
+      includeMedia: Boolean(wa.includeMedia),
     };
     const mpc = Number(wa.messagesPerChat || 10);
     this.messagesPerChat = [1, 5, 10, 20].includes(mpc) ? mpc : 10;
@@ -623,7 +654,13 @@ class BrandScannerSession {
 
   async maybeUploadMedia(msg, mediaInfo, storedDocId, msgId) {
     if (!this.includeMedia || !mediaInfo?.mediaType) return null;
-    if (!['image', 'video', 'audio', 'document'].includes(mediaInfo.mediaType)) return null;
+    const preCheck = shouldDownloadWaMedia({
+      includeMedia: this.includeMedia,
+      mediaType: mediaInfo.mediaType,
+      mediaFileSize: mediaInfo.mediaFileSize,
+      label: 'inquiry',
+    });
+    if (!preCheck.download) return null;
     try {
       const buf = await downloadMediaMessage(
         msg,
@@ -631,14 +668,40 @@ class BrandScannerSession {
         {},
         { logger: this.logger, reuploadRequest: this.sock?.updateMediaMessage },
       );
-      if (!Buffer.isBuffer(buf) || buf.length === 0 || buf.length > 10 * 1024 * 1024) return null;
+      if (!Buffer.isBuffer(buf) || buf.length === 0) return null;
+      if (mediaInfo.mediaType === 'video' && buf.length > MAX_WA_VIDEO_BYTES) return null;
+      if ((mediaInfo.mediaType === 'audio' || mediaInfo.mediaType === 'document') && buf.length > MAX_WA_DOC_OR_AUDIO_BYTES) {
+        return null;
+      }
+
+      let uploadBuf = buf;
+      let cleanMime = String(mediaInfo.mediaMime || '').split(';')[0].trim();
       const extMap = { image: 'jpg', video: 'mp4', audio: 'ogg', document: 'bin' };
-      const cleanMime = String(mediaInfo.mediaMime || '').split(';')[0].trim();
-      const guessedExt = cleanMime.includes('/') ? cleanMime.split('/')[1].replace(/[^a-z0-9]/gi, '') : '';
-      const ext = guessedExt || extMap[mediaInfo.mediaType] || 'bin';
+      let guessedExt = cleanMime.includes('/') ? cleanMime.split('/')[1].replace(/[^a-z0-9]/gi, '') : '';
+      let ext = guessedExt || extMap[mediaInfo.mediaType] || 'bin';
+
+      if (mediaInfo.mediaType === 'image' && buf.length > 40 * 1024) {
+        try {
+          const { default: sharp } = await import('sharp');
+          const compressed = await sharp(buf)
+            .rotate()
+            .resize(1080, 1080, { fit: 'inside', withoutEnlargement: true })
+            .webp({ quality: 72, effort: 3 })
+            .toBuffer();
+          if (compressed.length > 0 && compressed.length < buf.length) {
+            uploadBuf = compressed;
+            cleanMime = 'image/webp';
+            ext = 'webp';
+          }
+        } catch {
+          // Fallback to original image buffer if sharp is unavailable or image format unsupported
+        }
+      }
+      if (uploadBuf.length > 3 * 1024 * 1024) return null;
+
       const bucketName = process.env.FIREBASE_STORAGE_BUCKET || 'fv-brand-studio.firebasestorage.app';
       const file = getStorage().bucket(bucketName).file(`brands/${this.brandId}/waMedia/${storedDocId}/${msgId}.${ext}`);
-      await file.save(buf, { contentType: cleanMime || 'application/octet-stream', resumable: false });
+      await file.save(uploadBuf, { contentType: cleanMime || 'application/octet-stream', resumable: false });
       const mediaUrl = await getDownloadURL(file);
       return {
         mediaUrl,
@@ -665,7 +728,7 @@ class BrandScannerSession {
     if (!phoneDigits) return { stored: false, reason: 'invalid_phone' };
     const docId = isLid ? `lid_${phoneDigits}` : phoneDigits;
 
-    const { text, adTitle, mediaType, mediaMime, mediaFileName } = extractBaileysMessageText(msg.message);
+    const { text, adTitle, mediaType, mediaMime, mediaFileName, mediaFileSize } = extractBaileysMessageText(msg.message);
     if (!text && !adTitle) return { stored: false, reason: 'empty_text' };
 
     const unixSec = Number(msg.messageTimestamp);
@@ -697,7 +760,6 @@ class BrandScannerSession {
     const tsIso = new Date(tsMs).toISOString();
     const storedDocId = chatDocIdFor(this.accountId, docId);
     const msgId = key.id || `scan-${Date.now().toString(36)}`;
-    const uploadedMedia = await this.maybeUploadMedia(msg, { mediaType, mediaMime, mediaFileName }, storedDocId, msgId);
 
     const res = await persistScannedMessageToBrand({
       db: this.db,
@@ -714,11 +776,16 @@ class BrandScannerSession {
       msgId,
       text: text || `[Ad enquiry] ${adTitle}`,
       adTitle,
-      ...(uploadedMedia || {}),
+      mediaType,
+      mediaMime,
+      mediaFileName,
+      mediaFileSize,
+      resolveMediaUpload: () =>
+        this.maybeUploadMedia(msg, { mediaType, mediaMime, mediaFileName, mediaFileSize }, storedDocId, msgId),
       fromMe: Boolean(key.fromMe),
       tsIso,
       isGroup: false,
-      filterCfg: this.filterCfg,
+      filterCfg: { ...this.filterCfg, includeMedia: this.includeMedia },
     });
     if (res.stored) {
       this.syncedCount += 1;

@@ -47,6 +47,20 @@ import {
 } from '../services/cloudStore';
 import { isFirebaseConfigured } from '../firebase';
 
+const LOCAL_LABEL_STYLES: Record<
+  WhatsAppSimpleLabel,
+  { badge: string; active: string }
+> = {
+  inquiry: { badge: 'bg-amber-100 text-amber-900', active: 'bg-amber-700 text-white' },
+  follow_up_1: { badge: 'bg-sky-100 text-sky-900', active: 'bg-sky-800 text-white' },
+  follow_up_2: { badge: 'bg-indigo-100 text-indigo-900', active: 'bg-indigo-800 text-white' },
+  follow_up_3: { badge: 'bg-violet-100 text-violet-900', active: 'bg-violet-800 text-white' },
+  student: { badge: 'bg-teal-100 text-teal-900', active: 'bg-teal-800 text-white' },
+  marketing: { badge: 'bg-purple-100 text-purple-900', active: 'bg-purple-800 text-white' },
+  personal: { badge: 'bg-rose-100 text-rose-900', active: 'bg-rose-800 text-white' },
+  other: { badge: 'bg-slate-200 text-slate-800', active: 'bg-slate-800 text-white' },
+};
+
 function formatNameAndPhone(name: string | undefined, phone: string | undefined) {
   const cleanPhone = String(phone || '').trim();
   const cleanName = String(name || '').trim();
@@ -600,13 +614,14 @@ export default function WhatsAppPage() {
               ['inquiry', 'follow_up_1', 'follow_up_2', 'follow_up_3', 'student', 'marketing', 'personal', 'other'] as const
             ).map((key) => {
               const meta = WHATSAPP_SIMPLE_LABEL_META[key];
+              const style = LOCAL_LABEL_STYLES[key];
               return (
                 <button
                   key={key}
                   type="button"
                   onClick={() => setThreadFilter(key)}
                   className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
-                    threadFilter === key ? meta.activePillClass : 'bg-stone-100 text-slate-700 hover:bg-stone-200'
+                    threadFilter === key ? style.active : 'bg-stone-100 text-slate-700 hover:bg-stone-200'
                   }`}
                 >
                   {meta.title} ({labelCounts[key]})
@@ -634,6 +649,7 @@ export default function WhatsAppPage() {
                 const { primary, secondary } = formatNameAndPhone(t.customerName, t.phone);
                 const sl = resolveSimpleWhatsAppLabel(t, brand.whatsapp?.businessMarkers);
                 const meta = WHATSAPP_SIMPLE_LABEL_META[sl];
+                const style = LOCAL_LABEL_STYLES[sl];
                 return (
                   <button
                     key={t.id}
@@ -649,7 +665,7 @@ export default function WhatsAppPage() {
                           <p className="truncate text-xs font-extrabold">{primary}</p>
                           <span
                             className={`rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${
-                              active ? 'bg-white/20 text-white' : meta.badgeClass
+                              active ? 'bg-white/20 text-white' : style.badge
                             }`}
                           >
                             {meta.title}
@@ -1064,8 +1080,7 @@ export default function WhatsAppPage() {
             </div>
             <p className="text-sm text-slate-600">
               Link one or more existing WhatsApp Business numbers over QR, keep personal contacts filtered, and build{' '}
-              <strong>Work Done</strong>, <strong>Pending Work</strong>, <strong>What To Do</strong>, and{' '}
-              <strong>What To Reply</strong> reports.
+              <strong>Work Done</strong> and <strong>Pending Work</strong> reports.
             </p>
             <button
               type="button"

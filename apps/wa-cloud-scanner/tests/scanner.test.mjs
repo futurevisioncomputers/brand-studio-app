@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyScannerContact, extractBaileysMessageText } from '../src/filter.mjs';
+import { classifyScannerContact, extractBaileysMessageText, shouldDownloadWaMedia } from '../src/filter.mjs';
 import { clearFirestoreAuthState, isAuthRegistered, useFirestoreAuthState } from '../src/firestoreAuth.mjs';
 import { backfillBrandChatNames, persistScannedMessageToBrand } from '../src/scannerManager.mjs';
 
@@ -509,4 +509,37 @@ test('treats contact containing student anywhere in name as student and detects 
     credsJson: JSON.stringify({ registered: false }),
   });
   assert.equal(await isAuthRegistered(db, 'otherbrand', 'default'), false);
+});
+
+test('skips all media for personal contacts, skips heavy videos >1.5MB, and allows inquiry images/voice notes', () => {
+  assert.equal(
+    shouldDownloadWaMedia({ includeMedia: true, mediaType: 'image', mediaFileSize: 500_000, label: 'personal' }).download,
+    false,
+  );
+  assert.equal(
+    shouldDownloadWaMedia({ includeMedia: true, mediaType: 'audio', mediaFileSize: 40_000, label: 'personal' }).download,
+    false,
+  );
+  assert.equal(
+    shouldDownloadWaMedia({ includeMedia: true, mediaType: 'video', mediaFileSize: 4_000_000, label: 'inquiry' }).download,
+    false,
+  );
+  assert.equal(
+    shouldDownloadWaMedia({
+      includeMedia: true,
+      mediaType: 'image',
+      mediaFileSize: 500_000,
+      label: 'inquiry',
+      existingMediaUrl: 'https://storage.example/already.webp',
+    }).download,
+    false,
+  );
+  assert.equal(
+    shouldDownloadWaMedia({ includeMedia: true, mediaType: 'image', mediaFileSize: 500_000, label: 'inquiry' }).download,
+    true,
+  );
+  assert.equal(
+    shouldDownloadWaMedia({ includeMedia: true, mediaType: 'audio', mediaFileSize: 40_000, label: 'inquiry' }).download,
+    true,
+  );
 });
