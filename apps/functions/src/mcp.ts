@@ -2,6 +2,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import {
   answerWhatsAppReportQuestion,
   formatIstDateTime,
+  isPersonalContactNameHidden,
   normalizePhoneDigits,
   resolveThreadFollowUpInfo,
   suggestedFollowUpMessageForThread,
@@ -336,8 +337,12 @@ export async function executeBrandMcpTool(
         return true;
       });
     const chats = matched.slice(0, limit).map((c) => {
-      if (includeFull) return { ...c, lastMessageIst: formatIstDateTime(String(c.lastMessageAt || '')) };
-      const info = resolveThreadFollowUpInfo(c as unknown as Partial<WhatsAppThread>);
+      const th = c as unknown as Partial<WhatsAppThread>;
+      const hidePersonal = isPersonalContactNameHidden(th, brand.whatsapp?.businessMarkers);
+      if (includeFull && !hidePersonal) {
+        return { ...c, lastMessageIst: formatIstDateTime(String(c.lastMessageAt || '')) };
+      }
+      const info = resolveThreadFollowUpInfo(th);
       return {
         phone: String(c.phone || ''),
         name: String(c.customerName || ''),
@@ -347,7 +352,7 @@ export async function executeBrandMcpTool(
         lastBy: String(c.lastMessageBy || 'customer'),
         ist: formatIstDateTime(String(c.lastMessageAt || '')),
         ...(c.accountLabel || c.accountId ? { acc: String(c.accountLabel || c.accountId) } : {}),
-        preview: String(c.lastText || '').slice(0, 70),
+        preview: hidePersonal ? 'Personal contact — messages hidden' : String(c.lastText || '').slice(0, 70),
       };
     });
     return { brandId: brand.id, totalMatched: matched.length, shown: chats.length, chats };
@@ -371,14 +376,16 @@ export async function executeBrandMcpTool(
       query,
       totalMatched: hits.length,
       matches: hits.slice(0, limit).map((c) => {
-        const info = resolveThreadFollowUpInfo(c as unknown as Partial<WhatsAppThread>);
+        const th = c as unknown as Partial<WhatsAppThread>;
+        const info = resolveThreadFollowUpInfo(th);
+        const hidePersonal = isPersonalContactNameHidden(th, brand.whatsapp?.businessMarkers);
         return {
           phone: String(c.phone || ''),
           name: String(c.customerName || ''),
           unsaved: info.isUnsaved,
           step: info.step,
           ist: formatIstDateTime(String(c.lastMessageAt || '')),
-          snippet: String(c.lastText || '').slice(0, 80),
+          snippet: hidePersonal ? 'Personal contact — messages hidden' : String(c.lastText || '').slice(0, 80),
         };
       }),
     };

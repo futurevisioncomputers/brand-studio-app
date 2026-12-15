@@ -36,17 +36,38 @@ export interface WhatsAppBusinessMarkers {
   student: string[];
 }
 
+export type WhatsAppSimpleLabel =
+  | 'inquiry'
+  | 'follow_up_1'
+  | 'follow_up_2'
+  | 'follow_up_3'
+  | 'student'
+  | 'marketing'
+  | 'personal'
+  | 'other';
+
+export const WHATSAPP_SIMPLE_LABEL_META: Record<
+  WhatsAppSimpleLabel,
+  { title: string; badgeClass: string; activePillClass: string }
+> = {
+  inquiry: { title: 'Inquiry', badgeClass: 'bg-amber-100 text-amber-900', activePillClass: 'bg-amber-700 text-white' },
+  follow_up_1: { title: 'Follow-up 1', badgeClass: 'bg-sky-100 text-sky-900', activePillClass: 'bg-sky-800 text-white' },
+  follow_up_2: { title: 'Follow-up 2', badgeClass: 'bg-indigo-100 text-indigo-900', activePillClass: 'bg-indigo-800 text-white' },
+  follow_up_3: { title: 'Follow-up 3', badgeClass: 'bg-violet-100 text-violet-900', activePillClass: 'bg-violet-800 text-white' },
+  student: { title: 'Student', badgeClass: 'bg-teal-100 text-teal-900', activePillClass: 'bg-teal-800 text-white' },
+  marketing: { title: 'Marketing', badgeClass: 'bg-purple-100 text-purple-900', activePillClass: 'bg-purple-800 text-white' },
+  personal: { title: 'Personal', badgeClass: 'bg-rose-100 text-rose-900', activePillClass: 'bg-rose-800 text-white' },
+  other: { title: 'Others', badgeClass: 'bg-slate-200 text-slate-800', activePillClass: 'bg-slate-700 text-white' },
+};
+
 export const DEFAULT_WA_BUSINESS_MARKERS: WhatsAppBusinessMarkers = {
   enquiry: ['enq', 'enquir', 'inquir'],
   student: ['student', 'students', 'citylight', 'city light', 'vesu', 'pal'],
 };
 
 /**
- * Returns `true` when a **saved** contact's name lacks any business/student marker
- * (`enq`, `enquiry`, `inquiry`, `Vesu`, `Citylight`, `Pal`, `student`, `students`),
- * indicating personal contact details whose messages should remain hidden.
- * Unsaved numbers (including unsaved numbers showing only their public WhatsApp `pushName`)
- * NEVER fall under the personal category and always show all messages.
+ * Returns `true` when a thread is Personal (`label === 'personal'` OR an already-saved phonebook contact
+ * lacking business/student words: `inquiry`, `enq`, `enquiry`, `Vesu`, `Citylight`, `Pal`, `student`, `students`).
  */
 export function isPersonalContactNameHidden(
   target?:
@@ -63,6 +84,7 @@ export function isPersonalContactNameHidden(
   businessMarkers?: Partial<WhatsAppBusinessMarkers>,
 ): boolean {
   const obj = target && typeof target === 'object' ? target : null;
+  if (obj?.label === 'personal') return true;
   const clean = String(obj ? obj.customerName ?? obj.name ?? '' : target ?? '').trim();
   if (!clean) return false;
   if (/^\+?[\d\s\-()]+$/.test(clean) || clean.startsWith('WhatsApp User ')) return false;
@@ -129,7 +151,17 @@ export interface WhatsAppThread {
   isSavedContact?: boolean;
   phone: string;
   chatJid: string;
-  label: 'new' | 'enquiry' | 'marketing' | 'other' | 'student';
+  label:
+    | 'new'
+    | 'enquiry'
+    | 'inquiry'
+    | 'follow_up_1'
+    | 'follow_up_2'
+    | 'follow_up_3'
+    | 'marketing'
+    | 'personal'
+    | 'other'
+    | 'student';
   isSavedEnq?: boolean;
   manualCategory?: boolean;
   matchedFollowUpStep?: WhatsAppFollowUpStep;
@@ -542,8 +574,155 @@ export function detectFollowUpStepFromText(
   return null;
 }
 
+export function resolveSimpleWhatsAppLabel(
+  thread: Partial<WhatsAppThread>,
+  businessMarkers?: Partial<WhatsAppBusinessMarkers>,
+): WhatsAppSimpleLabel {
+  if (isPersonalContactNameHidden(thread, businessMarkers)) return 'personal';
+  const name = String(thread.customerName || '').trim();
+  if (
+    /student/i.test(name) ||
+    thread.label === 'student' ||
+    thread.customerType === 'student' ||
+    thread.customerType === 'repeat_customer'
+  ) {
+    return 'student';
+  }
+  if (
+    thread.label === 'follow_up_3' ||
+    thread.matchedFollowUpStep === 4 ||
+    thread.followUpStep === 4 ||
+    thread.stage === 'followup_4'
+  ) {
+    return 'follow_up_3';
+  }
+  if (
+    thread.label === 'follow_up_2' ||
+    thread.matchedFollowUpStep === 3 ||
+    thread.followUpStep === 3 ||
+    thread.stage === 'followup_3'
+  ) {
+    return 'follow_up_2';
+  }
+  if (
+    thread.label === 'follow_up_1' ||
+    thread.matchedFollowUpStep === 2 ||
+    thread.followUpStep === 2 ||
+    thread.stage === 'followup_2'
+  ) {
+    return 'follow_up_1';
+  }
+  if (thread.label === 'marketing') return 'marketing';
+  if (thread.label === 'other') return 'other';
+  return 'inquiry';
+}
+
 /**
- * Resolves whether a WhatsApp thread is an Unsaved number (segregated as Enquiry / Marketing / Other)
+ * Classifies a full WhatsApp conversation intelligently into the 8 clean labels:
+ * `inquiry` (includes brochure), `follow_up_1`, `follow_up_2`, `follow_up_3`,
+ * `student`, `marketing`, `personal`, or `other`.
+ */
+export function classifyConversationIntelligently(input: {
+  customerName?: string | null;
+  pushName?: string | null;
+  isSavedContact?: boolean;
+  customerType?: string | null;
+  stage?: string | null;
+  adTitle?: string | null;
+  businessMarkers?: Partial<WhatsAppBusinessMarkers>;
+  templates?: Partial<WhatsAppFollowUpTemplates>;
+  messages?: readonly { by?: string; text?: string | null; mediaType?: string | null }[];
+}): { label: WhatsAppSimpleLabel; matchedStep: WhatsAppFollowUpStep | null } {
+  const name = String(input.customerName || '').trim();
+  const isSaved = input.isSavedContact === true;
+
+  // 1. Saved Student -> always converted student
+  if (/student/i.test(name) || input.customerType === 'student' || input.stage === 'converted') {
+    return { label: 'student', matchedStep: null };
+  }
+  const studentBoundaryMarkers = input.businessMarkers?.student ?? DEFAULT_WA_BUSINESS_MARKERS.student;
+  const hasEnqInName = /enq|enquir|inquir/i.test(name);
+  if (isSaved && !hasEnqInName && matchesMarkerWord(name, studentBoundaryMarkers, false)) {
+    return { label: 'student', matchedStep: null };
+  }
+
+  const msgs = Array.isArray(input.messages) ? input.messages : [];
+  let bestStep: WhatsAppFollowUpStep | null = null;
+  let hasAddressOrBrochureSent = Boolean(input.adTitle);
+  let hasInstituteCourseContext = hasEnqInName || Boolean(input.adTitle);
+  let hasReceivedMarketing = false;
+  let hasInformalChat = false;
+
+  const COURSE_ENQ_RE =
+    /maps\.app\.goo\.gl|google\.com\/maps|goo\.gl\/maps|\[location\]|\[WhatsApp Catalog|\[Catalog Product|citylight|city\s*light|\bvesu\b|\bpal\b|future\s*vision|futurevisioncomputers|nerdit\.in|\b(?:course|courses|python|tally|gst|data\s*analy|power\s*bi|tableau|excel|sql|graphic|canva|photoshop|illustrator|figma|ui\/ux|web\s*dev|full\s*stack|ccc|ms\s*office|ai\b|machine\s*learning|digital\s*marketing|seo\s*course|fees|fee\s*structure|batch|timings?|admission|demo\s*class|syllabus|curriculum|certificate|internship|address|location|brochure|enquir(?:y|e)|inquir(?:y|e))\b/i;
+
+  const INBOUND_MARKETING_RE =
+    /\b(?:brochure|catalog(?:ue)?|pamphlet|flyer|poster|leaflets?|promotional|promo\s*code|advertisement|marketing|sponsorship|hiring|we['’]?re\s*hiring|job\s*description|job\s*opening|partner\s*program|greetings\s*from|service\s*provider|valuers|podcast|negotiable|festival\s*(?:offer|sale)|special\s*offer|limited\s*(?:period\s*)?offer|flat\s*\d+\s*%|discount\s*up\s*to|new\s*collection|wholesale|franchise|dealership|bulk\s*sms|loan\s*offer|credit\s*card|insurance|real\s*estate|property|trip\s*for|tour\s*package|adventur)\b/i;
+
+  const INFORMAL_PERSONAL_RE =
+    /\b(?:ghar|mummy|papa|mom|dad|bhai|beta|didi|uncle|aunt|dinner|lunch|breakfast|khana|hahaha|hehe|aud\b|birthday|happy\s*birthday|anniversary|shaadi|wedding|party|picnic)\b/i;
+
+  for (const m of msgs) {
+    const text = String(m.text || '').trim();
+    const byStaff = m.by === 'staff_phone' || m.by === 'staff' || m.by === 'ai';
+    const media = String(m.mediaType || '').toLowerCase();
+
+    const step = detectFollowUpStepFromText(text, input.templates);
+    if (step && (bestStep === null || step > bestStep)) {
+      bestStep = step;
+    }
+    if (step === 1 || (byStaff && /maps\.app\.goo\.gl|citylight|vesu|pal|future\s*vision|\[WhatsApp Catalog|\[Catalog Product|\baddress\b|\blocation\b/i.test(text))) {
+      hasAddressOrBrochureSent = true;
+    }
+    if (COURSE_ENQ_RE.test(text)) {
+      hasInstituteCourseContext = true;
+    }
+    if (!byStaff) {
+      if (
+        INBOUND_MARKETING_RE.test(text) ||
+        (!hasInstituteCourseContext &&
+          !hasAddressOrBrochureSent &&
+          (media === 'image' || media === 'document' || media === 'video' || /^\[(?:photo|image|video|document)\b/i.test(text)))
+      ) {
+        hasReceivedMarketing = true;
+      }
+    }
+    if (INFORMAL_PERSONAL_RE.test(text)) {
+      hasInformalChat = true;
+    }
+  }
+
+  // 2. Settings Follow-Up Templates -> Follow-up 3 / 2 / 1
+  if (bestStep === 4) return { label: 'follow_up_3', matchedStep: 4 };
+  if (bestStep === 3) return { label: 'follow_up_2', matchedStep: 3 };
+  if (bestStep === 2) return { label: 'follow_up_1', matchedStep: 2 };
+
+  // 3. Staff sent Brochure / Address OR customer asked about courses -> Inquiry (Brochure = Inquiry)
+  if (hasAddressOrBrochureSent || bestStep === 1 || hasInstituteCourseContext) {
+    return { label: 'inquiry', matchedStep: bestStep };
+  }
+
+  // 4. Saved contact without business marker words -> Personal (messages hidden!)
+  if (isPersonalContactNameHidden({ customerName: name, pushName: input.pushName, isSavedContact: input.isSavedContact }, input.businessMarkers)) {
+    return { label: 'personal', matchedStep: null };
+  }
+
+  // 5. Received marketing brochure / poster / offer without institute enquiry
+  if (hasReceivedMarketing) {
+    return { label: 'marketing', matchedStep: null };
+  }
+
+  // 6. Informal / family / long casual chat with zero institute context -> Personal
+  if (hasInformalChat || msgs.length >= 6) {
+    return { label: 'personal', matchedStep: null };
+  }
+
+  // 7. Unknown unverified contact / short unverified chat -> Others
+  return { label: 'other', matchedStep: null };
+}
+
+/**
+ * Resolves whether a WhatsApp thread is an Unsaved number (segregated into simple labels)
  * or a Saved ENQ inquiry, along with its active 4-step follow-up stage.
  */
 export function resolveThreadFollowUpInfo(thread: Partial<WhatsAppThread>): {
@@ -568,20 +747,19 @@ export function resolveThreadFollowUpInfo(thread: Partial<WhatsAppThread>): {
     isSavedEnq = false;
     isUnsaved = false;
     category = 'student';
+  } else if (thread.label === 'marketing') {
+    isSavedEnq = false;
+    isUnsaved = thread.isSavedContact !== true;
+    category = 'marketing';
+  } else if (thread.label === 'other' || thread.label === 'personal') {
+    isSavedEnq = false;
+    isUnsaved = thread.isSavedContact !== true;
+    category = 'other';
   } else if (thread.isSavedEnq === true || nameHasEnq) {
     isSavedEnq = true;
     isUnsaved = false;
     category = 'enquiry';
-  } else if (thread.label === 'marketing') {
-    isSavedEnq = false;
-    isUnsaved = true;
-    category = 'marketing';
-  } else if (thread.label === 'other') {
-    isSavedEnq = false;
-    isUnsaved = true;
-    category = 'other';
-  } else if (thread.label === 'enquiry' && thread.isSavedEnq !== false && !nameIsPhoneOnly) {
-    // Legacy saved enquiry thread where customerName was saved without explicit `isSavedEnq` flag.
+  } else if ((thread.label === 'enquiry' || thread.label === 'inquiry') && thread.isSavedEnq !== false && !nameIsPhoneOnly && thread.isSavedContact === true) {
     isSavedEnq = true;
     isUnsaved = false;
     category = 'enquiry';
@@ -592,7 +770,10 @@ export function resolveThreadFollowUpInfo(thread: Partial<WhatsAppThread>): {
   }
 
   let step: WhatsAppFollowUpStep = 1;
-  if (thread.followUpStep && [1, 2, 3, 4].includes(thread.followUpStep)) {
+  if (thread.label === 'follow_up_3') step = 4;
+  else if (thread.label === 'follow_up_2') step = 3;
+  else if (thread.label === 'follow_up_1') step = 2;
+  else if (thread.followUpStep && [1, 2, 3, 4].includes(thread.followUpStep)) {
     step = thread.followUpStep;
   } else if (thread.stage === 'followup_1') step = 1;
   else if (thread.stage === 'followup_2') step = 2;

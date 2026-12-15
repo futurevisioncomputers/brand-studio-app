@@ -653,7 +653,17 @@ interface StudioContextValue {
       notes?: string;
       status?: 'open' | 'done';
       isSavedEnq?: boolean;
-      label?: 'new' | 'enquiry' | 'marketing' | 'other' | 'student';
+      label?:
+        | 'new'
+        | 'enquiry'
+        | 'inquiry'
+        | 'follow_up_1'
+        | 'follow_up_2'
+        | 'follow_up_3'
+        | 'marketing'
+        | 'personal'
+        | 'other'
+        | 'student';
       manualCategory?: boolean;
       followUpStep?: 1 | 2 | 3 | 4;
     },
@@ -3693,7 +3703,17 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       notes?: string;
       status?: 'open' | 'done';
       isSavedEnq?: boolean;
-      label?: 'new' | 'enquiry' | 'marketing' | 'other' | 'student';
+      label?:
+        | 'new'
+        | 'enquiry'
+        | 'inquiry'
+        | 'follow_up_1'
+        | 'follow_up_2'
+        | 'follow_up_3'
+        | 'marketing'
+        | 'personal'
+        | 'other'
+        | 'student';
       manualCategory?: boolean;
       followUpStep?: 1 | 2 | 3 | 4;
     },

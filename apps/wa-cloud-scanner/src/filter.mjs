@@ -62,8 +62,11 @@ export function classifyScannerContact(input, cfg) {
 }
 
 /**
- * Classifies an unsaved phone number (`label: 'new'`) into `'enquiry' | 'marketing' | 'other'`
- * based on shared address / course context vs marketing brochure/image content.
+ * Classifies an unsaved contact (`label: 'new'`) into:
+ * - `'inquiry'`: brochure/address shared or course/institute enquiry
+ * - `'marketing'`: received unsolicited brochure/flyer/offer/promo/hiring/sponsorship
+ * - `'personal'`: informal/family casual chat
+ * - `'other'`: unknown unverified message
  */
 export function classifyUnsavedChatCategory(input = {}) {
   const hay = String(input.text || '').trim();
@@ -71,21 +74,34 @@ export function classifyUnsavedChatCategory(input = {}) {
   const hasAddressOrCourseEnq =
     Boolean(input.adTitle) ||
     hasCatalogFromStaff ||
-    /maps\.app\.goo\.gl|google\.com\/maps|goo\.gl\/maps|\[location\]|citylight|city\s*light|\bvesu\b|\bpal\b|canal\s*road|high\s*street|navmalnagam|raj\s*victoria|agrasen\s*bhavan|futurevisioncomputers|nerdit\.in|\b(?:address|location|branch|centre|center|direction|directions|timing|timings|batch|course|courses|fees|fee|admission|syllabus|curriculum|demo\s*class|certificate|placement|internship|enquir(?:y|e))\b/i.test(
+    /maps\.app\.goo\.gl|google\.com\/maps|goo\.gl\/maps|\[location\]|citylight|city\s*light|\bvesu\b|\bpal\b|canal\s*road|high\s*street|navmalnagam|raj\s*victoria|agrasen\s*bhavan|future\s*vision|futurevisioncomputers|nerdit\.in|\b(?:course|courses|python|tally|gst|data\s*analy|power\s*bi|tableau|excel|sql|graphic|canva|photoshop|illustrator|figma|ui\/ux|web\s*dev|full\s*stack|ccc|ms\s*office|digital\s*marketing|seo\s*course|address|location|branch|centre|center|direction|directions|timing|timings|batch|fees|fee|admission|syllabus|curriculum|demo\s*class|certificate|placement|internship|brochure|enquir(?:y|e)|inquir(?:y|e))\b/i.test(
       hay,
     );
-  if (hasAddressOrCourseEnq || input.prevLabel === 'enquiry') return 'enquiry';
+  const isPromoOutboundAttempt =
+    !input.fromMe &&
+    /\b(?:sponsorship|hiring|we['’]?re\s*hiring|job\s*description|partner\s*program|greetings\s*from|service\s*provider|valuers|podcast|negotiable|trip\s*for|tour\s*package|adventur|monsoon\s*group|winter\s*travel)\b/i.test(
+      hay,
+    );
+  if (!isPromoOutboundAttempt && (hasAddressOrCourseEnq || input.prevLabel === 'inquiry' || input.prevLabel === 'enquiry')) {
+    return 'inquiry';
+  }
 
   const media = String(input.mediaType || '').toLowerCase();
   const hasMarketingOrImage =
-    media === 'image' ||
-    media === 'document' ||
-    media === 'video' ||
-    /^\[(?:photo|image|video|document|Catalog Product|WhatsApp Catalog|Catalog Order)\b/i.test(hay) ||
+    isPromoOutboundAttempt ||
+    (!input.fromMe &&
+      (media === 'image' ||
+        media === 'document' ||
+        media === 'video' ||
+        /^\[(?:photo|image|video|document|Catalog Product|WhatsApp Catalog|Catalog Order)\b/i.test(hay))) ||
     /\b(?:brochure|catalog(?:ue)?|pamphlet|flyer|poster|leaflets?|promotional|promo\s*code|advertisement|marketing|festival\s*(?:offer|sale)|special\s*offer|limited\s*(?:period\s*)?offer|flat\s*\d+\s*%|discount\s*up\s*to|diwali\s*offer|new\s*collection|wholesale|franchise|dealership|bulk\s*sms|loan\s*offer|credit\s*card|insurance|real\s*estate|property)\b/i.test(
       hay,
     );
   if (hasMarketingOrImage || input.prevLabel === 'marketing') return 'marketing';
+
+  if (/\b(?:ghar|mummy|papa|mom|dad|bhai|beta|didi|uncle|aunt|dinner|lunch|breakfast|khana|hahaha|hehe|birthday|anniversary|shaadi|wedding)\b/i.test(hay) || input.prevLabel === 'personal') {
+    return 'personal';
+  }
 
   return 'other';
 }

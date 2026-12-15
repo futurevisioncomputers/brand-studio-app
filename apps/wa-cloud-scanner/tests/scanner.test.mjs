@@ -68,7 +68,7 @@ test('allows unknown numbers with public pushName and contacts with enq in saved
     isGroup: false,
   });
   assert.equal(unknownWithPush.stored, true);
-  assert.equal(unknownWithPush.label, 'enquiry');
+  assert.equal(unknownWithPush.label, 'inquiry');
   assert.equal(db.store.get('brands/futurevision/waChats/919800007777').isSavedEnq, false);
   assert.equal(db.store.get('brands/futurevision/waChats/919800007777').customerName, 'Rohan Patel');
 
@@ -87,7 +87,7 @@ test('allows unknown numbers with public pushName and contacts with enq in saved
     isGroup: false,
   });
   assert.equal(compactEnq.stored, true);
-  assert.equal(compactEnq.label, 'enquiry');
+  assert.equal(compactEnq.label, 'inquiry');
 });
 
 test('keeps chats from multiple numbers connected to the same brand strictly separate', async () => {
@@ -336,7 +336,7 @@ test('segregates unsaved contacts into enquiry (address shared), marketing (broc
     tsIso: '2026-12-15T11:00:00.000Z',
     isGroup: false,
   });
-  assert.equal(sharedAddr.label, 'enquiry');
+  assert.equal(sharedAddr.label, 'inquiry');
   assert.equal(db.store.get('brands/futurevision/waChats/919800009001').isSavedEnq, false);
 
   const marketingImg = await persistScannedMessageToBrand({
@@ -441,6 +441,7 @@ test('marks step 1 brochure when only address was sent and step 2/3/4 when follo
     filterCfg,
   });
   assert.equal(db.store.get('brands/futurevision/waChats/919800009111').followUpStep, 3);
+  assert.equal(db.store.get('brands/futurevision/waChats/919800009111').label, 'follow_up_2');
   assert.equal(db.store.get('brands/futurevision/waChats/919800009111').stage, 'followup_3');
 });
 

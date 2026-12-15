@@ -5,11 +5,13 @@ import {
   buildScannerActionReportFallback,
   classifyScannerContact,
   classifyUnsavedChatCategory,
+  classifyConversationIntelligently,
   detectFollowUpStepFromText,
   evaluateChatbotReplyGuard,
   isPersonalContactNameHidden,
   maskPiiForLlm,
   normalizeDigitsForGuard,
+  resolveSimpleWhatsAppLabel,
   resolveThreadFollowUpInfo,
   suggestedFollowUpMessageForThread,
   canPerformAction,
@@ -277,6 +279,43 @@ describe('whatsapp shared helpers', () => {
     expect(isPersonalContactNameHidden('Neha Citylight')).toBe(false);
     expect(isPersonalContactNameHidden('Raj Pal')).toBe(false);
     expect(isPersonalContactNameHidden('Devansh Students')).toBe(false);
+
+    expect(
+      classifyConversationIntelligently({
+        customerName: 'Dev',
+        isSavedContact: false,
+        messages: [{ by: 'staff_phone', text: 'Future Vision Citylight Center https://maps.app.goo.gl/abc' }],
+      }).label,
+    ).toBe('inquiry');
+    expect(
+      classifyConversationIntelligently({
+        customerName: '+916351844071',
+        isSavedContact: false,
+        messages: [
+          { by: 'staff_phone', text: 'Citylight Center' },
+          {
+            by: 'staff_phone',
+            text: 'Hello, We wanted to follow up and check if you have any update regarding joining the skill based courses.',
+          },
+        ],
+      }).label,
+    ).toBe('follow_up_1');
+    expect(
+      classifyConversationIntelligently({
+        customerName: 'Bhagwat',
+        isSavedContact: false,
+        messages: [{ by: 'customer', text: '[document] Mindspark 2k27 Sponsorship.pdf' }],
+      }).label,
+    ).toBe('marketing');
+    expect(
+      classifyConversationIntelligently({
+        customerName: 'Raj',
+        isSavedContact: true,
+        messages: [{ by: 'customer', text: 'Ok' }],
+      }).label,
+    ).toBe('personal');
+    expect(resolveSimpleWhatsAppLabel({ label: 'personal' })).toBe('personal');
+    expect(resolveSimpleWhatsAppLabel({ label: 'follow_up_2' })).toBe('follow_up_2');
 
     expect(detectFollowUpStepFromText('Citylight Center https://maps.app.goo.gl/abc')).toBe(1);
     expect(

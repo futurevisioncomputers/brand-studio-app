@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  WHATSAPP_SIMPLE_LABEL_META,
   buildAdvancedWhatsAppReport,
   formatIstDateTime,
   isPersonalContactNameHidden,
-  resolveThreadFollowUpInfo,
+  resolveSimpleWhatsAppLabel,
   suggestedFollowUpMessageForThread,
   type ScannerChatInput,
   type WhatsAppAccountSummary,
@@ -13,6 +14,7 @@ import {
   type WhatsAppMessage,
   type WhatsAppOutboxItem,
   type WhatsAppSessionState,
+  type WhatsAppSimpleLabel,
   type WhatsAppThread,
 } from '@brand-studio/shared';
 import {
@@ -33,7 +35,6 @@ import {
   Settings,
   ShieldCheck,
   Trash2,
-  UserCheck,
   X,
 } from 'lucide-react';
 import { BrandAvatar } from '../components/ui/BrandAvatar';
@@ -87,23 +88,7 @@ export default function WhatsAppPage() {
 
   const [selectedChatId, setSelectedChatId] = useState<string>('');
   const [messages, setMessages] = useState<WhatsAppMessage[]>([]);
-  const [threadFilter, setThreadFilter] = useState<
-    | 'all'
-    | 'unsaved'
-    | 'unsaved_enquiry'
-    | 'marketing'
-    | 'other'
-    | 'saved_enq'
-    | 'student'
-    | 'step_1'
-    | 'step_2'
-    | 'step_3'
-    | 'step_4'
-    | 'unanswered'
-    | 'converted'
-    | 'drafts'
-    | 'done'
-  >('all');
+  const [threadFilter, setThreadFilter] = useState<'all' | WhatsAppSimpleLabel>('all');
   const [searchText, setSearchText] = useState('');
   const [replyText, setReplyText] = useState('');
   const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
@@ -181,7 +166,7 @@ export default function WhatsAppPage() {
               ...(patch.customerType ? { customerType: patch.customerType as WhatsAppThread['customerType'] } : {}),
               ...(patch.status ? { status: patch.status } : {}),
               ...(typeof patch.isSavedEnq === 'boolean'
-                ? { isSavedEnq: patch.isSavedEnq, label: patch.isSavedEnq ? 'enquiry' : patch.label || 'new' }
+                ? { isSavedEnq: patch.isSavedEnq, label: patch.isSavedEnq ? 'inquiry' : patch.label || 'other' }
                 : patch.label
                   ? { label: patch.label, manualCategory: true }
                   : {}),
@@ -312,91 +297,48 @@ export default function WhatsAppPage() {
   const canManage = can('wa_manage', brand.id);
 
   const visibleThreads = accountScopedThreads.filter((t) => {
-    const info = resolveThreadFollowUpInfo(t);
-    if (threadFilter === 'unsaved' && !info.isUnsaved) return false;
-    if (threadFilter === 'unsaved_enquiry' && !(info.isUnsaved && info.category === 'enquiry')) return false;
-    if (threadFilter === 'marketing' && !(info.isUnsaved && info.category === 'marketing')) return false;
-    if (threadFilter === 'other' && !(info.isUnsaved && info.category === 'other')) return false;
-    if (threadFilter === 'saved_enq' && !info.isSavedEnq) return false;
-    if (threadFilter === 'student' && info.category !== 'student') return false;
-    if (threadFilter === 'step_1' && !(info.category === 'enquiry' && info.step === 1 && (t.stage === 'followup_1' || !info.isUnsaved))) return false;
-    if (threadFilter === 'step_2' && !(info.category === 'enquiry' && info.step === 2)) return false;
-    if (threadFilter === 'step_3' && !(info.category === 'enquiry' && info.step === 3)) return false;
-    if (threadFilter === 'step_4' && !(info.category === 'enquiry' && info.step === 4)) return false;
-    if (threadFilter === 'unanswered' && (t.lastMessageBy !== 'customer' || info.category !== 'enquiry')) return false;
-    if (threadFilter === 'converted' && t.stage !== 'converted') return false;
-    if (threadFilter === 'drafts' && !(t.draftsWaiting > 0)) return false;
-    if (threadFilter === 'done' && t.status !== 'done') return false;
+    const simpleLabel = resolveSimpleWhatsAppLabel(t, brand.whatsapp?.businessMarkers);
+    if (threadFilter !== 'all' && simpleLabel !== threadFilter) return false;
     if (searchText.trim()) {
       const q = searchText.trim().toLowerCase();
-      return `${t.customerName} ${t.phone} ${t.lastText} ${t.accountLabel || ''} ${t.accountPhone || ''} ${(t.matchedKeywords || []).join(' ')}`
+      const searchTextSafe = isPersonalContactNameHidden(t, brand.whatsapp?.businessMarkers) ? '' : t.lastText;
+      return `${t.customerName} ${t.phone} ${searchTextSafe} ${t.accountLabel || ''} ${t.accountPhone || ''} ${(t.matchedKeywords || []).join(' ')}`
         .toLowerCase()
         .includes(q);
     }
     return true;
   });
 
-  const stepCounts = {
-    unsaved: accountScopedThreads.filter((t) => resolveThreadFollowUpInfo(t).isUnsaved).length,
-    unsavedEnquiry: accountScopedThreads.filter((t) => {
-      const i = resolveThreadFollowUpInfo(t);
-      return i.isUnsaved && i.category === 'enquiry';
-    }).length,
-    marketing: accountScopedThreads.filter((t) => {
-      const i = resolveThreadFollowUpInfo(t);
-      return i.isUnsaved && i.category === 'marketing';
-    }).length,
-    other: accountScopedThreads.filter((t) => {
-      const i = resolveThreadFollowUpInfo(t);
-      return i.isUnsaved && i.category === 'other';
-    }).length,
-    savedEnq: accountScopedThreads.filter((t) => resolveThreadFollowUpInfo(t).isSavedEnq).length,
-    student: accountScopedThreads.filter((t) => resolveThreadFollowUpInfo(t).category === 'student').length,
-    step1: accountScopedThreads.filter((t) => {
-      const i = resolveThreadFollowUpInfo(t);
-      return i.category === 'enquiry' && i.step === 1 && (t.stage === 'followup_1' || !i.isUnsaved) && t.stage !== 'converted' && t.stage !== 'closed';
-    }).length,
-    step2: accountScopedThreads.filter((t) => {
-      const i = resolveThreadFollowUpInfo(t);
-      return i.category === 'enquiry' && i.step === 2 && t.stage !== 'converted' && t.stage !== 'closed';
-    }).length,
-    step3: accountScopedThreads.filter((t) => {
-      const i = resolveThreadFollowUpInfo(t);
-      return i.category === 'enquiry' && i.step === 3 && t.stage !== 'converted' && t.stage !== 'closed';
-    }).length,
-    step4: accountScopedThreads.filter((t) => {
-      const i = resolveThreadFollowUpInfo(t);
-      return i.category === 'enquiry' && i.step === 4 && t.stage !== 'converted' && t.stage !== 'closed';
-    }).length,
+  const labelCounts: Record<WhatsAppSimpleLabel, number> = {
+    inquiry: 0,
+    follow_up_1: 0,
+    follow_up_2: 0,
+    follow_up_3: 0,
+    student: 0,
+    marketing: 0,
+    personal: 0,
+    other: 0,
   };
+  for (const t of accountScopedThreads) {
+    const sl = resolveSimpleWhatsAppLabel(t, brand.whatsapp?.businessMarkers);
+    labelCounts[sl] += 1;
+  }
 
   function exportFilteredCsv() {
-    const headers = ['Name', 'Phone', 'Status', 'FollowUpStep', 'Stage', 'LastMessageIST', 'Account', 'LastMessage'];
+    const headers = ['Name', 'Phone', 'Label', 'LastMessageIST', 'Account', 'LastMessage'];
     const esc = (v: unknown) => {
       const s = String(v ?? '');
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const rows = visibleThreads.map((t) => {
-      const info = resolveThreadFollowUpInfo(t);
+      const sl = resolveSimpleWhatsAppLabel(t, brand.whatsapp?.businessMarkers);
       return [
         t.customerName,
         t.phone,
-        info.isUnsaved
-          ? info.category === 'marketing'
-            ? 'Unsaved (Marketing)'
-            : info.category === 'other'
-              ? 'Unsaved (Other)'
-              : 'Unsaved (Enquiry)'
-          : info.isSavedEnq
-            ? 'Saved ENQ'
-            : 'Student',
-        `Step ${info.step}`,
-        t.stage || '',
+        WHATSAPP_SIMPLE_LABEL_META[sl].title,
         formatIstDateTime(t.lastMessageAt),
         t.accountLabel || t.accountPhone || t.accountId || 'Main',
-        isPersonalContactNameHidden(t, brand.whatsapp?.businessMarkers)
-          ? 'Personal contact — messages hidden'
-          : t.lastText,
+        sl === 'personal' ? 'Personal contact — messages hidden' : t.lastText,
       ]
         .map(esc)
         .join(',');
@@ -645,36 +587,32 @@ export default function WhatsAppPage() {
             className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
           />
           <div className="flex flex-wrap gap-1.5">
-            {([
-              ['all', `All (${accountScopedThreads.length})`],
-              ['unsaved', `All Unsaved (${stepCounts.unsaved})`],
-              ['unsaved_enquiry', `Unsaved · Enquiry (${stepCounts.unsavedEnquiry})`],
-              ['marketing', `Marketing (${stepCounts.marketing})`],
-              ['other', `Other (${stepCounts.other})`],
-              ['saved_enq', `Saved ENQ (${stepCounts.savedEnq})`],
-              ['student', `Student (${stepCounts.student})`],
-              ['step_1', `1 · Brochure (${stepCounts.step1})`],
-              ['step_2', `2 · 2nd Follow-Up (${stepCounts.step2})`],
-              ['step_3', `3 · 3rd Follow-Up (${stepCounts.step3})`],
-              ['step_4', `4 · Last Follow-Up (${stepCounts.step4})`],
-              ['unanswered', 'Unanswered'],
-              ['converted', 'Converted'],
-            ] as const).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setThreadFilter(key)}
-                className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
-                  threadFilter === key
-                    ? key === 'unsaved'
-                      ? 'bg-amber-700 text-white'
-                      : 'bg-slate-900 text-white'
-                    : 'bg-stone-100 text-slate-700 hover:bg-stone-200'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+            <button
+              type="button"
+              onClick={() => setThreadFilter('all')}
+              className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                threadFilter === 'all' ? 'bg-slate-900 text-white' : 'bg-stone-100 text-slate-700 hover:bg-stone-200'
+              }`}
+            >
+              All ({accountScopedThreads.length})
+            </button>
+            {(
+              ['inquiry', 'follow_up_1', 'follow_up_2', 'follow_up_3', 'student', 'marketing', 'personal', 'other'] as const
+            ).map((key) => {
+              const meta = WHATSAPP_SIMPLE_LABEL_META[key];
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setThreadFilter(key)}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                    threadFilter === key ? meta.activePillClass : 'bg-stone-100 text-slate-700 hover:bg-stone-200'
+                  }`}
+                >
+                  {meta.title} ({labelCounts[key]})
+                </button>
+              );
+            })}
             <button
               type="button"
               onClick={exportFilteredCsv}
@@ -694,7 +632,8 @@ export default function WhatsAppPage() {
               {visibleThreads.map((t) => {
                 const active = selectedThread?.id === t.id;
                 const { primary, secondary } = formatNameAndPhone(t.customerName, t.phone);
-                const info = resolveThreadFollowUpInfo(t);
+                const sl = resolveSimpleWhatsAppLabel(t, brand.whatsapp?.businessMarkers);
+                const meta = WHATSAPP_SIMPLE_LABEL_META[sl];
                 return (
                   <button
                     key={t.id}
@@ -710,28 +649,10 @@ export default function WhatsAppPage() {
                           <p className="truncate text-xs font-extrabold">{primary}</p>
                           <span
                             className={`rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${
-                              active
-                                ? 'bg-white/20 text-white'
-                                : info.isUnsaved
-                                  ? info.category === 'marketing'
-                                    ? 'bg-purple-100 text-purple-900'
-                                    : info.category === 'other'
-                                      ? 'bg-slate-200 text-slate-800'
-                                      : 'bg-amber-100 text-amber-900'
-                                  : info.isSavedEnq
-                                    ? 'bg-indigo-100 text-indigo-900'
-                                    : 'bg-teal-100 text-teal-900'
+                              active ? 'bg-white/20 text-white' : meta.badgeClass
                             }`}
                           >
-                            {info.isUnsaved
-                              ? info.category === 'marketing'
-                                ? 'Marketing'
-                                : info.category === 'other'
-                                  ? 'Other'
-                                  : 'Unsaved · Enquiry'
-                              : info.isSavedEnq
-                                ? `ENQ · S${info.step}`
-                                : 'Student'}
+                            {meta.title}
                           </span>
                         </div>
                         {secondary && (
@@ -758,9 +679,7 @@ export default function WhatsAppPage() {
                     </div>
                     <div className="mt-1.5 flex items-center justify-between gap-2">
                       <p className={`truncate text-xs ${active ? 'text-white/90' : 'text-slate-600'}`}>
-                        {isPersonalContactNameHidden(t, brand.whatsapp?.businessMarkers)
-                          ? 'Personal contact · messages hidden'
-                          : t.lastText}
+                        {sl === 'personal' ? 'Personal contact · messages hidden' : t.lastText}
                       </p>
                       <div className="flex items-center gap-1 shrink-0">
                         {t.draftsWaiting > 0 && (
@@ -812,102 +731,36 @@ export default function WhatsAppPage() {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {canReply && (() => {
-                    const info = resolveThreadFollowUpInfo(selectedThread);
+                    const simpleLabel = resolveSimpleWhatsAppLabel(selectedThread, brand.whatsapp?.businessMarkers);
                     return (
-                      <>
-                        {info.isUnsaved ? (
-                          <div className="flex flex-wrap items-center gap-1">
-                            <div className="flex items-center gap-0.5 rounded-lg bg-white/10 p-0.5">
-                              {(['enquiry', 'marketing', 'other'] as const).map((cat) => (
-                                <button
-                                  key={cat}
-                                  type="button"
-                                  onClick={() =>
-                                    void patchThreadAndSync(selectedThread.id, {
-                                      label: cat,
-                                      manualCategory: true,
-                                    })
-                                  }
-                                  className={`rounded px-2 py-0.5 text-[10px] font-extrabold capitalize ${
-                                    info.category === cat ? 'bg-white text-[#075e54]' : 'text-white/85 hover:bg-white/15'
-                                  }`}
-                                >
-                                  {cat}
-                                </button>
-                              ))}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void patchThreadAndSync(selectedThread.id, {
-                                  isSavedEnq: true,
-                                  followUpStep: 1,
-                                  stage: 'followup_1',
-                                })
-                              }
-                              className="inline-flex items-center gap-1 rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold text-slate-950 hover:bg-amber-300"
-                              title="Mark once you save this number in phonebook as ENQ"
-                            >
-                              <UserCheck className="h-3.5 w-3.5" /> Saved as ENQ?
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-1 rounded-lg bg-white/10 p-0.5">
-                            {([1, 2, 3, 4] as const).map((s) => (
-                              <button
-                                key={s}
-                                type="button"
-                                onClick={() =>
-                                  void patchThreadAndSync(selectedThread.id, {
-                                    followUpStep: s,
-                                    stage: `followup_${s}`,
-                                  })
-                                }
-                                className={`rounded px-2 py-0.5 text-[11px] font-extrabold ${
-                                  info.step === s ? 'bg-white text-[#075e54]' : 'text-white/85 hover:bg-white/15'
-                                }`}
-                                title={`Step ${s}`}
-                              >
-                                S{s}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        <select
-                          aria-label={`Follow-up stage for ${selectedThread.customerName}`}
-                          value={selectedThread.stage || 'unanswered'}
-                          onChange={(e) =>
-                            void patchThreadAndSync(selectedThread.id, {
-                              stage: e.target.value as WhatsAppFollowUpStage,
-                            })
-                          }
-                          className="rounded-lg bg-white/95 px-2 py-1 text-xs font-bold text-slate-900"
-                        >
-                          <option value="unanswered">Unanswered</option>
-                          <option value="followup_1">1 · Brochure</option>
-                          <option value="followup_2">2 · 2nd Follow-Up</option>
-                          <option value="followup_3">3 · 3rd Follow-Up</option>
-                          <option value="followup_4">4 · Last Follow-Up</option>
-                          <option value="quoted">Quoted</option>
-                          <option value="follow_up_due">Follow-Up Due</option>
-                          <option value="student_active">Student / Customer</option>
-                          <option value="converted">Converted</option>
-                          <option value="closed">Closed</option>
-                        </select>
-                      </>
+                      <select
+                        aria-label={`Category label for ${selectedThread.customerName}`}
+                        value={simpleLabel}
+                        onChange={(e) => {
+                          const nextLbl = e.target.value as WhatsAppSimpleLabel;
+                          const stepForLbl =
+                            nextLbl === 'follow_up_1' ? 2 : nextLbl === 'follow_up_2' ? 3 : nextLbl === 'follow_up_3' ? 4 : 1;
+                          void patchThreadAndSync(selectedThread.id, {
+                            label: nextLbl,
+                            manualCategory: true,
+                            followUpStep: stepForLbl as WhatsAppFollowUpStep,
+                            stage: nextLbl === 'student' ? 'student_active' : `followup_${stepForLbl}`,
+                            ...(nextLbl === 'student' ? { customerType: 'student', isSavedEnq: false } : {}),
+                          });
+                        }}
+                        className="rounded-lg bg-white/95 px-2.5 py-1 text-xs font-extrabold text-slate-900"
+                      >
+                        <option value="inquiry">Inquiry (Brochure)</option>
+                        <option value="follow_up_1">Follow-up 1</option>
+                        <option value="follow_up_2">Follow-up 2</option>
+                        <option value="follow_up_3">Follow-up 3</option>
+                        <option value="student">Student</option>
+                        <option value="marketing">Marketing</option>
+                        <option value="personal">Personal (Hide Chats)</option>
+                        <option value="other">Others</option>
+                      </select>
                     );
                   })()}
-                  {canReply && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void markWhatsAppDone(brand.id, selectedThread.id, selectedThread.status === 'done' ? 'open' : 'done')
-                      }
-                      className="rounded-lg bg-white/15 px-2.5 py-1 text-xs font-bold text-white hover:bg-white/25"
-                    >
-                      {selectedThread.status === 'done' ? 'Reopen' : 'Mark Done'}
-                    </button>
-                  )}
                   {canManage && (
                     <button
                       type="button"
@@ -1053,23 +906,28 @@ export default function WhatsAppPage() {
                 </div>
               )}
 
-              {/* Footer: Suggested 4-Step Follow-Up Template + Live Send (Cloud API) or Copy Actions (Scanner) */}
-              {(() => {
+              {/* Footer: Simple Template Copy (Brochure/Inquiry, Follow-up 1/2/3) — hidden for Personal */}
+              {!selectedIsPersonalHidden && (() => {
+                const sl = resolveSimpleWhatsAppLabel(selectedThread, brand.whatsapp?.businessMarkers);
                 const stepSuggestion = suggestedFollowUpMessageForThread(
                   brand.name,
                   brand.website,
                   brand.whatsapp,
                   selectedThread,
                 );
-                const info = resolveThreadFollowUpInfo(selectedThread);
-                const nextStep = Math.min(4, stepSuggestion.step + 1) as WhatsAppFollowUpStep;
+                const tplTitle =
+                  sl === 'follow_up_3'
+                    ? 'Follow-up 3 (Settings Template)'
+                    : sl === 'follow_up_2'
+                      ? 'Follow-up 2 (Settings Template)'
+                      : sl === 'follow_up_1'
+                        ? 'Follow-up 1 (Settings Template)'
+                        : 'Inquiry · Address & Brochure';
                 return (
                   <div className="border-t border-stone-200 bg-[#f0f2f5] p-3 space-y-2.5">
                     <div className="rounded-xl border border-teal-200 bg-white p-2.5 text-xs space-y-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-extrabold text-[#075e54]">
-                          {info.isUnsaved ? 'Unsaved Number → Step 1: Send Address & Brochure Only' : stepSuggestion.stepLabel}
-                        </span>
+                        <span className="font-extrabold text-[#075e54]">{tplTitle}</span>
                         <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
@@ -1085,28 +943,12 @@ export default function WhatsAppPage() {
                             type="button"
                             onClick={() => {
                               void navigator.clipboard.writeText(stepSuggestion.text);
-                              showToast({ message: `Copied ${stepSuggestion.stepLabel}` });
+                              showToast({ message: `Copied ${tplTitle}` });
                             }}
                             className="inline-flex items-center gap-1 rounded-lg bg-[#075e54] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-900"
                           >
-                            <Copy className="h-3 w-3" /> {info.isUnsaved ? 'Copy Address & Brochure' : 'Copy Follow-Up'}
+                            <Copy className="h-3 w-3" /> Copy Template
                           </button>
-                          {!info.isUnsaved && canReply && stepSuggestion.step < 4 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void navigator.clipboard.writeText(stepSuggestion.text);
-                                void patchThreadAndSync(selectedThread.id, {
-                                  followUpStep: nextStep,
-                                  stage: `followup_${nextStep}`,
-                                });
-                                showToast({ message: `Copied & moved ${selectedThread.customerName} to Step ${nextStep}` });
-                              }}
-                              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-slate-800"
-                            >
-                              Copy &amp; Next (S{nextStep})
-                            </button>
-                          )}
                         </div>
                       </div>
                       <p className="text-[11px] text-slate-700 leading-relaxed">{stepSuggestion.text}</p>
@@ -1511,55 +1353,23 @@ export default function WhatsAppPage() {
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-6 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setThreadFilter('unsaved')}
-                      className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3 text-left hover:bg-amber-50"
-                    >
-                      <p className="font-semibold text-amber-900">Unsaved · Save ENQ</p>
-                      <p className="mt-0.5 text-xl font-black text-amber-950">{displayedReport.funnel.unsavedCount}</p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setThreadFilter('step_1')}
-                      className="rounded-2xl border border-stone-200 bg-stone-50 p-3 text-left hover:bg-stone-100"
-                    >
-                      <p className="font-semibold text-slate-600">Step 1 · Brochure</p>
-                      <p className="mt-0.5 text-xl font-black text-slate-900">{displayedReport.funnel.steps.step1}</p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setThreadFilter('step_2')}
-                      className="rounded-2xl border border-stone-200 bg-stone-50 p-3 text-left hover:bg-stone-100"
-                    >
-                      <p className="font-semibold text-slate-600">Step 2 · 2nd F-Up</p>
-                      <p className="mt-0.5 text-xl font-black text-slate-900">{displayedReport.funnel.steps.step2}</p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setThreadFilter('step_3')}
-                      className="rounded-2xl border border-stone-200 bg-stone-50 p-3 text-left hover:bg-stone-100"
-                    >
-                      <p className="font-semibold text-slate-600">Step 3 · 3rd F-Up</p>
-                      <p className="mt-0.5 text-xl font-black text-slate-900">{displayedReport.funnel.steps.step3}</p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setThreadFilter('step_4')}
-                      className="rounded-2xl border border-stone-200 bg-stone-50 p-3 text-left hover:bg-stone-100"
-                    >
-                      <p className="font-semibold text-slate-600">Step 4 · Last F-Up</p>
-                      <p className="mt-0.5 text-xl font-black text-slate-900">{displayedReport.funnel.steps.step4}</p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setThreadFilter('converted')}
-                      className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3 text-left hover:bg-emerald-50"
-                    >
-                      <p className="font-semibold text-emerald-900">Converted</p>
-                      <p className="mt-0.5 text-xl font-black text-emerald-950">{displayedReport.funnel.convertedCount}</p>
-                    </button>
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8 text-xs">
+                    {(
+                      ['inquiry', 'follow_up_1', 'follow_up_2', 'follow_up_3', 'student', 'marketing', 'personal', 'other'] as const
+                    ).map((key) => {
+                      const meta = WHATSAPP_SIMPLE_LABEL_META[key];
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setThreadFilter(key)}
+                          className="rounded-2xl border border-stone-200 bg-stone-50 p-3 text-left hover:bg-stone-100"
+                        >
+                          <p className="font-semibold text-slate-700">{meta.title}</p>
+                          <p className="mt-0.5 text-xl font-black text-slate-900">{labelCounts[key]}</p>
+                        </button>
+                      );
+                    })}
                   </div>
 
                   <div className="grid gap-4 md:grid-cols-3 text-xs">

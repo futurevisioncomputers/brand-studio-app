@@ -937,17 +937,51 @@ export async function handleWhatsAppBrandAction(
     if (typeof body.nextFollowUpAt === 'string') patch.nextFollowUpAt = body.nextFollowUpAt.trim();
     if (typeof body.notes === 'string') patch.notes = body.notes.slice(0, 1000);
     if (body.status === 'open' || body.status === 'done') patch.status = body.status;
+    const ALLOWED_LABELS = new Set([
+      'inquiry',
+      'enquiry',
+      'follow_up_1',
+      'follow_up_2',
+      'follow_up_3',
+      'student',
+      'marketing',
+      'personal',
+      'other',
+      'new',
+    ]);
     if (typeof body.isSavedEnq === 'boolean') {
       patch.isSavedEnq = body.isSavedEnq;
-      if (body.isSavedEnq) patch.label = 'enquiry';
-      else if (typeof body.label === 'string' && ['enquiry', 'marketing', 'other', 'new'].includes(body.label)) {
+      if (body.isSavedEnq) patch.label = 'inquiry';
+      else if (typeof body.label === 'string' && ALLOWED_LABELS.has(body.label)) {
         patch.label = body.label;
       } else {
-        patch.label = 'new';
+        patch.label = 'other';
       }
-    } else if (typeof body.label === 'string' && ['enquiry', 'marketing', 'other', 'new', 'student'].includes(body.label)) {
+    } else if (typeof body.label === 'string' && ALLOWED_LABELS.has(body.label)) {
       patch.label = body.label;
       patch.manualCategory = true;
+      if (body.label === 'student') {
+        patch.isSavedEnq = false;
+        patch.customerType = 'student';
+        if (!patch.stage) patch.stage = 'student_active';
+      } else if (body.label === 'inquiry' || body.label === 'enquiry') {
+        patch.followUpStep = 1;
+        if (!patch.stage) patch.stage = 'followup_1';
+      } else if (body.label === 'follow_up_1') {
+        patch.followUpStep = 2;
+        patch.matchedFollowUpStep = 2;
+        if (!patch.stage) patch.stage = 'followup_2';
+      } else if (body.label === 'follow_up_2') {
+        patch.followUpStep = 3;
+        patch.matchedFollowUpStep = 3;
+        if (!patch.stage) patch.stage = 'followup_3';
+      } else if (body.label === 'follow_up_3') {
+        patch.followUpStep = 4;
+        patch.matchedFollowUpStep = 4;
+        if (!patch.stage) patch.stage = 'followup_4';
+      } else if (body.label === 'personal' || body.label === 'marketing' || body.label === 'other') {
+        patch.isSavedEnq = false;
+      }
     }
     if (typeof body.manualCategory === 'boolean') {
       patch.manualCategory = body.manualCategory;

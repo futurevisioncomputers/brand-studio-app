@@ -292,12 +292,18 @@ export async function persistScannedMessageToBrand({
           : candidateName || formattedPhone;
 
   const isSavedEnq = check.label === 'student' ? false : check.label === 'enquiry' || Boolean(prev?.isSavedEnq);
-  const effectiveLabel =
-    check.label !== 'new'
-      ? check.label
-      : isSavedEnq
-        ? 'enquiry'
-        : prev?.manualCategory && ['enquiry', 'marketing', 'other'].includes(String(prev.label || ''))
+  const curStaffReplies = Number(prev?.staffReplyCount || 0) + (!msgExists && fromMe ? 1 : 0);
+  const msgMatchedStep = detectFollowUpStepFromText(text, filterCfg?.followUpTemplates);
+  const prevMatchedStep = Number(prev?.matchedFollowUpStep || 0);
+  const bestMatchedStep =
+    msgMatchedStep && msgMatchedStep > prevMatchedStep ? msgMatchedStep : prevMatchedStep > 0 ? prevMatchedStep : null;
+
+  const baseCategoryLabel =
+    check.label === 'student'
+      ? 'student'
+      : check.label === 'enquiry'
+        ? 'inquiry'
+        : prev?.manualCategory && ['inquiry', 'enquiry', 'follow_up_1', 'follow_up_2', 'follow_up_3', 'student', 'marketing', 'personal', 'other'].includes(String(prev.label || ''))
           ? String(prev.label)
           : classifyUnsavedChatCategory({
               text,
@@ -306,16 +312,22 @@ export async function persistScannedMessageToBrand({
               fromMe,
               prevLabel: prev?.label,
             });
+  const effectiveLabel =
+    prev?.manualCategory
+      ? baseCategoryLabel
+      : baseCategoryLabel === 'student' || baseCategoryLabel === 'personal'
+        ? baseCategoryLabel
+        : bestMatchedStep === 4
+          ? 'follow_up_3'
+          : bestMatchedStep === 3
+            ? 'follow_up_2'
+            : bestMatchedStep === 2
+              ? 'follow_up_1'
+              : baseCategoryLabel;
   const customerType =
     check.label === 'student'
       ? 'student'
       : prev?.customerType || 'new_enquiry';
-
-  const curStaffReplies = Number(prev?.staffReplyCount || 0) + (!msgExists && fromMe ? 1 : 0);
-  const msgMatchedStep = detectFollowUpStepFromText(text, filterCfg?.followUpTemplates);
-  const prevMatchedStep = Number(prev?.matchedFollowUpStep || 0);
-  const bestMatchedStep =
-    msgMatchedStep && msgMatchedStep > prevMatchedStep ? msgMatchedStep : prevMatchedStep > 0 ? prevMatchedStep : null;
 
   const derivedStep =
     bestMatchedStep !== null
