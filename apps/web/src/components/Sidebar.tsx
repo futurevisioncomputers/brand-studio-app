@@ -1,13 +1,9 @@
 import {
-  BarChart3,
   CalendarDays,
-  CalendarHeart,
   FileText,
   Hand,
   Home,
   Inbox,
-  MessageCircle,
-  MousePointerClick,
   PenSquare,
   Settings,
 } from 'lucide-react';
@@ -30,16 +26,18 @@ interface NavGroup {
 }
 
 export function useRoleNavItems() {
-  const { activeBrand, activeBrandRole, currentUser, posts, enquiries, can } = useStudio();
+  const { activeBrand, activeBrandRole, currentUser, posts, articles, enquiries, can } = useStudio();
   const role = activeBrandRole ?? currentUser.globalRole ?? null;
   const isPosterOnly = role === 'poster';
-  const isBrandManager = role === 'brand_manager';
 
   const manualCount = posts.filter(
     (p) => p.status === 'manual_queue' && (!activeBrand || p.brandId === activeBrand.id),
   ).length;
   const pendingCount = posts.filter(
     (p) => p.status === 'pending' && (!activeBrand || p.brandId === activeBrand.id),
+  ).length;
+  const pendingArticlesCount = articles.filter(
+    (a) => (a.status === 'proposed' || a.status === 'waiting_live') && (!activeBrand || a.brandId === activeBrand.id),
   ).length;
   const newEnqCount = enquiries.filter(
     (e) => e.status === 'new' && (!activeBrand || e.brandId === activeBrand.id),
@@ -50,6 +48,13 @@ export function useRoleNavItems() {
     can('manage_connections', activeBrand?.id) ||
     can('manage_users');
 
+  const canSeeCustomers =
+    !isPosterOnly &&
+    (can('propose_draft', activeBrand?.id) ||
+      can('approve_schedule', activeBrand?.id) ||
+      can('wa_view', activeBrand?.id) ||
+      can('view_reports', activeBrand?.id));
+
   const groups: NavGroup[] = [
     {
       items: [
@@ -57,7 +62,7 @@ export function useRoleNavItems() {
       ],
     },
     {
-      heading: 'CREATE',
+      heading: 'CREATE & PUBLISH',
       items: [
         {
           id: 'composer',
@@ -67,24 +72,20 @@ export function useRoleNavItems() {
           visible: can('propose_draft', activeBrand?.id),
         },
         {
+          id: 'calendar',
+          label: 'Social Posts',
+          helpId: 'nav.calendar',
+          icon: CalendarDays,
+          visible: true,
+          badge: pendingCount,
+        },
+        {
           id: 'articles',
           label: 'Articles',
           helpId: 'nav.articles',
           icon: FileText,
           visible: !isPosterOnly && (can('propose_draft', activeBrand?.id) || can('publish_article', activeBrand?.id)),
-        },
-      ],
-    },
-    {
-      heading: 'PLAN',
-      items: [
-        {
-          id: 'calendar',
-          label: 'Calendar',
-          helpId: 'nav.calendar',
-          icon: CalendarDays,
-          visible: true,
-          badge: pendingCount,
+          badge: pendingArticlesCount,
         },
         {
           id: 'poster',
@@ -94,54 +95,27 @@ export function useRoleNavItems() {
           visible: can('manual_post', activeBrand?.id),
           badge: manualCount,
         },
-        {
-          id: 'festivals',
-          label: 'Festivals & products',
-          helpId: 'nav.festivals',
-          icon: CalendarHeart,
-          visible: !isPosterOnly && !isBrandManager,
-        },
       ],
     },
     {
-      heading: 'GROW',
+      heading: 'CUSTOMERS & RESULTS',
       items: [
         {
-          id: 'enquiries',
-          label: 'Enquiries',
-          helpId: 'nav.enquiries',
+          id: 'customers',
+          label: 'Leads & ROI',
+          helpId: 'nav.customers',
           icon: Inbox,
-          visible: !isPosterOnly && (can('propose_draft', activeBrand?.id) || can('approve_schedule', activeBrand?.id)),
+          visible: canSeeCustomers,
           badge: newEnqCount,
-        },
-        {
-          id: 'whatsapp',
-          label: 'WhatsApp',
-          helpId: 'nav.whatsapp',
-          icon: MessageCircle,
-          visible: !isPosterOnly && can('wa_view', activeBrand?.id),
-        },
-        {
-          id: 'linkinbio',
-          label: 'Bio page & links',
-          helpId: 'nav.bioLinks',
-          icon: MousePointerClick,
-          visible: !isPosterOnly && !isBrandManager,
-        },
-        {
-          id: 'reports',
-          label: 'Results',
-          helpId: 'nav.results',
-          icon: BarChart3,
-          visible: !isPosterOnly && !isBrandManager && can('view_reports', activeBrand?.id),
         },
       ],
     },
     {
+      heading: 'SETUP',
       items: [
         {
           id: 'settings',
-          label: 'Settings',
+          label: 'Accounts & Settings',
           helpId: 'nav.settings',
           icon: Settings,
           visible: canManageSettings,
@@ -160,20 +134,26 @@ export default function Sidebar() {
   const groups = useRoleNavItems();
 
   return (
-    <aside className="hidden w-68 shrink-0 border-r border-stone-200 bg-white p-5 lg:block">
-      <nav aria-label="Brand Studio navigation" className="space-y-6">
+    <aside className="hidden w-72 shrink-0 border-r border-stone-200 bg-white p-6 lg:block">
+      <nav aria-label="Brand Studio navigation" className="space-y-7">
         {groups.map((group, idx) => (
-          <div key={group.heading ?? `group-${idx}`} className="space-y-1.5">
+          <div key={group.heading ?? `group-${idx}`} className="space-y-2">
             {group.heading && (
-              <p className="px-3 text-xs font-extrabold uppercase tracking-wider text-slate-400">
+              <p className="px-3 text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
                 {group.heading}
               </p>
             )}
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               {group.items.map((item) => {
                 const Icon = item.icon;
                 const active =
                   activeTab === item.id ||
+                  (item.id === 'calendar' && activeTab === 'festivals') ||
+                  (item.id === 'customers' &&
+                    (activeTab === 'enquiries' ||
+                      activeTab === 'whatsapp' ||
+                      activeTab === 'linkinbio' ||
+                      activeTab === 'reports')) ||
                   (item.id === 'settings' && (activeTab === 'accounts' || activeTab === 'team'));
                 return (
                   <div key={item.id} className="flex items-center gap-0.5">

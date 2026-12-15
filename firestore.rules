@@ -42,7 +42,7 @@ service cloud.firestore {
     }
 
     function isBrandAdminOrManager(brandId) {
-      return roleForBrand(brandId) in ['admin', 'manager'];
+      return roleForBrand(brandId) in ['admin', 'manager', 'brand_manager'];
     }
 
     match /users/{uid} {

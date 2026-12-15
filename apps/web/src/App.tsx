@@ -9,16 +9,13 @@ import { StudioProvider, useStudio } from './context/StudioContext';
 import ArticlesPage from './pages/ArticlesPage';
 import CalendarQueuePage from './pages/CalendarQueuePage';
 import ComposerPage from './pages/ComposerPage';
+import CustomerHubPage from './pages/CustomerHubPage';
 import DashboardPage from './pages/DashboardPage';
-import EnquiriesPage from './pages/EnquiriesPage';
 import FestivalsCatalogPage from './pages/FestivalsCatalogPage';
 import HelpPage from './pages/HelpPage';
-import LinkInBioPage from './pages/LinkInBioPage';
 import PosterQueuePage from './pages/PosterQueuePage';
 import PublicBioPage, { extractPublicBioSlug } from './pages/PublicBioPage';
-import ReportsPage from './pages/ReportsPage';
 import SettingsPage from './pages/SettingsPage';
-import WhatsAppPage from './pages/WhatsAppPage';
 
 function StudioShell() {
   const {
@@ -99,12 +96,13 @@ function StudioShell() {
           {activeTab === 'calendar' && <CalendarQueuePage />}
           {activeTab === 'poster' && <PosterQueuePage />}
           {activeTab === 'composer' && <ComposerPage />}
-          {activeTab === 'enquiries' && <EnquiriesPage />}
-          {activeTab === 'whatsapp' && <WhatsAppPage />}
-          {activeTab === 'linkinbio' && <LinkInBioPage />}
+          {(activeTab === 'customers' ||
+            activeTab === 'enquiries' ||
+            activeTab === 'whatsapp' ||
+            activeTab === 'linkinbio' ||
+            activeTab === 'reports') && <CustomerHubPage />}
           {activeTab === 'festivals' && <FestivalsCatalogPage />}
           {activeTab === 'articles' && <ArticlesPage />}
-          {activeTab === 'reports' && <ReportsPage />}
           {(activeTab === 'settings' || activeTab === 'accounts' || activeTab === 'team') && <SettingsPage />}
           {activeTab === 'help' && <HelpPage />}
         </main>

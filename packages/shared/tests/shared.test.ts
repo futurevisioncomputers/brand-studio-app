@@ -96,8 +96,11 @@ describe('Per-brand RBAC & poster empty-list security', () => {
     expect(getRoleForBrand(mixed, 'nerdit')).toBeNull();
 
     expect(canPerformAction(mixed, 'propose_draft', 'akruti-sarees')).toBe(true);
-    expect(canPerformAction(mixed, 'approve_schedule', 'akruti-sarees')).toBe(false);
-    expect(canPerformAction(mixed, 'manual_post', 'akruti-sarees')).toBe(false);
+    expect(canPerformAction(mixed, 'manage_connections', 'akruti-sarees')).toBe(true);
+    expect(canPerformAction(mixed, 'publish_article', 'akruti-sarees')).toBe(true);
+    expect(canPerformAction(mixed, 'approve_schedule', 'akruti-sarees')).toBe(true);
+    expect(canPerformAction(mixed, 'manage_users')).toBe(false);
+    expect(canPerformAction(mixed, 'create_brand')).toBe(false);
 
     expect(canPerformAction(mixed, 'manual_post', 'shaurya-creation')).toBe(true);
     expect(canPerformAction(mixed, 'propose_draft', 'shaurya-creation')).toBe(false);

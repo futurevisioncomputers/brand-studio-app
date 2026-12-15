@@ -31,6 +31,7 @@ export default function DashboardPage() {
     activeBrand,
     activeBrandRole,
     posts,
+    articles,
     enquiries,
     connections,
     can,
@@ -44,13 +45,14 @@ export default function DashboardPage() {
 
   const role = activeBrandRole ?? currentUser.globalRole ?? null;
   const isPosterOnly = role === 'poster';
-  const isBrandManager = role === 'brand_manager';
 
   const scopedBrands = activeBrand ? [activeBrand] : visibleBrands;
   const scopedPosts = activeBrand ? posts.filter((p) => p.brandId === activeBrand.id) : posts;
+  const scopedArticles = activeBrand ? articles.filter((a) => a.brandId === activeBrand.id) : articles;
   const scopedEnquiries = activeBrand ? enquiries.filter((e) => e.brandId === activeBrand.id) : enquiries;
 
   const pendingCount = scopedPosts.filter((p) => p.status === 'pending').length;
+  const pendingArticlesCount = scopedArticles.filter((a) => a.status === 'proposed' || a.status === 'waiting_live').length;
   const manualCount = scopedPosts.filter((p) => p.status === 'manual_queue').length;
   const newEnqCount = scopedEnquiries.filter((e) => e.status === 'new').length;
 
@@ -125,6 +127,28 @@ export default function DashboardPage() {
             </div>
           )}
 
+          {!isPosterOnly && (
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white p-5 transition hover:border-sky-300">
+              <button
+                type="button"
+                onClick={() => setActiveTab('articles')}
+                className="flex flex-1 items-center justify-between text-left"
+              >
+                <span className="flex items-center gap-3">
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-50 text-sky-700">
+                    <FileText className="h-5 w-5" />
+                  </span>
+                  <span>
+                    <span className="block text-xl font-black text-slate-900">{pendingArticlesCount}</span>
+                    <span className="text-sm font-semibold text-slate-600">articles to review</span>
+                  </span>
+                </span>
+                <ArrowRight className="h-4 w-4 text-slate-400" />
+              </button>
+              <InfoTip helpId="nav.articles" label="Articles to review" visible={showHelpIcons} />
+            </div>
+          )}
+
           {can('manual_post', activeBrand?.id) && (
             <div className="flex items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white p-5 transition hover:border-purple-300">
               <button
@@ -196,27 +220,23 @@ export default function DashboardPage() {
                 <span>New article</span>
               </button>
             )}
-            {!isBrandManager && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('linkinbio')}
-                  className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-800 hover:bg-stone-50"
-                >
-                  <Link2 className="h-4 w-4 text-slate-600" />
-                  <span>New tracked link</span>
-                </button>
-                {can('view_reports', activeBrand?.id) && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('reports')}
-                    className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-800 hover:bg-stone-50"
-                  >
-                    <BarChart3 className="h-4 w-4 text-slate-600" />
-                    <span>See results</span>
-                  </button>
-                )}
-              </>
+            <button
+              type="button"
+              onClick={() => setActiveTab('linkinbio')}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-800 hover:bg-stone-50"
+            >
+              <Link2 className="h-4 w-4 text-slate-600" />
+              <span>Bio page &amp; tracked links</span>
+            </button>
+            {can('view_reports', activeBrand?.id) && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('reports')}
+                className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-800 hover:bg-stone-50"
+              >
+                <BarChart3 className="h-4 w-4 text-slate-600" />
+                <span>See results</span>
+              </button>
             )}
           </div>
         </section>
@@ -231,7 +251,7 @@ export default function DashboardPage() {
             onClick={() => setActiveTab('calendar')}
             className="inline-flex items-center gap-1 text-sm font-bold text-teal-800 hover:underline"
           >
-            Open calendar <ArrowRight className="h-4 w-4" />
+            Open Social Posts <ArrowRight className="h-4 w-4" />
           </button>
         </div>
 

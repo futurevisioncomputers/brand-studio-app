@@ -32,11 +32,11 @@ export default function MobileNavBar() {
           type="button"
           onClick={() => setActiveTab('calendar')}
           className={`flex flex-col items-center gap-0.5 px-2 py-1 text-xs font-bold ${
-            activeTab === 'calendar' ? 'text-teal-800' : 'text-slate-500'
+            activeTab === 'calendar' || activeTab === 'festivals' ? 'text-teal-800' : 'text-slate-500'
           }`}
         >
           <CalendarDays className="h-5 w-5" />
-          <span>Calendar</span>
+          <span>Posts</span>
         </button>
 
         {canCompose ? (
@@ -64,13 +64,19 @@ export default function MobileNavBar() {
         {can('propose_draft', activeBrand?.id) || can('approve_schedule', activeBrand?.id) ? (
           <button
             type="button"
-            onClick={() => setActiveTab('enquiries')}
+            onClick={() => setActiveTab('customers')}
             className={`flex flex-col items-center gap-0.5 px-2 py-1 text-xs font-bold ${
-              activeTab === 'enquiries' ? 'text-teal-800' : 'text-slate-500'
+              activeTab === 'customers' ||
+              activeTab === 'enquiries' ||
+              activeTab === 'whatsapp' ||
+              activeTab === 'linkinbio' ||
+              activeTab === 'reports'
+                ? 'text-teal-800'
+                : 'text-slate-500'
             }`}
           >
             <Inbox className="h-5 w-5" />
-            <span>Enquiries</span>
+            <span>Leads</span>
           </button>
         ) : (
           <button

@@ -138,8 +138,9 @@ describe('Firestore security rules (per-brand RBAC + Phase 2 collections)', () =
 
     await assertSucceeds(getDoc(doc(mixed, 'brands/akruti-sarees')));
     await assertSucceeds(setDoc(doc(mixed, 'socialPosts/new-akruti'), { brandId: 'akruti-sarees', status: 'pending' }));
-    await assertFails(setDoc(doc(mixed, 'socialPosts/bad-akruti'), { brandId: 'akruti-sarees', status: 'scheduled' }));
-    await assertFails(updateDoc(doc(mixed, 'socialPosts/post-akruti-pending'), { status: 'scheduled' }));
+    await assertSucceeds(updateDoc(doc(mixed, 'socialPosts/post-akruti-pending'), { status: 'scheduled' }));
+    await assertFails(getDoc(doc(mixed, 'brands/akruti-sarees/socialSecrets/instagram')));
+    await assertFails(updateDoc(doc(mixed, 'users/u-mixed'), { globalRole: 'admin' }));
 
     await assertSucceeds(getDoc(doc(mixed, 'brands/shaurya-creation')));
     await assertFails(setDoc(doc(mixed, 'socialPosts/new-shaurya'), { brandId: 'shaurya-creation', status: 'pending' }));
@@ -188,10 +189,11 @@ describe('Firestore security rules (per-brand RBAC + Phase 2 collections)', () =
     await assertSucceeds(updateDoc(doc(mixed, 'enquiries/enq-akruti'), { status: 'contacted' }));
     await assertFails(getDoc(doc(mixed, 'enquiries/enq-nerdit')));
 
-    // brand_manager & poster CANNOT mutate festivals; poster CANNOT read enquiries
+    // brand_manager CAN mutate festivals for assigned brand, but CANNOT touch unassigned brands; poster CANNOT mutate festivals
     await assertSucceeds(getDoc(doc(mixed, 'festivals/fest-akruti')));
     await assertSucceeds(getDoc(doc(mixed, 'festivals/fest-shaurya')));
-    await assertFails(setDoc(doc(mixed, 'festivals/fest-new'), { brandId: 'akruti-sarees', name: 'Test', date: '2026-12-20' }));
+    await assertSucceeds(setDoc(doc(mixed, 'festivals/fest-new'), { brandId: 'akruti-sarees', name: 'Test', date: '2026-12-20' }));
+    await assertFails(setDoc(doc(mixed, 'festivals/fest-nerdit-new'), { brandId: 'nerdit', name: 'Test', date: '2026-12-20' }));
 
     const poster = testEnv.authenticatedContext('u-mixed', { email_verified: true }).firestore();
     await assertFails(setDoc(doc(poster, 'festivals/fest-shaurya-new'), { brandId: 'shaurya-creation', name: 'Test', date: '2026-12-20' }));

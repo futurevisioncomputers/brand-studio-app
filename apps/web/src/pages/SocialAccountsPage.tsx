@@ -77,6 +77,7 @@ export default function SocialAccountsPage() {
   const [refreshToken, setRefreshToken] = useState('');
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
+  const [showAdvancedOAuth, setShowAdvancedOAuth] = useState(false);
 
   if (!brand) return null;
   const brandConns = connections[brand.id] ?? [];
@@ -92,6 +93,7 @@ export default function SocialAccountsPage() {
     setRefreshToken('');
     setClientId('');
     setClientSecret('');
+    setShowAdvancedOAuth(false);
     setDrawerPlatform(platform);
   }
 
@@ -285,7 +287,7 @@ export default function SocialAccountsPage() {
 
               {isGoogleDrawer && (
                 <div className="space-y-4 rounded-2xl border border-stone-200 bg-stone-50 p-4">
-                  <Field label="Refresh Token (recommended)" helpId="accounts.refreshToken" showHelpIcons={showHelpIcons}>
+                  <Field label="Refresh Token (optional — keeps login active)" helpId="accounts.refreshToken" showHelpIcons={showHelpIcons}>
                     <input
                       type="password"
                       value={refreshToken}
@@ -294,24 +296,40 @@ export default function SocialAccountsPage() {
                       className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
                     />
                   </Field>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <Field label="OAuth Client ID (optional)" helpId="accounts.clientId" showHelpIcons={showHelpIcons}>
-                      <input
-                        placeholder={HELP_TEXT['accounts.clientId'].placeholder}
-                        value={clientId}
-                        onChange={(e) => setClientId(e.target.value)}
-                        className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2"
-                      />
-                    </Field>
-                    <Field label="OAuth Client Secret (optional)" helpId="accounts.clientSecret" showHelpIcons={showHelpIcons}>
-                      <input
-                        type="password"
-                        placeholder={HELP_TEXT['accounts.clientSecret'].placeholder}
-                        value={clientSecret}
-                        onChange={(e) => setClientSecret(e.target.value)}
-                        className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2"
-                      />
-                    </Field>
+                  <div className="pt-1">
+                    <span className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowAdvancedOAuth((v) => !v)}
+                        className="text-xs font-bold text-teal-800 hover:underline"
+                      >
+                        {showAdvancedOAuth
+                          ? '▾ Hide optional OAuth App ID / Secret'
+                          : '▸ Using your own Google OAuth App? Add Client ID / Secret'}
+                      </button>
+                      <InfoTip helpId="accounts.advancedFields" label="Optional OAuth app fields" visible={showHelpIcons} />
+                    </span>
+                    {showAdvancedOAuth && (
+                      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                        <Field label="OAuth Client ID (optional)" helpId="accounts.clientId" showHelpIcons={showHelpIcons}>
+                          <input
+                            placeholder={HELP_TEXT['accounts.clientId'].placeholder}
+                            value={clientId}
+                            onChange={(e) => setClientId(e.target.value)}
+                            className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2"
+                          />
+                        </Field>
+                        <Field label="OAuth Client Secret (optional)" helpId="accounts.clientSecret" showHelpIcons={showHelpIcons}>
+                          <input
+                            type="password"
+                            placeholder={HELP_TEXT['accounts.clientSecret'].placeholder}
+                            value={clientSecret}
+                            onChange={(e) => setClientSecret(e.target.value)}
+                            className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2"
+                          />
+                        </Field>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

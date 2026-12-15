@@ -6,28 +6,35 @@ import { WorkflowRoutePreview } from '../components/interactive/StudioOptionCard
 
 const HOW_TO_GUIDES = [
   {
-    title: 'Make your first post',
+    title: 'Connect your accounts & tokens',
     steps: [
-      'Pick your brand in the top bar and click New post.',
-      'Step 1: Enter a title, choose a format (Picture, Carousel, Story, or Reel), and pick platforms.',
-      'Step 2: Upload your image/video and write or AI-draft the caption.',
-      'Step 3 & 4: Pick a time, tick any Must-fix items, and click Send for approval.',
+      'Pick your brand in the top bar and open Accounts & Settings.',
+      'Stay on Tab 1 (Accounts & Keys) and pick Social Accounts, Website for articles, or WhatsApp.',
+      'Click Connect, open the helper link in Step 1 to copy your Account ID & Token, and Save.',
     ],
   },
   {
-    title: 'Approve a post',
+    title: 'Use Focus filters on Social Posts & Articles',
     steps: [
-      'Open Calendar (or click Waiting for approval on Home).',
-      'Click any post card to inspect its preview, platforms, and time.',
-      'Click Approve to queue it automatically, or Approve, post by hand for Reels needing IG music.',
+      'Social Posts & Articles open in Focus mode (Ready & Upcoming) so already posted items stay hidden.',
+      'Stack filters to narrow fast: click Reels only, pick a Platform or Article Type, or search a title.',
+      'Need to check history? Click Already posted / Already posted (Live) anytime.',
     ],
   },
   {
-    title: 'Connect Instagram',
+    title: 'Write, approve & publish an article',
     steps: [
-      'Make sure your Instagram account is a Business or Creator account linked to a Facebook Page.',
-      'Open Settings → Connected accounts and click Connect next to Instagram.',
-      'Follow the 3-step drawer guide to paste your Instagram Business Account ID and token.',
+      'Open Articles from the left menu and click New article.',
+      'Write a title, SEO keyword, and Markdown body (add a 16:9 cover & 2+ images), then submit.',
+      'Click Approve and then Publish to website (ensure your blog is connected in Accounts & Keys).',
+    ],
+  },
+  {
+    title: 'Make & approve social posts',
+    steps: [
+      'Click New post, pick a format (Picture, Carousel, Story, or Reel) and platforms.',
+      'Upload media, add your caption, click a calendar date/time, and click Send for approval.',
+      'Open Social Posts to Approve for auto-posting, or use Post by hand for IG music Reels.',
     ],
   },
 ];
@@ -86,7 +93,7 @@ export default function HelpPage() {
         <h2 className="flex items-center gap-2 text-lg font-extrabold text-slate-900">
           <BookOpen className="h-5 w-5 text-teal-700" /> Quick Start Guides
         </h2>
-        <div className="grid gap-5 md:grid-cols-3">
+        <div className="grid gap-5 md:grid-cols-2">
           {HOW_TO_GUIDES.map((g) => (
             <div key={g.title} className="rounded-3xl border border-stone-200 bg-white p-6 space-y-3">
               <h3 className="text-base font-extrabold text-slate-900">{g.title}</h3>

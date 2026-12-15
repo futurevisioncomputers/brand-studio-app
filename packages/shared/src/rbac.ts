@@ -65,14 +65,27 @@ const BRAND_ROLE_ACTIONS: Record<BrandScopedRole, readonly BrandAction[]> = {
     'wa_reply',
     'wa_manage',
   ],
-  brand_manager: ['propose_draft', 'view_reports', 'view_paid_analytics', 'wa_view', 'wa_reply'],
+  brand_manager: [
+    'edit_brand_settings',
+    'manage_connections',
+    'propose_draft',
+    'approve_schedule',
+    'publish_now',
+    'manual_post',
+    'publish_article',
+    'view_reports',
+    'view_paid_analytics',
+    'wa_view',
+    'wa_reply',
+    'wa_manage',
+  ],
   poster: ['manual_post', 'view_reports'],
 };
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   admin: 'Admin',
   manager: 'Manager',
-  brand_manager: 'Brand Manager (Propose Only)',
+  brand_manager: 'Brand Manager (Self-Serve Brand)',
   poster: 'Poster (Manual Queue)',
 };
 

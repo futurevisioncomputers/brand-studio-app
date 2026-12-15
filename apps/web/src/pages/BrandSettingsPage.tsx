@@ -43,7 +43,7 @@ import {
   type OptionCardSpec,
 } from '../components/interactive/StudioOptionCards';
 
-type SettingsTab = 'identity' | 'formats' | 'schedule' | 'platforms' | 'safety';
+type SettingsTab = 'identity' | 'schedule' | 'formats';
 
 const DESIGN_TOOL_CARDS: OptionCardSpec<BrandCreativeProfile['designTool']>[] = [
   {
@@ -406,11 +406,9 @@ export default function BrandSettingsPage() {
   }
 
   const tabs: { id: SettingsTab; label: string; hint: string; icon: typeof Palette }[] = [
-    { id: 'identity', label: '1. Brand Style', hint: 'Colors, tone & adapter', icon: Palette },
-    { id: 'formats', label: '2. Format Rules', hint: 'Posts, Reels, Stories', icon: Image },
-    { id: 'schedule', label: '3. Schedule & Gaps', hint: 'Times & closed days', icon: CalendarClock },
-    { id: 'platforms', label: '4. Per-Platform', hint: 'Channel overrides', icon: Layers },
-    { id: 'safety', label: '5. Safety & CMS', hint: 'AI photo guard & blog', icon: ShieldCheck },
+    { id: 'identity', label: '1. Look & Style', hint: 'Handle, website, colors & voice', icon: Palette },
+    { id: 'schedule', label: '2. Days & Posting Times', hint: 'Open days, clock slots & gaps', icon: CalendarClock },
+    { id: 'formats', label: '3. Reels, Channels & Safety', hint: 'Reels audio, channel rules & DM automation', icon: ShieldCheck },
   ];
 
   return (
@@ -438,8 +436,8 @@ export default function BrandSettingsPage() {
         </div>
       )}
 
-      {/* Interactive Section Tabs */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      {/* Interactive Section Tabs — 3 roomy sections */}
+      <div className="grid gap-3 sm:grid-cols-3">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeSection === tab.id;
@@ -832,107 +830,100 @@ export default function BrandSettingsPage() {
         </div>
       )}
 
-      {/* SECTION 4: PER-PLATFORM RULES */}
-      {activeSection === 'platforms' && (
-        <div className="studio-animate-in space-y-5">
-          <div className="grid gap-5 md:grid-cols-2">
-            {SOCIAL_PLATFORMS.map((p) => {
-              const pr = platformRules[p] ?? { enabled: true, exactTimes: [], autoChecks: [], manualChecklist: [] };
-              const enabled = pr.enabled !== false;
-              const platformLabel = p === 'google_business' ? 'Google Business Profile' : p;
-              return (
-                <div
-                  key={p}
-                  className={`rounded-3xl border p-6 space-y-4 transition ${
-                    enabled ? 'border-stone-200 bg-white' : 'border-stone-200 bg-stone-50/60 opacity-75'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <h3 className="text-base font-extrabold capitalize text-slate-900">{platformLabel}</h3>
-                      <p className="text-xs text-slate-500">
-                        {enabled ? 'Active for proposals in Composer' : 'Blocked — hidden/disabled in Composer'}
-                      </p>
+      {/* Per-Channel Toggles & Safety Guardrails (inside Tab 3: Reels, Channels & Safety) */}
+      {activeSection === 'formats' && (
+        <div className="studio-animate-in space-y-6">
+          <div className="space-y-4">
+            <div className="rounded-3xl border border-stone-200 bg-stone-50/70 p-5">
+              <h3 className="text-base font-extrabold text-slate-900">Channel Toggles &amp; Custom Posting Times</h3>
+              <p className="text-xs text-slate-500">Turn channels off if you do not post there, or set channel-specific posting times.</p>
+            </div>
+            <div className="grid gap-5 md:grid-cols-2">
+              {SOCIAL_PLATFORMS.map((p) => {
+                const pr = platformRules[p] ?? { enabled: true, exactTimes: [], autoChecks: [], manualChecklist: [] };
+                const enabled = pr.enabled !== false;
+                const platformLabel = p === 'google_business' ? 'Google Business Profile' : p;
+                return (
+                  <div
+                    key={p}
+                    className={`rounded-3xl border p-6 space-y-4 transition ${
+                      enabled ? 'border-stone-200 bg-white' : 'border-stone-200 bg-stone-50/60 opacity-75'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-base font-extrabold capitalize text-slate-900">{platformLabel}</h3>
+                        <p className="text-xs text-slate-500">
+                          {enabled ? 'Active in New post' : 'Disabled in New post'}
+                        </p>
+                      </div>
+                      <span className="inline-flex items-center gap-1">
+                        <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-stone-200 bg-stone-50 px-3.5 py-1.5 text-xs font-bold text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={enabled}
+                            onChange={(e) => updatePlatform(p, { enabled: e.target.checked })}
+                            className="h-4 w-4 accent-teal-700"
+                          />
+                          {enabled ? 'Enabled' : 'Disabled'}
+                        </label>
+                        <InfoTip helpId="brand.platformEnabled" label={`${platformLabel} toggle`} visible={showHelpIcons} />
+                      </span>
                     </div>
-                    <span className="inline-flex items-center gap-1">
-                      <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-stone-200 bg-stone-50 px-3.5 py-1.5 text-xs font-bold text-slate-800">
-                        <input
-                          type="checkbox"
-                          checked={enabled}
-                          onChange={(e) => updatePlatform(p, { enabled: e.target.checked })}
-                          className="h-4 w-4 accent-teal-700"
+
+                    {enabled && (
+                      <>
+                        <Field label="Channel-Specific Exact Times (optional)" helpId="brand.platformTimes" showHelpIcons={showHelpIcons}>
+                          <TimeSlotsPicker
+                            values={pr.exactTimes ?? []}
+                            onChange={(next) => updatePlatform(p, { exactTimes: next })}
+                            emptyLabel="Inheriting brand default times — pick times below to override this channel."
+                          />
+                        </Field>
+
+                        <InteractiveRuleBuilder
+                          title={`${platformLabel} Extra Checklist`}
+                          items={pr.manualChecklist ?? []}
+                          idPrefix={`${brand.slug}-${p}`}
+                          onChange={(next) => updatePlatform(p, { manualChecklist: next })}
                         />
-                        {enabled ? 'Enabled' : 'Disabled'}
-                      </label>
-                      <InfoTip helpId="brand.platformEnabled" label={`${platformLabel} toggle`} visible={showHelpIcons} />
-                    </span>
+                      </>
+                    )}
                   </div>
-
-                  {enabled && (
-                    <>
-                      <Field label="Channel-Specific Exact Times (optional)" helpId="brand.platformTimes" showHelpIcons={showHelpIcons}>
-                        <TimeSlotsPicker
-                          values={pr.exactTimes ?? []}
-                          onChange={(next) => updatePlatform(p, { exactTimes: next })}
-                          emptyLabel="Inheriting brand default times — pick times below to override this channel."
-                        />
-                      </Field>
-
-                      <InteractiveRuleBuilder
-                        title={`${platformLabel} Extra Checklist`}
-                        items={pr.manualChecklist ?? []}
-                        idPrefix={`${brand.slug}-${p}`}
-                        onChange={(next) => updatePlatform(p, { manualChecklist: next })}
-                      />
-                    </>
-                  )}
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </div>
-      )}
 
-      {/* SECTION 5: SAFETY GUARDRAILS & CMS */}
-      {activeSection === 'safety' && (
-        <div className="studio-animate-in space-y-6 rounded-3xl border border-stone-200 bg-white p-6 lg:p-8">
-          <InteractiveToggleCard
-            title="Strict Real-Photo-Only Guardrail"
-            helpId="brand.allowAiProductImages"
-            showHelpIcons={showHelpIcons}
-            description="Automatically blocks any post flagged as using AI-generated product/garment photos."
-            checked={!allowAiProductImages}
-            onChange={(strictRealOnly) => setAllowAiProductImages(!strictRealOnly)}
-            onSummary="Blocks AI-generated product photos (Hard Error). Best for Sarees, Apparel & Jewellery."
-            offSummary="Allows AI-generated graphics & scenes. Best for Courses, Tech & Educational Graphics."
-          />
-
-          <Field
-            label="Banned Phrases (Auto-Blocked in Captions)"
-            helpId="brand.bannedWords"
-            showHelpIcons={showHelpIcons}
-            hint="Any caption containing these exact words will be stopped before Manager review."
-          >
-            <input
-              value={bannedText}
-              onChange={(e) => setBannedText(e.target.value)}
-              placeholder={HELP_TEXT['brand.bannedWords'].placeholder}
-              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
+          {/* Safety Guardrails & Comment-to-DM Rules (merged into Section 3) */}
+          <div className="space-y-6 rounded-3xl border border-stone-200 bg-white p-6 lg:p-8">
+            <h3 className="text-base font-extrabold text-slate-900">Photo Safety, Banned Words &amp; Auto-DM Rules</h3>
+            <InteractiveToggleCard
+              title="Strict Real-Photo-Only Guardrail"
+              helpId="brand.allowAiProductImages"
+              showHelpIcons={showHelpIcons}
+              description="Automatically blocks any post flagged as using AI-generated product/garment photos."
+              checked={!allowAiProductImages}
+              onChange={(strictRealOnly) => setAllowAiProductImages(!strictRealOnly)}
+              onSummary="Blocks AI-generated product photos (Hard Error). Best for Sarees, Apparel & Jewellery."
+              offSummary="Allows AI-generated graphics & scenes. Best for Courses, Tech & Educational Graphics."
             />
-          </Field>
 
-          <InteractiveOptionCards
-            label="Website Publishing Connector (CMS Type)"
-            helpId="settings.cms"
-            showHelpIcons={showHelpIcons}
-            helperText="Select where approved articles from Articles Studio should publish."
-            value={cmsType}
-            onChange={setCmsType}
-            options={CMS_TYPE_CARDS}
-            columns={3}
-          />
+            <Field
+              label="Banned Phrases (Auto-Blocked in Captions)"
+              helpId="brand.bannedWords"
+              showHelpIcons={showHelpIcons}
+              hint="Any caption containing these exact words will be stopped before review."
+            >
+              <input
+                value={bannedText}
+                onChange={(e) => setBannedText(e.target.value)}
+                placeholder={HELP_TEXT['brand.bannedWords'].placeholder}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm font-normal"
+              />
+            </Field>
 
-          {/* Traffic Growth: First Comment + Comment-to-DM Keyword Automation */}
+            {/* Traffic Growth: First Comment + Comment-to-DM Keyword Automation */}
           <div className="space-y-4 rounded-2xl border border-stone-200 bg-stone-50 p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -1075,6 +1066,7 @@ export default function BrandSettingsPage() {
                 </div>
               </div>
             </Field>
+          </div>
           </div>
         </div>
       )}

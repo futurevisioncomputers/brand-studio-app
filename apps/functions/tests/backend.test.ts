@@ -105,10 +105,13 @@ import {
 import { processDuePosts } from '../src/scheduler';
 
 describe('Backend Role Enforcement & Approval Routing', () => {
-  it('blocks brand_manager from approving or marking manual posted, and blocks poster from approving', () => {
+  it('allows self-serve brand_manager on assigned brand while blocking admin/unassigned brands and blocking poster from approving', () => {
     const mixed = SEED_USERS.find((u) => u.uid === 'u-mixed')!;
     expect(canPerformAction(mixed, 'propose_draft', 'akruti-sarees')).toBe(true);
-    expect(canPerformAction(mixed, 'approve_schedule', 'akruti-sarees')).toBe(false);
+    expect(canPerformAction(mixed, 'manage_connections', 'akruti-sarees')).toBe(true);
+    expect(canPerformAction(mixed, 'publish_article', 'akruti-sarees')).toBe(true);
+    expect(canPerformAction(mixed, 'approve_schedule', 'akruti-sarees')).toBe(true);
+    expect(canPerformAction(mixed, 'manage_users')).toBe(false);
     expect(canPerformAction(mixed, 'manual_post', 'shaurya-creation')).toBe(true);
     expect(canPerformAction(mixed, 'approve_schedule', 'shaurya-creation')).toBe(false);
   });

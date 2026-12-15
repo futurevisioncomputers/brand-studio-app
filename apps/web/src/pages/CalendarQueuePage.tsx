@@ -41,7 +41,7 @@ import PluginPackImporterModal from '../components/PluginPackImporterModal';
 import { PLATFORM_DISPLAY_META, SocialPlatformIcon, TargetPlatformRow } from '../components/SocialPlatformBadge';
 import { SocialFeedMockup, SocialMediaFrame } from '../components/SocialPostPreview';
 import { BrandAvatar } from '../components/ui/BrandAvatar';
-import { ScheduleDateTimePicker, istMonthKeyOffset, openNativePicker } from '../components/ui/DateTimeControls';
+import { ScheduleDateTimePicker, istDateKeyOffset, istMonthKeyOffset, openNativePicker } from '../components/ui/DateTimeControls';
 import { InfoTip } from '../components/ui/InfoTip';
 import { ConfirmDialog, EmptyStateCard, SlideOverDrawer } from '../components/ui/StudioControls';
 import { StatusChip, formatHumanSchedule } from '../components/ui/StudioStatus';
@@ -50,15 +50,26 @@ import { approveLabel, approvedToast, scheduleLine } from '../utils/postActions'
 import { HELP_TEXT } from '../help/helpText';
 
 type CalendarViewMode = 'list' | 'week' | 'month';
+type PostStatusFilter = 'focus' | 'pending' | 'scheduled' | 'manual_queue' | 'needs_fix' | 'posted' | 'skipped' | 'all';
+type PostDateFilter = 'all' | 'today' | 'next_7' | 'month';
 
-const STATUS_FILTERS: { id: 'all' | SocialPostStatus; label: string }[] = [
-  { id: 'all', label: 'All' },
+const STATUS_FILTERS: { id: PostStatusFilter; label: string }[] = [
+  { id: 'focus', label: 'Ready & Upcoming' },
   { id: 'pending', label: 'Waiting for approval' },
-  { id: 'manual_queue', label: 'Post by hand' },
   { id: 'scheduled', label: 'Scheduled' },
-  { id: 'posted', label: 'Posted' },
-  { id: 'failed', label: 'Needs fix' },
+  { id: 'manual_queue', label: 'Post by hand' },
+  { id: 'needs_fix', label: 'Needs fix' },
+  { id: 'posted', label: 'Already posted' },
   { id: 'skipped', label: 'Skipped' },
+  { id: 'all', label: 'All' },
+];
+
+const FORMAT_CHIPS: { id: 'all' | SocialFormat; label: string }[] = [
+  { id: 'all', label: 'All formats' },
+  { id: 'reel', label: 'Reels only' },
+  { id: 'carousel', label: 'Carousels' },
+  { id: 'feed', label: 'Pictures' },
+  { id: 'story', label: 'Stories' },
 ];
 
 export default function CalendarQueuePage() {
@@ -91,8 +102,10 @@ export default function CalendarQueuePage() {
   const [drawerRescheduleAt, setDrawerRescheduleAt] = useState('');
   const [platformFilter, setPlatformFilter] = useState<'all' | SocialPlatform>('all');
   const [formatFilter, setFormatFilter] = useState<'all' | SocialFormat>('all');
+  const [dateFilter, setDateFilter] = useState<PostDateFilter>('all');
+  const [filterMonth, setFilterMonth] = useState(() => istMonthKeyOffset(0));
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | SocialPostStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<PostStatusFilter>('focus');
   const [bulkApproving, setBulkApproving] = useState(false);
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -126,19 +139,46 @@ export default function CalendarQueuePage() {
     [posts, activeBrand],
   );
 
+  const postedCount = useMemo(
+    () => brandScoped.filter((p) => p.status === 'posted').length,
+    [brandScoped],
+  );
+
+  function matchesStatus(post: SocialPost, filter: PostStatusFilter): boolean {
+    if (filter === 'all') return true;
+    if (filter === 'focus') return post.status !== 'posted' && post.status !== 'skipped';
+    if (filter === 'needs_fix') return post.status === 'failed' || post.status === 'partial';
+    return post.status === filter;
+  }
+
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const todayKey = istDateKeyOffset(0);
+    const weekEndKey = istDateKeyOffset(7);
     return brandScoped.filter((p) => {
+      if (!matchesStatus(p, statusFilter)) return false;
       if (platformFilter !== 'all' && !p.platforms.includes(platformFilter)) return false;
       if (formatFilter !== 'all' && p.format !== formatFilter) return false;
-      if (statusFilter !== 'all' && p.status !== statusFilter) return false;
+      if (dateFilter !== 'all') {
+        const postDateKey = toIstDatetimeLocalValue(p.scheduledAt || p.createdAt).slice(0, 10);
+        if (dateFilter === 'today' && postDateKey !== todayKey) return false;
+        if (dateFilter === 'next_7' && (postDateKey < todayKey || postDateKey > weekEndKey)) return false;
+        if (dateFilter === 'month' && postDateKey.slice(0, 7) !== filterMonth) return false;
+      }
       if (q) {
         const hay = `${p.title} ${p.instagramCaption} ${p.facebookText} ${p.linkedinText} ${p.searchKeyword || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [brandScoped, platformFilter, formatFilter, statusFilter, searchQuery]);
+  }, [brandScoped, platformFilter, formatFilter, statusFilter, dateFilter, filterMonth, searchQuery]);
+
+  const hasNonDefaultFilters =
+    statusFilter !== 'focus' ||
+    formatFilter !== 'all' ||
+    platformFilter !== 'all' ||
+    dateFilter !== 'all' ||
+    Boolean(searchQuery.trim());
 
   const approvablePending = useMemo(
     () =>
@@ -226,9 +266,12 @@ export default function CalendarQueuePage() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-stone-200 pb-6">
         <div>
-          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Calendar</h1>
+          <div className="flex items-center gap-1.5">
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Social Posts</h1>
+            <InfoTip helpId="socialPosts.focusFilter" label="Social Posts queue" visible={showHelpIcons} />
+          </div>
           <p className="mt-0.5 text-sm text-slate-600">
-            Click any post to preview it, approve it, or edit its schedule.
+            Focus on drafts, scheduled posts, and Reels. Already posted items stay tucked out of the way by default.
           </p>
         </div>
 
@@ -237,9 +280,9 @@ export default function CalendarQueuePage() {
           <div className="inline-flex items-center gap-1 rounded-xl border border-stone-200 bg-white p-1">
             {(
               [
-                { id: 'month', label: 'Month', icon: CalendarDays },
-                { id: 'week', label: 'Week', icon: CalendarDays },
                 { id: 'list', label: 'List', icon: List },
+                { id: 'week', label: 'Week', icon: CalendarDays },
+                { id: 'month', label: 'Month', icon: CalendarDays },
               ] as const
             ).map((m) => {
               const Icon = m.icon;
@@ -261,19 +304,13 @@ export default function CalendarQueuePage() {
             <InfoTip helpId="calendar.view" label="Calendar view" visible={showHelpIcons} />
           </div>
 
-          <select
-            aria-label="Filter by platform"
-            value={platformFilter}
-            onChange={(e) => setPlatformFilter(e.target.value as 'all' | SocialPlatform)}
-            className="min-h-11 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm font-bold text-slate-800"
+          <button
+            type="button"
+            onClick={() => setActiveTab('festivals')}
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-stone-50"
           >
-            <option value="all">All Platforms</option>
-            {SOCIAL_PLATFORMS.map((p) => (
-              <option key={p} value={p}>
-                {PLATFORM_DISPLAY_META[p].label}
-              </option>
-            ))}
-          </select>
+            Seasonal &amp; Products
+          </button>
 
           {can('propose_draft', activeBrand?.id) && (
             <div className="flex flex-wrap items-center gap-2">
@@ -445,11 +482,27 @@ export default function CalendarQueuePage() {
         </div>
       )}
 
-      {/* Single row of status filter pills + search/format filters & bulk approve */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Multi-Filter Focus Panel */}
+      <div className="rounded-3xl border border-stone-200 bg-white p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500">1. Focus Stage</span>
+            <InfoTip helpId="socialPosts.focusFilter" label="Focus mode" visible={showHelpIcons} />
+          </div>
+          {statusFilter === 'focus' && postedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setStatusFilter('posted')}
+              className="text-xs font-bold text-teal-800 hover:underline"
+            >
+              Hiding {postedCount} already posted · View history
+            </button>
+          )}
+        </div>
+
         <div role="tablist" aria-label="Filter posts by status" className="flex flex-wrap gap-2">
           {STATUS_FILTERS.map((f) => {
-            const count = f.id === 'all' ? brandScoped.length : brandScoped.filter((p) => p.status === f.id).length;
+            const count = brandScoped.filter((p) => matchesStatus(p, f.id)).length;
             const active = statusFilter === f.id;
             return (
               <button
@@ -477,56 +530,141 @@ export default function CalendarQueuePage() {
           })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="search"
-            aria-label="Search posts"
-            placeholder="Search title or caption…"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="min-h-10 w-48 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800"
-          />
-          <select
-            aria-label="Filter by format"
-            value={formatFilter}
-            onChange={(e) => setFormatFilter(e.target.value as 'all' | SocialFormat)}
-            className="min-h-10 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800"
-          >
-            <option value="all">All formats</option>
-            <option value="feed">Feed</option>
-            <option value="carousel">Carousel</option>
-            <option value="reel">Reel</option>
-            <option value="story">Story</option>
-          </select>
-          {approvablePending.length > 1 && (
-            <button
-              type="button"
-              disabled={bulkApproving}
-              onClick={async () => {
-                setBulkApproving(true);
-                setPublishErr(null);
-                let approvedCount = 0;
-                try {
-                  for (const post of approvablePending) {
-                    const postBrand = allBrands.find((b) => b.id === post.brandId);
-                    if (!postBrand) continue;
-                    const forceManual = shouldRouteToManualQueue(post, postBrand);
-                    await approvePost(post.id, post.scheduledAt, forceManual);
-                    approvedCount += 1;
-                  }
-                  showToast({ message: `Approved ${approvedCount} pending post(s) cleanly.` });
-                } catch (err) {
-                  setPublishErr(err instanceof Error ? err.message : 'Bulk approve failed.');
-                } finally {
-                  setBulkApproving(false);
-                }
-              }}
-              className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-50"
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-3.5">
+          {/* 1-click Format pills + accessible select */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-500 mr-1">
+              Format
+              <InfoTip helpId="socialPosts.formatFilter" label="Format filter" visible={showHelpIcons} />
+            </span>
+            {FORMAT_CHIPS.map((fc) => {
+              const active = formatFilter === fc.id;
+              return (
+                <button
+                  key={fc.id}
+                  type="button"
+                  onClick={() => setFormatFilter(fc.id)}
+                  className={`rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                    active
+                      ? 'border-teal-700 bg-teal-700 text-white'
+                      : 'border-stone-200 bg-stone-50 text-slate-700 hover:bg-stone-100'
+                  }`}
+                >
+                  {fc.label}
+                </button>
+              );
+            })}
+            <select
+              aria-label="Filter by format"
+              value={formatFilter}
+              onChange={(e) => setFormatFilter(e.target.value as 'all' | SocialFormat)}
+              className="sr-only"
             >
-              <Check className="h-3.5 w-3.5" />
-              {bulkApproving ? 'Approving…' : `Approve all (${approvablePending.length})`}
-            </button>
-          )}
+              <option value="all">All formats</option>
+              <option value="feed">Feed</option>
+              <option value="carousel">Carousel</option>
+              <option value="reel">Reel</option>
+              <option value="story">Story</option>
+            </select>
+          </div>
+
+          {/* Platform + Date Window + Search + Approve all */}
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter by platform"
+              value={platformFilter}
+              onChange={(e) => setPlatformFilter(e.target.value as 'all' | SocialPlatform)}
+              className="min-h-10 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800"
+            >
+              <option value="all">All Platforms</option>
+              {SOCIAL_PLATFORMS.map((p) => (
+                <option key={p} value={p}>
+                  {PLATFORM_DISPLAY_META[p].label}
+                </option>
+              ))}
+            </select>
+
+            <span className="inline-flex items-center gap-1">
+              <select
+                aria-label="Filter posts by date range"
+                value={dateFilter}
+                onChange={(e) => setDateFilter(e.target.value as PostDateFilter)}
+                className="min-h-10 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800"
+              >
+                <option value="all">All dates</option>
+                <option value="today">Today</option>
+                <option value="next_7">Next 7 days</option>
+                <option value="month">Pick month</option>
+              </select>
+              <InfoTip helpId="socialPosts.dateFilter" label="Date window filter" visible={showHelpIcons} />
+            </span>
+
+            {dateFilter === 'month' && (
+              <input
+                type="month"
+                aria-label="Filter posts by month"
+                value={filterMonth}
+                onClick={(e) => openNativePicker(e.currentTarget)}
+                onChange={(e) => setFilterMonth(e.target.value)}
+                className="min-h-10 cursor-pointer rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800"
+              />
+            )}
+
+            <input
+              type="search"
+              aria-label="Search posts"
+              placeholder="Search title or caption…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="min-h-10 w-48 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800"
+            />
+
+            {hasNonDefaultFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('focus');
+                  setFormatFilter('all');
+                  setPlatformFilter('all');
+                  setDateFilter('all');
+                  setSearchQuery('');
+                }}
+                className="min-h-10 rounded-xl border border-stone-300 bg-stone-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-stone-100"
+              >
+                Reset filters
+              </button>
+            )}
+
+            {approvablePending.length > 1 && (
+              <button
+                type="button"
+                disabled={bulkApproving}
+                onClick={async () => {
+                  setBulkApproving(true);
+                  setPublishErr(null);
+                  let approvedCount = 0;
+                  try {
+                    for (const post of approvablePending) {
+                      const postBrand = allBrands.find((b) => b.id === post.brandId);
+                      if (!postBrand) continue;
+                      const forceManual = shouldRouteToManualQueue(post, postBrand);
+                      await approvePost(post.id, post.scheduledAt, forceManual);
+                      approvedCount += 1;
+                    }
+                    showToast({ message: `Approved ${approvedCount} pending post(s) cleanly.` });
+                  } catch (err) {
+                    setPublishErr(err instanceof Error ? err.message : 'Bulk approve failed.');
+                  } finally {
+                    setBulkApproving(false);
+                  }
+                }}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-50"
+              >
+                <Check className="h-3.5 w-3.5" />
+                {bulkApproving ? 'Approving…' : `Approve all (${approvablePending.length})`}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

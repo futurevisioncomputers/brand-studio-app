@@ -49,17 +49,17 @@ const ROLE_CAPABILITIES: Record<
     cannotDo: ['Cannot invite/disable team members (when scoped)', 'Cannot change system tools (unless Admin)'],
   },
   brand_manager: {
-    title: 'Brand Manager (Writer)',
+    title: 'Brand Manager (Client Self-Serve)',
     scope: 'Per-Brand Assigned',
-    summary: 'Drafts posts, uploads media, imports packs, and handles enquiries for assigned brand(s).',
+    summary: 'Manages their own assigned brand: connects accounts & tokens, writes & publishes articles, approves posts, and replies to leads.',
     canDo: [
-      'Create new posts & articles for assigned brands',
-      'Import posts from file & use Write with AI',
-      'Respond to Enquiries inbox leads',
+      'Connect social accounts, blog keys & WhatsApp credentials for assigned brand',
+      'Create, approve, schedule & publish posts and articles',
+      'Update brand colors, posting times, bio page & view results',
     ],
     cannotDo: [
-      'Cannot self-approve posts when brand requires manager approval',
-      'Cannot view unassigned brands or social tokens',
+      'Cannot access unassigned client brands',
+      'Cannot invite team members or change system developer tools',
     ],
   },
   poster: {
@@ -465,7 +465,7 @@ export default function TeamPage() {
                     className="rounded-lg border border-stone-300 bg-stone-50 px-3 py-1.5 text-xs font-semibold"
                   >
                     <option value="">No Access</option>
-                    <option value="brand_manager">Brand Manager (Writer)</option>
+                    <option value="brand_manager">Brand Manager (Client Self-Serve)</option>
                     <option value="poster">Poster (Post by hand)</option>
                     <option value="manager">Manager (Approver)</option>
                   </select>

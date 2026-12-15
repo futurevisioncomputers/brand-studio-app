@@ -101,12 +101,12 @@ describe('whatsapp shared helpers', () => {
     expect(report.whatToDo.length).toBeGreaterThan(0);
   });
 
-  it('grants wa_view and wa_reply to brand_manager and hides whatsapp rights from poster', () => {
+  it('grants whatsapp self-manage rights to brand_manager and hides whatsapp rights from poster', () => {
     const bm = { uid: 'u1', email: 'a@b.com', displayName: 'BM', globalRole: null, brandRoles: { futurevision: 'brand_manager' as const }, status: 'active' as const, createdAt: '' };
     const poster = { uid: 'u2', email: 'c@b.com', displayName: 'P', globalRole: null, brandRoles: { futurevision: 'poster' as const }, status: 'active' as const, createdAt: '' };
     expect(canPerformAction(bm, 'wa_view', 'futurevision')).toBe(true);
     expect(canPerformAction(bm, 'wa_reply', 'futurevision')).toBe(true);
-    expect(canPerformAction(bm, 'wa_manage', 'futurevision')).toBe(false);
+    expect(canPerformAction(bm, 'wa_manage', 'futurevision')).toBe(true);
     expect(canPerformAction(poster, 'wa_view', 'futurevision')).toBe(false);
   });
 

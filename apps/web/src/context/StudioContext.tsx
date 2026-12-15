@@ -338,7 +338,6 @@ interface StudioContextValue {
   cloudError: string | null;
   clearCloudError: () => void;
   setActiveTab: (tab: NavTab) => void;
-  customerSection: CustomerSection;
   setCustomerSection: (section: CustomerSection) => void;
   setSettingsSection: (section: SettingsSection) => void;
   setShowHelpIcons: (show: boolean) => void;

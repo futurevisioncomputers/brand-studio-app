@@ -297,23 +297,84 @@ export default function SettingsPage() {
     setSettingsErr('');
   }, [brand?.id]);
 
-  const sections: { id: SettingsSection; label: string; icon: typeof BookOpenCheck; visible: boolean }[] = [
-    { id: 'rules', label: 'Brand style & rules', icon: BookOpenCheck, visible: canEditBrand },
-    { id: 'accounts', label: 'Connected accounts', icon: Link2, visible: canManageConns },
-    { id: 'website', label: 'Website for articles', icon: Globe, visible: canManageConns },
-    { id: 'google', label: 'Google Sheets & Drive', icon: Table2, visible: canManageConns },
-    { id: 'analytics', label: 'Ads & Tracking', icon: TrendingUp, visible: canManageConns },
-    { id: 'shopify', label: 'Shopify', icon: ShoppingBag, visible: canManageConns && hasShopify },
-    { id: 'emails', label: 'Report emails', icon: Mail, visible: canManageConns },
-    { id: 'whatsapp', label: 'WhatsApp', icon: MessageCircle, visible: Boolean(brand && can('wa_manage', brand.id)) },
-    { id: 'team', label: 'Team', icon: Users, visible: canManageUsers },
-    { id: 'system', label: 'System', icon: Terminal, visible: canManageUsers },
+  const [openAdvancedCard, setOpenAdvancedCard] = useState<'google' | 'analytics' | 'shopify' | 'system' | null>(null);
+
+  type TopSettingsTab = 'accounts' | 'rules' | 'emails' | 'advanced';
+  const topTabFromSection = (sec: SettingsSection): TopSettingsTab => {
+    if (sec === 'accounts' || sec === 'website' || sec === 'whatsapp') return 'accounts';
+    if (sec === 'rules') return 'rules';
+    if (sec === 'emails') return 'emails';
+    return 'advanced';
+  };
+
+  const activeTopTab = topTabFromSection(settingsSection);
+
+  const visibleTopTabs: {
+    id: TopSettingsTab;
+    targetSection: SettingsSection;
+    label: string;
+    hint: string;
+    icon: typeof BookOpenCheck;
+    visible: boolean;
+  }[] = [
+    {
+      id: 'accounts',
+      targetSection: 'accounts',
+      label: '1. Accounts & Keys',
+      hint: 'Social, Blog & WhatsApp logins',
+      icon: Link2,
+      visible: canManageConns || Boolean(brand && can('wa_manage', brand.id)),
+    },
+    {
+      id: 'rules',
+      targetSection: 'rules',
+      label: '2. Brand Look & Schedule',
+      hint: 'Colors, days, times & safety',
+      icon: BookOpenCheck,
+      visible: canEditBrand,
+    },
+    {
+      id: 'emails',
+      targetSection: 'emails',
+      label: '3. Reports & Alerts',
+      hint: 'Client emails & domain SMTP',
+      icon: Mail,
+      visible: canManageConns,
+    },
+    {
+      id: 'advanced',
+      targetSection: canManageUsers ? 'team' : 'google',
+      label: '4. Team & Integrations',
+      hint: 'Team roles, Sheets, Ads & PC tools',
+      icon: Users,
+      visible: canManageUsers || canManageConns,
+    },
   ];
 
-  const visibleSections = sections.filter((s) => s.visible);
-  const currentSection = visibleSections.some((s) => s.id === settingsSection)
-    ? settingsSection
-    : visibleSections[0]?.id ?? 'rules';
+  const allowedTopTabs = visibleTopTabs.filter((t) => t.visible);
+  const resolvedTopTab = allowedTopTabs.some((t) => t.id === activeTopTab)
+    ? activeTopTab
+    : allowedTopTabs[0]?.id ?? 'accounts';
+
+  const currentSection: SettingsSection =
+    settingsSection === 'google' || settingsSection === 'analytics' || settingsSection === 'shopify' || settingsSection === 'system'
+      ? settingsSection
+      : resolvedTopTab === 'accounts'
+        ? settingsSection === 'website' || settingsSection === 'whatsapp'
+          ? settingsSection
+          : 'accounts'
+        : resolvedTopTab === 'rules'
+          ? 'rules'
+          : resolvedTopTab === 'emails'
+            ? 'emails'
+            : canManageUsers
+              ? 'team'
+              : 'advanced';
+
+  const activeIntegrationCard =
+    settingsSection === 'google' || settingsSection === 'analytics' || settingsSection === 'shopify' || settingsSection === 'system'
+      ? settingsSection
+      : openAdvancedCard;
 
   async function handleSaveCms(e: React.FormEvent) {
     e.preventDefault();
@@ -460,35 +521,47 @@ export default function SettingsPage() {
           {brand && <BrandAvatar brand={brand} size="lg" />}
           <div>
             <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
-              Settings{brand ? ` — ${brand.name}` : ''}
+              Accounts &amp; Settings{brand ? ` — ${brand.name}` : ''}
             </h1>
             <p className="mt-0.5 text-sm text-slate-600">
-              All brand setup, connected accounts, team roles, and system tools in one place.
+              Connect social &amp; blog accounts, pick your posting schedule, and manage reports cleanly.
             </p>
           </div>
         </div>
       </div>
 
-      {/* Top Settings Tabs */}
-      <div role="tablist" aria-label="Settings sections" className="flex flex-wrap gap-2">
-        {visibleSections.map((sec) => {
+      {/* 4 Calm Top Settings Tabs */}
+      <div role="tablist" aria-label="Settings sections" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {allowedTopTabs.map((sec) => {
           const Icon = sec.icon;
-          const active = currentSection === sec.id;
+          const active = resolvedTopTab === sec.id;
           return (
             <button
               key={sec.id}
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={() => setSettingsSection(sec.id)}
-              className={`inline-flex min-h-11 items-center gap-2 rounded-xl border px-4 py-2 text-sm font-bold transition ${
+              onClick={() => {
+                setOpenAdvancedCard(null);
+                setSettingsSection(sec.targetSection);
+              }}
+              className={`flex items-center gap-3 rounded-2xl border p-4 text-left transition ${
                 active
-                  ? 'border-slate-900 bg-slate-900 text-white'
+                  ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
                   : 'border-stone-200 bg-white text-slate-700 hover:bg-stone-50'
               }`}
             >
-              <Icon className="h-4 w-4" />
-              <span>{sec.label}</span>
+              <span
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                  active ? 'bg-teal-500 text-slate-950' : 'bg-stone-100 text-slate-600'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-sm font-extrabold">{sec.label}</span>
+                <span className={`block text-xs ${active ? 'text-slate-300' : 'text-slate-500'}`}>{sec.hint}</span>
+              </span>
             </button>
           );
         })}
@@ -500,10 +573,168 @@ export default function SettingsPage() {
         </div>
       )}
 
-      {currentSection === 'rules' && <BrandSettingsPage />}
-      {currentSection === 'accounts' && <SocialAccountsPage />}
-      {currentSection === 'whatsapp' && brand && <WhatsAppSettingsPanel brand={brand} />}
-      {currentSection === 'team' && <TeamPage />}
+      {/* TAB 1: ACCOUNTS & KEYS (Social, Website Blog, WhatsApp) */}
+      {resolvedTopTab === 'accounts' && (
+        <div className="space-y-6">
+          <div className="grid gap-3 sm:grid-cols-3">
+            {[
+              {
+                id: 'accounts' as const,
+                label: 'Social Accounts',
+                desc: 'Instagram, Facebook, LinkedIn, YouTube, Pinterest',
+                icon: Link2,
+                visible: canManageConns,
+              },
+              {
+                id: 'website' as const,
+                label: 'Website for articles',
+                desc: brand?.websiteCms.configured ? `Connected (${brand.websiteCms.type})` : 'Connect your store or blog',
+                icon: Globe,
+                visible: canManageConns,
+              },
+              {
+                id: 'whatsapp' as const,
+                label: 'WhatsApp',
+                desc: 'QR Scanner reports or Cloud API',
+                icon: MessageCircle,
+                visible: Boolean(brand && can('wa_manage', brand.id)),
+              },
+            ]
+              .filter((sub) => sub.visible)
+              .map((sub) => {
+                const SubIcon = sub.icon;
+                const active = currentSection === sub.id;
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setSettingsSection(sub.id)}
+                    className={`flex items-center gap-3 rounded-2xl border p-4 text-left transition ${
+                      active
+                        ? 'border-teal-700 bg-teal-50/70 text-teal-950 ring-2 ring-teal-700/15'
+                        : 'border-stone-200 bg-white text-slate-700 hover:bg-stone-50'
+                    }`}
+                  >
+                    <span
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                        active ? 'bg-teal-700 text-white' : 'bg-stone-100 text-slate-600'
+                      }`}
+                    >
+                      <SubIcon className="h-4 w-4" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-extrabold">{sub.label}</span>
+                      <span className="block truncate text-xs text-slate-500">{sub.desc}</span>
+                    </span>
+                  </button>
+                );
+              })}
+          </div>
+
+          {currentSection === 'accounts' && <SocialAccountsPage />}
+          {currentSection === 'whatsapp' && brand && <WhatsAppSettingsPanel brand={brand} />}
+        </div>
+      )}
+
+      {/* TAB 2: BRAND LOOK & SCHEDULE */}
+      {resolvedTopTab === 'rules' && <BrandSettingsPage />}
+
+      {/* TAB 4 HEADER & TEAM + INTEGRATION SELECTOR */}
+      {resolvedTopTab === 'advanced' && (
+        <div className="space-y-6">
+          {canManageUsers && <TeamPage />}
+
+          <div className="rounded-3xl border border-stone-200 bg-white p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5">
+                  <h2 className="text-lg font-extrabold text-slate-900">Optional Integrations &amp; Tech Tools</h2>
+                  <InfoTip helpId="settings.advancedTools" label="Team & Integrations" visible={showHelpIcons} />
+                </div>
+                <p className="text-xs text-slate-500">
+                  Only open these when setting up spreadsheets, ad tracking pixels, Shopify sync, or the local PC writer.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                {
+                  id: 'google' as const,
+                  label: 'Google Sheets & Drive',
+                  desc: brand?.googleWorkspace?.connected ? 'Connected ✓' : 'Sync reports & media',
+                  icon: Table2,
+                  visible: canManageConns,
+                },
+                {
+                  id: 'analytics' as const,
+                  label: 'Ads & Tracking',
+                  desc: 'Meta Ads, GA4 & GTM',
+                  icon: TrendingUp,
+                  visible: canManageConns,
+                },
+                {
+                  id: 'shopify' as const,
+                  label: 'Shopify Sync',
+                  desc: brand?.shopifyIntegration?.connected ? 'Connected ✓' : 'Auto product drafts',
+                  icon: ShoppingBag,
+                  visible: canManageConns && hasShopify,
+                },
+                {
+                  id: 'system' as const,
+                  label: 'System & PC Bridge',
+                  desc: cliBridgeOnline ? 'Bridge Online ✓' : 'CLI Bridge & storage',
+                  icon: Terminal,
+                  visible: canManageUsers,
+                },
+              ]
+                .filter((card) => card.visible)
+                .map((card) => {
+                  const CardIcon = card.icon;
+                  const open = activeIntegrationCard === card.id;
+                  return (
+                    <button
+                      key={card.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={open}
+                      onClick={() => {
+                        if (open && settingsSection === card.id) {
+                          setOpenAdvancedCard(null);
+                          setSettingsSection(canManageUsers ? 'team' : 'advanced');
+                        } else {
+                          setOpenAdvancedCard(card.id);
+                          setSettingsSection(card.id);
+                        }
+                      }}
+                      className={`flex items-center gap-3 rounded-2xl border p-4 text-left transition ${
+                        open
+                          ? 'border-slate-900 bg-slate-900 text-white'
+                          : 'border-stone-200 bg-stone-50/70 text-slate-800 hover:bg-stone-100'
+                      }`}
+                    >
+                      <span
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                          open ? 'bg-teal-500 text-slate-950' : 'bg-white text-slate-600 border border-stone-200'
+                        }`}
+                      >
+                        <CardIcon className="h-4 w-4" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-xs font-extrabold">{card.label}</span>
+                        <span className={`block truncate text-[11px] ${open ? 'text-slate-300' : 'text-slate-500'}`}>
+                          {card.desc}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Website for articles */}
       {currentSection === 'website' && brand && (
@@ -987,8 +1218,8 @@ export default function SettingsPage() {
         </div>
       )}
 
-      {/* Shopify (shown only for Shopify brands) */}
-      {currentSection === 'shopify' && brand && (
+      {/* Shopify (inside Tab 4 Optional Integrations) */}
+      {resolvedTopTab === 'advanced' && activeIntegrationCard === 'shopify' && brand && (
         <form onSubmit={handleSaveWebhook} className="max-w-2xl rounded-3xl border border-stone-200 bg-white p-6 lg:p-8 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1">
@@ -1059,8 +1290,8 @@ export default function SettingsPage() {
         </form>
       )}
 
-      {/* Report emails */}
-      {currentSection === 'google' && brand && (
+      {/* Google Sheets & Drive (inside Tab 4 Optional Integrations) */}
+      {resolvedTopTab === 'advanced' && activeIntegrationCard === 'google' && brand && (
         <form
           onSubmit={async (e) => {
             e.preventDefault();
@@ -1702,8 +1933,8 @@ export default function SettingsPage() {
         </form>
       )}
 
-      {/* Paid Ads, GA4 & Tag Manager Native Analytics (no paid plugins required) */}
-      {currentSection === 'analytics' && brand && (
+      {/* Paid Ads, GA4 & Tag Manager Native Analytics (inside Tab 4 Optional Integrations) */}
+      {resolvedTopTab === 'advanced' && activeIntegrationCard === 'analytics' && brand && (
         <form
           onSubmit={async (e) => {
             e.preventDefault();
@@ -1880,8 +2111,8 @@ export default function SettingsPage() {
         </form>
       )}
 
-      {/* System (Admins only: CLI Bridge, Firebase/Local mode, Reset) */}
-      {currentSection === 'system' && (
+      {/* System (inside Tab 4 Optional Integrations) */}
+      {resolvedTopTab === 'advanced' && activeIntegrationCard === 'system' && (
         <div className="max-w-2xl rounded-3xl border border-stone-200 bg-white p-6 lg:p-8 space-y-6">
           <div className="flex items-center gap-1">
             <h2 className="text-lg font-extrabold text-slate-900">System &amp; Local AI Bridge</h2>
