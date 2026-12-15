@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { classifyScannerContact, extractBaileysMessageText } from '../src/filter.mjs';
+import { clearFirestoreAuthState, useFirestoreAuthState } from '../src/firestoreAuth.mjs';
 import { persistScannedMessageToBrand } from '../src/scannerManager.mjs';
 
 function makeMockDb() {
@@ -191,4 +192,62 @@ test('captures contact displayName and optional image/video/audio media fields c
   const msgDoc = db.store.get('brands/futurevision/waChats/919877766655/messages/m-med-1');
   assert.equal(msgDoc.mediaUrl, 'https://storage.example/waMedia/m-med-1.ogg');
   assert.equal(msgDoc.mediaType, 'audio');
+});
+
+test('chunks Signal auth key writes and clears at <=400 ops per Firestore batch', async () => {
+  const keysMap = new Map();
+  const commitSizes = [];
+  const fakeDoc = (path) => ({
+    path,
+    async get() {
+      return { exists: false, data: () => undefined };
+    },
+    async set() {},
+    async delete() {},
+    collection(sub) {
+      return {
+        doc: (id) => ({ path: `${path}/${sub}/${id}` }),
+        async listDocuments() {
+          return [...keysMap.keys()].map((k) => ({ path: k }));
+        },
+      };
+    },
+  });
+  const fakeDb = {
+    doc: (p) => fakeDoc(p),
+    batch() {
+      let ops = [];
+      return {
+        set(ref) {
+          ops.push(['set', ref.path]);
+        },
+        delete(ref) {
+          ops.push(['delete', ref.path]);
+        },
+        async commit() {
+          assert.ok(ops.length <= 400, `Batch exceeded 400 ops: ${ops.length}`);
+          commitSizes.push(ops.length);
+          for (const [kind, p] of ops) {
+            if (kind === 'set') keysMap.set(p, true);
+            else keysMap.delete(p);
+          }
+          ops = [];
+        },
+      };
+    },
+  };
+
+  const auth = await useFirestoreAuthState(fakeDb, 'futurevision', 'default');
+  const bulk = {};
+  for (let i = 1; i <= 900; i += 1) {
+    bulk[String(i)] = { pub: `k${i}` };
+  }
+  await auth.state.keys.set({ 'pre-key': bulk });
+  assert.equal(keysMap.size, 900);
+  assert.deepEqual(commitSizes, [400, 400, 100]);
+
+  commitSizes.length = 0;
+  await clearFirestoreAuthState(fakeDb, 'futurevision', 'default');
+  assert.equal(keysMap.size, 0);
+  assert.deepEqual(commitSizes, [400, 400, 100]);
 });

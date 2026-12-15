@@ -56,22 +56,26 @@ export async function useFirestoreAuthState(db, brandId, accountId = 'default') 
         get: async (type, ids) => {
           const out = {};
           if (!ids.length) return out;
-          const refs = ids.map((id) => keysCol.doc(`${safeKeyId(type)}__${safeKeyId(id)}`));
-          const snaps = await db.getAll(...refs);
-          snaps.forEach((s, idx) => {
-            if (!s.exists) return;
-            const raw = s.data()?.dataJson;
-            if (!raw) return;
-            let value = JSON.parse(String(raw), BufferJSON.reviver);
-            if (type === 'app-state-sync-key' && value) {
-              value = proto.Message.AppStateSyncKeyData.fromObject(value);
-            }
-            out[ids[idx]] = value;
-          });
+          for (let i = 0; i < ids.length; i += 200) {
+            const slice = ids.slice(i, i + 200);
+            const refs = slice.map((id) => keysCol.doc(`${safeKeyId(type)}__${safeKeyId(id)}`));
+            const snaps = await db.getAll(...refs);
+            snaps.forEach((s, idx) => {
+              if (!s.exists) return;
+              const raw = s.data()?.dataJson;
+              if (!raw) return;
+              let value = JSON.parse(String(raw), BufferJSON.reviver);
+              if (type === 'app-state-sync-key' && value) {
+                value = proto.Message.AppStateSyncKeyData.fromObject(value);
+              }
+              out[slice[idx]] = value;
+            });
+          }
           return out;
         },
         set: async (data) => {
-          const batch = db.batch();
+          const MAX_OPS = 400;
+          let batch = db.batch();
           let ops = 0;
           for (const category of Object.keys(data)) {
             const entries = data[category] || {};
@@ -89,6 +93,11 @@ export async function useFirestoreAuthState(db, brandId, accountId = 'default') 
                 });
               }
               ops += 1;
+              if (ops >= MAX_OPS) {
+                await batch.commit();
+                batch = db.batch();
+                ops = 0;
+              }
             }
           }
           if (ops > 0) await batch.commit();
@@ -102,9 +111,10 @@ export async function useFirestoreAuthState(db, brandId, accountId = 'default') 
 export async function clearFirestoreAuthState(db, brandId, accountId = 'default') {
   const docRef = db.doc(authDocPathFor(brandId, accountId));
   const keys = await docRef.collection('keys').listDocuments();
-  if (keys.length > 0) {
+  const MAX_OPS = 400;
+  for (let i = 0; i < keys.length; i += MAX_OPS) {
     const batch = db.batch();
-    for (const k of keys) batch.delete(k);
+    for (const k of keys.slice(i, i + MAX_OPS)) batch.delete(k);
     await batch.commit();
   }
   await docRef.delete().catch(() => {});
