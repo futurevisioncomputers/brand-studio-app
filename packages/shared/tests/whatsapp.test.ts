@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  answerWhatsAppReportQuestion,
+  buildAdvancedWhatsAppReport,
   buildScannerActionReportFallback,
   classifyScannerContact,
   evaluateChatbotReplyGuard,
   maskPiiForLlm,
   normalizeDigitsForGuard,
+  resolveThreadFollowUpInfo,
+  suggestedFollowUpMessageForThread,
   canPerformAction,
 } from '../src';
 
@@ -104,5 +108,113 @@ describe('whatsapp shared helpers', () => {
     expect(canPerformAction(bm, 'wa_reply', 'futurevision')).toBe(true);
     expect(canPerformAction(bm, 'wa_manage', 'futurevision')).toBe(false);
     expect(canPerformAction(poster, 'wa_view', 'futurevision')).toBe(false);
+  });
+
+  it('segregates unsaved numbers to brochure step 1 and saved ENQ threads into 4 follow-up steps', () => {
+    const unsaved = resolveThreadFollowUpInfo({
+      phone: '919800001111',
+      label: 'new',
+      customerType: 'new_enquiry',
+      isSavedEnq: false,
+      staffReplyCount: 2,
+    });
+    expect(unsaved.isUnsaved).toBe(true);
+    expect(unsaved.step).toBe(1);
+
+    const enqStep1 = resolveThreadFollowUpInfo({
+      phone: '919800002222',
+      customerName: 'ENQ 101 Priya',
+      label: 'enquiry',
+      customerType: 'new_enquiry',
+      staffReplyCount: 0,
+    });
+    expect(enqStep1.isSavedEnq).toBe(true);
+    expect(enqStep1.step).toBe(1);
+
+    const enqStep3 = resolveThreadFollowUpInfo({
+      phone: '919800002222',
+      customerName: 'ENQ 101 Priya',
+      label: 'enquiry',
+      customerType: 'new_enquiry',
+      staffReplyCount: 2,
+    });
+    expect(enqStep3.step).toBe(3);
+
+    const msgUnsaved = suggestedFollowUpMessageForThread(
+      'Future Vision Computers Institute',
+      'https://futurevisioncomputers.com',
+      undefined,
+      { phone: '919800001111', label: 'new', isSavedEnq: false, followUpStep: 3 },
+    );
+    expect(msgUnsaved.step).toBe(1);
+    expect(msgUnsaved.text.toLowerCase()).toContain('brochure');
+
+    const msgStep4 = suggestedFollowUpMessageForThread(
+      'Future Vision Computers Institute',
+      'https://futurevisioncomputers.com',
+      undefined,
+      { phone: '919800002222', customerName: 'ENQ 101 Priya', label: 'enquiry', followUpStep: 4 },
+    );
+    expect(msgStep4.step).toBe(4);
+    expect(msgStep4.text.toLowerCase()).toContain('final follow-up');
+  });
+
+  it('builds database-ready advanced WhatsApp report and answers targeted questions concisely', () => {
+    const now = '2026-12-15T10:00:00.000Z';
+    const report = buildAdvancedWhatsAppReport({
+      brandId: 'futurevision',
+      brandName: 'Future Vision Computers Institute',
+      website: 'https://futurevisioncomputers.com',
+      nowIso: now,
+      threads: [
+        {
+          id: 'vesu__919800001111',
+          phone: '+919800001111',
+          customerName: '+919800001111',
+          label: 'new',
+          isSavedEnq: false,
+          accountId: 'vesu',
+          accountLabel: 'Vesu',
+          lastMessageBy: 'customer',
+          lastText: 'Python fees?',
+          lastMessageAt: '2026-12-14T08:00:00.000Z',
+          lastCustomerAt: '2026-12-14T08:00:00.000Z',
+          status: 'open',
+          adTitle: 'Python Course Surat',
+        },
+        {
+          id: 'vesu__919800002222',
+          phone: '+919800002222',
+          customerName: 'ENQ 501 Riya',
+          label: 'enquiry',
+          isSavedEnq: true,
+          followUpStep: 2,
+          accountId: 'vesu',
+          accountLabel: 'Vesu',
+          lastMessageBy: 'staff',
+          lastText: 'Sent brochure',
+          lastMessageAt: '2026-12-14T09:00:00.000Z',
+          lastCustomerAt: '2026-12-14T08:30:00.000Z',
+          lastStaffAt: '2026-12-14T09:00:00.000Z',
+          status: 'open',
+        },
+      ],
+    });
+    expect(report.funnel?.unsavedCount).toBe(1);
+    expect(report.funnel?.savedEnqCount).toBe(1);
+    expect(report.funnel?.steps.step1).toBe(1);
+    expect(report.funnel?.steps.step2).toBe(1);
+    expect(report.funnel?.urgent24hCount).toBe(1);
+    expect(report.sla?.avgFirstResponseMinutes).toBe(30);
+    expect(report.breakdowns?.byTopic.map((t) => t.topic)).toContain('Python');
+    expect(report.breakdowns?.byAd[0]?.adTitle).toBe('Python Course Surat');
+
+    const unsavedAns = answerWhatsAppReportQuestion(report, { question: 'show unsaved numbers to save as ENQ' });
+    expect(unsavedAns.items).toHaveLength(1);
+    expect(unsavedAns.items[0]?.phone).toBe('+919800001111');
+
+    const step2Ans = answerWhatsAppReportQuestion(report, { intent: 'step_queue', step: 2 });
+    expect(step2Ans.items).toHaveLength(1);
+    expect(step2Ans.items[0]?.name).toBe('ENQ 501 Riya');
   });
 });

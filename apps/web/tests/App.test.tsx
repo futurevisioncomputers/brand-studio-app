@@ -987,6 +987,7 @@ describe('Brand Studio Graphical App', () => {
     // Switch via Settings -> WhatsApp to Cloud API mode
     fireEvent.click(screen.getByRole('button', { name: /Switch Mode \/ Settings/i }));
     expect(await screen.findByText(/WhatsApp Integration — Future Vision Computers Institute/i)).toBeInTheDocument();
+    expect(screen.getByText(/4-Step Follow-Up Templates/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /^WhatsApp Cloud API/i }));
     expect(screen.getByText(/Meta WhatsApp Cloud API Credentials/i)).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText(/e\.g\. 1049000111222/i), {

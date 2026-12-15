@@ -88,6 +88,48 @@ test('allows unknown numbers with public pushName and contacts with enq in saved
   assert.equal(compactEnq.label, 'enquiry');
 });
 
+test('keeps chats from multiple numbers connected to the same brand strictly separate', async () => {
+  const db = makeMockDb();
+  const a1 = await persistScannedMessageToBrand({
+    db,
+    brandId: 'futurevision',
+    accountId: 'vesu',
+    accountLabel: 'Vesu Desk',
+    accountPhone: '+919825771678',
+    phone: '919800001234',
+    savedName: 'Kiran Enq',
+    displayName: 'Kiran Enq',
+    chatJid: '919800001234@s.whatsapp.net',
+    msgId: 'm-v-1',
+    text: 'Vesu Python batch?',
+    adTitle: null,
+    fromMe: false,
+    tsIso: '2026-12-15T09:10:00.000Z',
+    isGroup: false,
+  });
+  const a2 = await persistScannedMessageToBrand({
+    db,
+    brandId: 'futurevision',
+    accountId: 'citylight',
+    accountLabel: 'Citylight Desk',
+    accountPhone: '+919825700000',
+    phone: '919800001234',
+    savedName: 'Kiran Enq',
+    displayName: 'Kiran Enq',
+    chatJid: '919800001234@s.whatsapp.net',
+    msgId: 'm-c-1',
+    text: 'Citylight Tally batch?',
+    adTitle: null,
+    fromMe: false,
+    tsIso: '2026-12-15T09:12:00.000Z',
+    isGroup: false,
+  });
+  assert.equal(a1.docId, 'vesu__919800001234');
+  assert.equal(a2.docId, 'citylight__919800001234');
+  assert.equal(db.store.get('brands/futurevision/waChats/vesu__919800001234').lastText, 'Vesu Python batch?');
+  assert.equal(db.store.get('brands/futurevision/waChats/citylight__919800001234').lastText, 'Citylight Tally batch?');
+});
+
 test('stores chats strictly under brands/{brandId}/waChats with zero cross-brand mix', async () => {
   const db = makeMockDb();
   const fv = await persistScannedMessageToBrand({

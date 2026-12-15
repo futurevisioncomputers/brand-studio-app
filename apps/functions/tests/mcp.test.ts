@@ -12,6 +12,8 @@ describe('Brand Studio Cloud MCP server', () => {
       transport: 'streamable-http',
       isolation: 'strict-per-brand (brands/{brandId}/waChats)',
     });
+    expect(BRAND_STUDIO_MCP_TOOLS.map((t) => t.name)).toContain('whatsapp_ask_report');
+    expect(BRAND_STUDIO_MCP_TOOLS.map((t) => t.name)).toContain('whatsapp_search_messages');
     expect(BRAND_STUDIO_MCP_TOOLS.map((t) => t.name)).toContain('whatsapp_get_followup_report');
     expect(BRAND_STUDIO_MCP_TOOLS.map((t) => t.name)).toContain('whatsapp_update_followup');
   });

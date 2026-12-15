@@ -4,12 +4,18 @@ function safeKeyId(id) {
   return String(id).replace(/[/\\]/g, '_');
 }
 
+export function authDocPathFor(brandId, accountId = 'default') {
+  const cleanAcc = String(accountId || 'default').trim() || 'default';
+  const docName = cleanAcc === 'default' ? 'waScannerAuth' : `waScannerAuth__${safeKeyId(cleanAcc)}`;
+  return `brands/${brandId}/integrationSecrets/${docName}`;
+}
+
 /**
- * Isolated per-brand Baileys auth adapter stored under `brands/{brandId}/integrationSecrets/waScannerAuth`.
- * Brand A's auth keys never overlap with Brand B's keys.
+ * Isolated per-brand + per-account Baileys auth adapter stored under `brands/{brandId}/integrationSecrets/`.
+ * Connecting multiple WhatsApp numbers under the same brand never overwrites another number's keys.
  */
-export async function useFirestoreAuthState(db, brandId) {
-  const docRef = db.doc(`brands/${brandId}/integrationSecrets/waScannerAuth`);
+export async function useFirestoreAuthState(db, brandId, accountId = 'default') {
+  const docRef = db.doc(authDocPathFor(brandId, accountId));
   const keysCol = docRef.collection('keys');
 
   const snap = await docRef.get();
@@ -24,6 +30,7 @@ export async function useFirestoreAuthState(db, brandId) {
     await docRef.set(
       {
         brandId,
+        accountId,
         credsJson: JSON.stringify(creds, BufferJSON.replacer),
         updatedAt: new Date().toISOString(),
       },
@@ -65,6 +72,7 @@ export async function useFirestoreAuthState(db, brandId) {
               } else {
                 batch.set(ref, {
                   brandId,
+                  accountId,
                   dataJson: JSON.stringify(val, BufferJSON.replacer),
                   updatedAt: new Date().toISOString(),
                 });
@@ -80,8 +88,8 @@ export async function useFirestoreAuthState(db, brandId) {
   };
 }
 
-export async function clearFirestoreAuthState(db, brandId) {
-  const docRef = db.doc(`brands/${brandId}/integrationSecrets/waScannerAuth`);
+export async function clearFirestoreAuthState(db, brandId, accountId = 'default') {
+  const docRef = db.doc(authDocPathFor(brandId, accountId));
   const keys = await docRef.collection('keys').listDocuments();
   if (keys.length > 0) {
     const batch = db.batch();

@@ -125,6 +125,7 @@ import {
   cloudSyndicateArticle,
   cloudCheckArticleLive,
   cloudClearWhatsAppData,
+  cloudDeleteWhatsAppAccount,
   cloudDiscardWhatsAppDraft,
   cloudGenerateWhatsAppScannerReport,
   cloudGetWhatsAppMcpToken,
@@ -597,6 +598,7 @@ interface StudioContextValue {
       afterHoursMessage?: string;
       dailyCap?: number;
       autoReplyCooldownHours?: number;
+      followUpTemplates?: { brochure?: string; followUp2?: string; followUp3?: string; followUp4?: string };
     },
   ) => Promise<{ whatsapp: BrandWhatsAppConfig; verifyToken?: string }>;
   generateWhatsAppScannerReport: (
@@ -613,17 +615,29 @@ interface StudioContextValue {
   discardWhatsAppDraft: (brandId: string, outboxId: string) => Promise<void>;
   markWhatsAppDone: (brandId: string, chatId: string, status: 'open' | 'done') => Promise<void>;
   clearWhatsAppData: (brandId: string, chatId?: string) => Promise<void>;
-  startWhatsAppCloudScanner: (brandId: string, pairingPhone?: string) => Promise<WhatsAppSessionState>;
-  getWhatsAppScannerStatus: (brandId: string) => Promise<WhatsAppSessionState>;
-  logoutWhatsAppScanner: (brandId: string) => Promise<WhatsAppSessionState>;
+  startWhatsAppCloudScanner: (
+    brandId: string,
+    opts?: string | { pairingPhone?: string; accountId?: string; label?: string },
+  ) => Promise<WhatsAppSessionState>;
+  getWhatsAppScannerStatus: (brandId: string, accountId?: string) => Promise<WhatsAppSessionState>;
+  logoutWhatsAppScanner: (brandId: string, accountId?: string) => Promise<WhatsAppSessionState>;
+  deleteWhatsAppAccount: (brandId: string, accountId: string) => Promise<void>;
   syncWhatsAppScannerReport: (
     brandId: string,
-    input?: { sinceDays?: number; syncEnquiries?: boolean },
+    input?: { sinceDays?: number; syncEnquiries?: boolean; accountId?: string },
   ) => Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }>;
   updateWhatsAppThread: (
     brandId: string,
     chatId: string,
-    patch: { stage?: string; customerType?: string; nextFollowUpAt?: string; notes?: string; status?: 'open' | 'done' },
+    patch: {
+      stage?: string;
+      customerType?: string;
+      nextFollowUpAt?: string;
+      notes?: string;
+      status?: 'open' | 'done';
+      isSavedEnq?: boolean;
+      followUpStep?: 1 | 2 | 3 | 4;
+    },
   ) => Promise<void>;
   getWhatsAppMcpToken: (
     brandId: string,
@@ -3501,6 +3515,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       afterHoursMessage: input.afterHoursMessage ?? existing?.afterHoursMessage ?? '',
       dailyCap: input.dailyCap ?? existing?.dailyCap ?? 150,
       autoReplyCooldownHours: input.autoReplyCooldownHours ?? existing?.autoReplyCooldownHours ?? 4,
+      ...(input.followUpTemplates ? { followUpTemplates: input.followUpTemplates } : existing?.followUpTemplates ? { followUpTemplates: existing.followUpTemplates } : {}),
       updatedAt: new Date().toISOString(),
     };
     setBrands((prev) => prev.map((b) => (b.id === brandId ? { ...b, whatsapp } : b)));
@@ -3562,9 +3577,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function startWhatsAppCloudScanner(brandId: string, pairingPhone?: string): Promise<WhatsAppSessionState> {
+  async function startWhatsAppCloudScanner(
+    brandId: string,
+    opts?: string | { pairingPhone?: string; accountId?: string; label?: string },
+  ): Promise<WhatsAppSessionState> {
     if (isFirebaseConfigured) {
-      const s = await cloudStartWhatsAppCloudScanner(brandId, pairingPhone);
+      const s = await cloudStartWhatsAppCloudScanner(brandId, opts);
       setBrands((prev) =>
         prev.map((b) =>
           b.id === brandId
@@ -3590,23 +3608,29 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     };
   }
 
-  async function getWhatsAppScannerStatus(brandId: string): Promise<WhatsAppSessionState> {
+  async function getWhatsAppScannerStatus(brandId: string, accountId?: string): Promise<WhatsAppSessionState> {
     if (isFirebaseConfigured) {
-      return cloudGetWhatsAppScannerStatus(brandId);
+      return cloudGetWhatsAppScannerStatus(brandId, accountId);
     }
     return { brandId, state: 'idle', updatedAt: new Date().toISOString() };
   }
 
-  async function logoutWhatsAppScanner(brandId: string): Promise<WhatsAppSessionState> {
+  async function logoutWhatsAppScanner(brandId: string, accountId?: string): Promise<WhatsAppSessionState> {
     if (isFirebaseConfigured) {
-      return cloudLogoutWhatsAppScanner(brandId);
+      return cloudLogoutWhatsAppScanner(brandId, accountId);
     }
     return { brandId, state: 'idle', updatedAt: new Date().toISOString() };
+  }
+
+  async function deleteWhatsAppAccount(brandId: string, accountId: string): Promise<void> {
+    if (isFirebaseConfigured) {
+      await cloudDeleteWhatsAppAccount(brandId, accountId);
+    }
   }
 
   async function syncWhatsAppScannerReport(
     brandId: string,
-    input?: { sinceDays?: number; syncEnquiries?: boolean },
+    input?: { sinceDays?: number; syncEnquiries?: boolean; accountId?: string },
   ): Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }> {
     if (isFirebaseConfigured) {
       return cloudSyncWhatsAppScannerReport(brandId, input);
@@ -3626,7 +3650,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   async function updateWhatsAppThread(
     brandId: string,
     chatId: string,
-    patch: { stage?: string; customerType?: string; nextFollowUpAt?: string; notes?: string; status?: 'open' | 'done' },
+    patch: {
+      stage?: string;
+      customerType?: string;
+      nextFollowUpAt?: string;
+      notes?: string;
+      status?: 'open' | 'done';
+      isSavedEnq?: boolean;
+      followUpStep?: 1 | 2 | 3 | 4;
+    },
   ): Promise<void> {
     if (isFirebaseConfigured) {
       await cloudUpdateWhatsAppThread(brandId, chatId, patch);
@@ -3813,6 +3845,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         startWhatsAppCloudScanner,
         getWhatsAppScannerStatus,
         logoutWhatsAppScanner,
+        deleteWhatsAppAccount,
         syncWhatsAppScannerReport,
         updateWhatsAppThread,
         getWhatsAppMcpToken,

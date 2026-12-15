@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import {
+  buildAdvancedWhatsAppReport,
   buildScannerActionReportFallback,
   classifyScannerContact,
   detectLeadKeywords,
@@ -8,14 +9,19 @@ import {
   istDayAndTime,
   maskPiiForLlm,
   normalizePhoneDigits,
+  resolveThreadFollowUpInfo,
   type BrandProfile,
   type BrandWhatsAppConfig,
   type Enquiry,
   type ScannerChatInput,
   type WhatsAppActionReport,
+  type WhatsAppAdvancedReport,
   type WhatsAppChatIntent,
   type WhatsAppChatbotMode,
+  type WhatsAppFollowUpStep,
+  type WhatsAppFollowUpTemplates,
   type WhatsAppMode,
+  type WhatsAppThread,
 } from '@brand-studio/shared';
 import { HttpError, requireAction } from './auth';
 import { generateStructuredJsonWithCloudFallback } from './llmProviders';
@@ -52,9 +58,12 @@ const VALID_INTENTS: readonly WhatsAppChatIntent[] = [
 
 const db = () => getFirestore();
 
-/** Strict per-brand isolated Firestore references (zero cross-brand mixing). */
-export const brandWaChatRef = (brandId: string, chatIdOrPhone: string) =>
-  db().doc(`brands/${brandId}/waChats/${normalizePhoneDigits(chatIdOrPhone) || String(chatIdOrPhone).trim()}`);
+/** Strict per-brand isolated Firestore references (zero cross-brand mixing, multi-account aware). */
+export const brandWaChatRef = (brandId: string, chatIdOrPhone: string) => {
+  const raw = String(chatIdOrPhone || '').trim();
+  const docId = raw.includes('__') || raw.startsWith('lid_') ? raw : normalizePhoneDigits(raw) || raw;
+  return db().doc(`brands/${brandId}/waChats/${docId}`);
+};
 
 export const brandWaChatsCol = (brandId: string) => db().collection(`brands/${brandId}/waChats`);
 
@@ -326,6 +335,61 @@ async function generateScannerReportWithAi(
   };
 }
 
+/** Aggregates stored per-brand waChats and saves the precomputed Advanced Report in `brands/{brandId}/waReports/*`. */
+export async function rebuildAndSaveBrandWaReport(
+  brand: BrandProfile,
+  accountFilter = 'all',
+  aiReport?: WhatsAppActionReport,
+): Promise<WhatsAppAdvancedReport> {
+  const snap = await brandWaChatsCol(brand.id).orderBy('lastMessageAt', 'desc').limit(300).get();
+  const threads = snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }) as Partial<WhatsAppThread>)
+    .filter((t) => matchesAccountFilter(t as unknown as Record<string, unknown>, accountFilter));
+
+  const adv = buildAdvancedWhatsAppReport({
+    brandId: brand.id,
+    brandName: brand.name,
+    website: brand.website,
+    accountFilter,
+    threads,
+    cfg: brand.whatsapp,
+    sourceType: 'cloud_sync',
+  });
+
+  if (aiReport) {
+    if (aiReport.whatToDo?.length) adv.whatToDo = aiReport.whatToDo;
+    if (aiReport.suggestedReplies?.length) adv.suggestedReplies = aiReport.suggestedReplies;
+  }
+
+  const key = accountFilter && accountFilter !== 'all' ? `account_${accountFilter}` : 'latest';
+  const istDate = istDayAndTime(adv.generatedAt)?.dateKey || adv.generatedAt.slice(0, 10);
+  await Promise.all([
+    brandWaReportRef(brand.id, key).set(adv),
+    ...(accountFilter === 'all' ? [brandWaReportRef(brand.id, istDate).set(adv)] : []),
+  ]);
+  return adv;
+}
+
+/** Reads the cached DB report (1 Firestore read) unless missing, stale (>5 min), or explicitly refreshed. */
+export async function getOrBuildCachedBrandWaReport(
+  brand: BrandProfile,
+  accountFilter = 'all',
+  forceRefresh = false,
+): Promise<WhatsAppAdvancedReport> {
+  const key = accountFilter && accountFilter !== 'all' ? `account_${accountFilter}` : 'latest';
+  if (!forceRefresh) {
+    const snap = await brandWaReportRef(brand.id, key).get();
+    if (snap.exists) {
+      const data = snap.data() as WhatsAppAdvancedReport;
+      const ageMs = Date.now() - Date.parse(String(data.generatedAt || ''));
+      if (data.funnel && data.queues && Number.isFinite(ageMs) && ageMs < 5 * 60_000) {
+        return data;
+      }
+    }
+  }
+  return rebuildAndSaveBrandWaReport(brand, accountFilter);
+}
+
 /** Creates/dedupes (30d) a Brand Studio CRM Enquiry for a qualifying WhatsApp lead. */
 async function upsertWhatsAppEnquiry(
   brand: BrandProfile,
@@ -360,20 +424,33 @@ async function upsertWhatsAppEnquiry(
   return enqId;
 }
 
+export function matchesAccountFilter(docData: Record<string, unknown>, accountFilter = 'all'): boolean {
+  const f = String(accountFilter || 'all').trim();
+  if (!f || f === 'all') return true;
+  const docAcc = String(docData.accountId || 'default').trim() || 'default';
+  if (docAcc === f) return true;
+  const filterDigits = normalizePhoneDigits(f);
+  const phoneDigits = normalizePhoneDigits(String(docData.accountPhone || ''));
+  return Boolean(filterDigits && phoneDigits && filterDigits === phoneDigits);
+}
+
 /** Converts persisted per-brand `brands/{brandId}/waChats` threads into ScannerChatInput rows for unified reporting. */
 export async function loadPersistedBrandChatsAsInput(
   brandId: string,
   sinceDays = 30,
+  accountFilter = 'all',
 ): Promise<ScannerChatInput[]> {
   const cutoffIso = new Date(Date.now() - Math.max(1, sinceDays) * 86_400_000).toISOString();
-  const snap = await brandWaChatsCol(brandId).orderBy('lastMessageAt', 'desc').limit(150).get();
+  const snap = await brandWaChatsCol(brandId).orderBy('lastMessageAt', 'desc').limit(200).get();
   const rows: ScannerChatInput[] = [];
   for (const doc of snap.docs) {
     const d = doc.data() as Record<string, unknown>;
+    if (!matchesAccountFilter(d, accountFilter)) continue;
     const lastAt = String(d.lastMessageAt || d.updatedAt || '');
     if (lastAt && lastAt < cutoffIso) continue;
-    const phone = normalizePhoneDigits(String(d.phone || doc.id));
-    if (!phone) continue;
+    const phoneDigits = normalizePhoneDigits(String(d.phone || doc.id.split('__').pop() || doc.id));
+    const displayPhone = String(d.phone || (phoneDigits ? `+${phoneDigits}` : doc.id));
+    if (!displayPhone) continue;
     const lastByRaw = String(d.lastMessageBy || '');
     const lastBy: 'customer' | 'staff' =
       lastByRaw === 'staff' || lastByRaw === 'ai'
@@ -382,13 +459,16 @@ export async function loadPersistedBrandChatsAsInput(
           ? 'staff'
           : 'customer';
     rows.push({
-      phone,
-      name: String(d.customerName || `+${phone}`),
+      phone: displayPhone,
+      name: String(d.customerName || displayPhone),
       lastMessage: String(d.lastText || ''),
       lastMessageBy: lastBy,
       lastMessageAt: lastAt || new Date().toISOString(),
       matchedKeywords: Array.isArray(d.matchedKeywords) ? d.matchedKeywords.map(String) : undefined,
       adTitle: typeof d.adTitle === 'string' ? d.adTitle : undefined,
+      accountId: String(d.accountId || 'default'),
+      ...(typeof d.accountLabel === 'string' && d.accountLabel ? { accountLabel: d.accountLabel } : {}),
+      ...(typeof d.accountPhone === 'string' && d.accountPhone ? { accountPhone: d.accountPhone } : {}),
       isGroup: false,
     });
   }
@@ -524,6 +604,30 @@ export async function handleWhatsAppBrandAction(
           ? raw.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 20)
           : fallback;
 
+    const rawTpl =
+      body.followUpTemplates && typeof body.followUpTemplates === 'object'
+        ? (body.followUpTemplates as Record<string, unknown>)
+        : undefined;
+    const prevTpl = prevCfg.followUpTemplates ?? {};
+    const followUpTemplates: WhatsAppFollowUpTemplates = {
+      brochure:
+        typeof rawTpl?.brochure === 'string'
+          ? rawTpl.brochure.trim().slice(0, 800)
+          : prevTpl.brochure || '',
+      followUp2:
+        typeof rawTpl?.followUp2 === 'string'
+          ? rawTpl.followUp2.trim().slice(0, 800)
+          : prevTpl.followUp2 || '',
+      followUp3:
+        typeof rawTpl?.followUp3 === 'string'
+          ? rawTpl.followUp3.trim().slice(0, 800)
+          : prevTpl.followUp3 || '',
+      followUp4:
+        typeof rawTpl?.followUp4 === 'string'
+          ? rawTpl.followUp4.trim().slice(0, 800)
+          : prevTpl.followUp4 || '',
+    };
+
     const nextCfg: BrandWhatsAppConfig = {
       mode,
       personalFilter: body.personalFilter !== undefined ? Boolean(body.personalFilter) : prevCfg.personalFilter !== false,
@@ -546,6 +650,7 @@ export async function handleWhatsAppBrandAction(
       ...(displayPhone ? { displayPhone } : {}),
       chatbotMode,
       factSheet: typeof body.factSheet === 'string' ? body.factSheet.slice(0, 8000) : String(prevCfg.factSheet || ''),
+      followUpTemplates,
       workingHoursStart:
         typeof body.workingHoursStart === 'string' && /^\d{2}:\d{2}$/.test(body.workingHoursStart.trim())
           ? body.workingHoursStart.trim()
@@ -596,26 +701,33 @@ export async function handleWhatsAppBrandAction(
           ? 'cloud_sync'
           : 'whatsapp_mcp';
 
+    const accountFilter = typeof body.accountId === 'string' && body.accountId.trim() ? body.accountId.trim() : 'all';
     if (incomingChats.length > 0) {
       await persistUploadedChatsToBrand(brand, incomingChats, cfg, sourceType);
     } else if (brand.whatsapp?.mode === 'scanner_readonly') {
-      await callCloudScanner(`/scanner/${encodeURIComponent(brandId)}/sync`, { method: 'POST', body: {} }).catch(
-        () => undefined,
-      );
+      const accSnap = await db().collection(`brands/${brandId}/waAccounts`).get();
+      const targetIds =
+        accountFilter !== 'all'
+          ? [accountFilter]
+          : accSnap.docs
+              .filter((d) => d.data()?.mode === 'scanner_readonly')
+              .map((d) => d.id);
+      if (targetIds.length === 0) targetIds.push('default');
+      for (const accId of targetIds) {
+        await callCloudScanner(`/scanner/${encodeURIComponent(brandId)}/${encodeURIComponent(accId)}/sync`, {
+          method: 'POST',
+          body: {},
+        }).catch(() => undefined);
+      }
     }
 
     const chatsForReport =
       incomingChats.length > 0
         ? incomingChats
-        : await loadPersistedBrandChatsAsInput(brandId, Number(body.sinceDays || 30));
+        : await loadPersistedBrandChatsAsInput(brandId, Number(body.sinceDays || 30), accountFilter);
 
-    const report = await generateScannerReportWithAi(brand, chatsForReport, cfg, sourceType);
-    const istDate = istDayAndTime(report.generatedAt)?.dateKey || report.generatedAt.slice(0, 10);
-
-    await Promise.all([
-      brandWaReportRef(brandId, 'latest').set(report),
-      brandWaReportRef(brandId, istDate).set(report),
-    ]);
+    const aiReport = await generateScannerReportWithAi(brand, chatsForReport, cfg, sourceType);
+    const report = await rebuildAndSaveBrandWaReport(brand, accountFilter, aiReport);
 
     const scannerMetaPatch: Record<string, unknown> = {
       'whatsapp.lastScannerReportAt': report.generatedAt,
@@ -647,17 +759,23 @@ export async function handleWhatsAppBrandAction(
     await requireAction(authHeader, 'wa_manage', brandId);
     const brandSnap = await db().doc(`brands/${brandId}`).get();
     if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
+    const accountId =
+      typeof body.accountId === 'string' && body.accountId.trim() ? body.accountId.trim() : 'default';
+    const label = typeof body.label === 'string' ? body.label.trim().slice(0, 60) : '';
     const pairingPhone = typeof body.pairingPhone === 'string' ? body.pairingPhone.trim() : '';
-    const out = await callCloudScanner(`/scanner/${encodeURIComponent(brandId)}/start`, {
+    const out = await callCloudScanner(`/scanner/${encodeURIComponent(brandId)}/${encodeURIComponent(accountId)}/start`, {
       method: 'POST',
-      body: pairingPhone ? { pairingPhone } : {},
+      body: {
+        ...(pairingPhone ? { pairingPhone } : {}),
+        ...(label ? { label } : {}),
+      },
     });
     const now = new Date().toISOString();
     await brandSnap.ref.update({
       'whatsapp.mode': 'scanner_readonly',
       'whatsapp.configured': true,
-      'whatsapp.scannerState': String(out.state || 'waiting_for_qr'),
-      ...(out.linkedNumber ? { 'whatsapp.linkedScannerPhone': String(out.linkedNumber) } : {}),
+      ...(accountId === 'default' ? { 'whatsapp.scannerState': String(out.state || 'waiting_for_qr') } : {}),
+      ...(accountId === 'default' && out.linkedNumber ? { 'whatsapp.linkedScannerPhone': String(out.linkedNumber) } : {}),
       updatedAt: now,
     });
     return { status: 200, json: out };
@@ -665,22 +783,48 @@ export async function handleWhatsAppBrandAction(
 
   if (action === 'wa-scanner-status') {
     await requireAction(authHeader, 'wa_view', brandId);
-    const out = await callCloudScanner(`/scanner/${encodeURIComponent(brandId)}/status`, { method: 'GET' });
+    const accountId =
+      typeof body.accountId === 'string' && body.accountId.trim() ? body.accountId.trim() : 'default';
+    const out = await callCloudScanner(
+      `/scanner/${encodeURIComponent(brandId)}/${encodeURIComponent(accountId)}/status`,
+      { method: 'GET' },
+    );
     return { status: 200, json: out };
   }
 
   if (action === 'wa-scanner-logout') {
     await requireAction(authHeader, 'wa_manage', brandId);
-    const out = await callCloudScanner(`/scanner/${encodeURIComponent(brandId)}/logout`, { method: 'POST', body: {} });
-    await db()
-      .doc(`brands/${brandId}`)
-      .update({
-        'whatsapp.scannerState': 'idle',
-        'whatsapp.linkedScannerPhone': FieldValue.delete(),
-        updatedAt: new Date().toISOString(),
-      })
-      .catch(() => {});
+    const accountId =
+      typeof body.accountId === 'string' && body.accountId.trim() ? body.accountId.trim() : 'default';
+    const out = await callCloudScanner(
+      `/scanner/${encodeURIComponent(brandId)}/${encodeURIComponent(accountId)}/logout`,
+      { method: 'POST', body: {} },
+    );
+    if (accountId === 'default') {
+      await db()
+        .doc(`brands/${brandId}`)
+        .update({
+          'whatsapp.scannerState': 'idle',
+          'whatsapp.linkedScannerPhone': FieldValue.delete(),
+          updatedAt: new Date().toISOString(),
+        })
+        .catch(() => {});
+    }
     return { status: 200, json: out };
+  }
+
+  if (action === 'wa-delete-account') {
+    await requireAction(authHeader, 'wa_manage', brandId);
+    const accountId = String(body.accountId || '').trim();
+    if (!accountId || accountId === 'default') {
+      throw new HttpError(400, 'Specify a secondary accountId to remove.');
+    }
+    await callCloudScanner(`/scanner/${encodeURIComponent(brandId)}/${encodeURIComponent(accountId)}/logout`, {
+      method: 'POST',
+      body: {},
+    }).catch(() => {});
+    await db().doc(`brands/${brandId}/waAccounts/${accountId}`).delete().catch(() => {});
+    return { status: 200, json: { ok: true, deletedAccountId: accountId } };
   }
 
   if (action === 'wa-get-mcp-token') {
@@ -733,7 +877,21 @@ export async function handleWhatsAppBrandAction(
     if (typeof body.nextFollowUpAt === 'string') patch.nextFollowUpAt = body.nextFollowUpAt.trim();
     if (typeof body.notes === 'string') patch.notes = body.notes.slice(0, 1000);
     if (body.status === 'open' || body.status === 'done') patch.status = body.status;
+    if (typeof body.isSavedEnq === 'boolean') {
+      patch.isSavedEnq = body.isSavedEnq;
+      if (body.isSavedEnq) patch.label = 'enquiry';
+      else patch.label = 'new';
+    }
+    const rawStep = Number(body.followUpStep);
+    if ([1, 2, 3, 4].includes(rawStep)) {
+      patch.followUpStep = rawStep as WhatsAppFollowUpStep;
+      if (!patch.stage) patch.stage = `followup_${rawStep}`;
+    }
     await chatRef.update(patch);
+    const brandSnap = await db().doc(`brands/${brandId}`).get();
+    if (brandSnap.exists) {
+      await rebuildAndSaveBrandWaReport({ id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) }).catch(() => undefined);
+    }
     return { status: 200, json: { ok: true, chatId: chatRef.id } };
   }
 
@@ -779,15 +937,21 @@ export async function handleWhatsAppBrandAction(
       waMessageId,
       sentByUid: user.uid,
     });
+    const chatData = chatSnap.data() as Partial<WhatsAppThread>;
+    const info = resolveThreadFollowUpInfo(chatData);
+    const nextStep = info.isSavedEnq ? (Math.min(4, info.step + 1) as WhatsAppFollowUpStep) : 1;
     await chatSnap.ref.update({
       lastText: text.slice(0, 200),
       lastMessageBy: 'staff',
       lastMessageAt: now,
       lastStaffAt: now,
-      stage: 'quoted',
+      staffReplyCount: FieldValue.increment(1),
+      followUpStep: nextStep,
+      stage: info.isSavedEnq ? `followup_${nextStep}` : 'quoted',
       unread: 0,
       updatedAt: now,
     });
+    await rebuildAndSaveBrandWaReport(brand).catch(() => undefined);
     return { status: 200, json: { ok: true, waMessageId } };
   }
 

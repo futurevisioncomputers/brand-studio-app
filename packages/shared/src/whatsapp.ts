@@ -1,13 +1,25 @@
 export type WhatsAppMode = 'none' | 'scanner_readonly' | 'cloud_api';
 export type WhatsAppChatbotMode = 'off' | 'draft_only' | 'auto_safe';
 export type WhatsAppCustomerType = 'new_enquiry' | 'repeat_customer' | 'student';
+export type WhatsAppFollowUpStep = 1 | 2 | 3 | 4;
 export type WhatsAppFollowUpStage =
   | 'unanswered'
+  | 'followup_1'
+  | 'followup_2'
+  | 'followup_3'
+  | 'followup_4'
   | 'quoted'
   | 'follow_up_due'
   | 'student_active'
   | 'converted'
   | 'closed';
+
+export interface WhatsAppFollowUpTemplates {
+  brochure?: string;
+  followUp2?: string;
+  followUp3?: string;
+  followUp4?: string;
+}
 export type WhatsAppChatIntent =
   | 'greeting'
   | 'course_info'
@@ -52,6 +64,7 @@ export interface BrandWhatsAppConfig {
   hasMcpToken?: boolean;
   mcpTokenLastFour?: string;
   scannerState?: string;
+  followUpTemplates?: WhatsAppFollowUpTemplates;
   updatedAt?: string;
 }
 
@@ -63,6 +76,9 @@ export interface WhatsAppThread {
   phone: string;
   chatJid: string;
   label: 'new' | 'enquiry' | 'student';
+  isSavedEnq?: boolean;
+  followUpStep?: WhatsAppFollowUpStep;
+  staffReplyCount?: number;
   customerType?: WhatsAppCustomerType;
   stage?: WhatsAppFollowUpStage;
   priority?: 'high' | 'normal' | 'low';
@@ -80,11 +96,36 @@ export interface WhatsAppThread {
   status: 'open' | 'done';
   draftsWaiting: number;
   aiMode?: 'default' | 'draft_only' | 'off';
+  accountId?: string;
+  accountLabel?: string;
+  accountPhone?: string;
+  updatedAt: string;
+}
+
+export interface WhatsAppAccountSummary {
+  id: string;
+  brandId: string;
+  label: string;
+  mode: WhatsAppMode;
+  state?: string;
+  linkedNumber?: string | null;
+  displayPhone?: string;
+  phoneNumberId?: string;
+  wabaId?: string;
+  qrDataUrl?: string | null;
+  pairingCode?: string | null;
+  syncedChats?: number;
+  lastSyncAt?: string;
+  lastError?: string | null;
+  configured?: boolean;
+  lastFour?: string;
   updatedAt: string;
 }
 
 export interface WhatsAppSessionState {
   brandId: string;
+  accountId?: string;
+  accountLabel?: string;
   state: string;
   linkedNumber?: string | null;
   qrDataUrl?: string | null;
@@ -132,6 +173,9 @@ export interface WhatsAppReportWorkItem {
   name: string;
   summary: string;
   lastMessageAt: string;
+  accountId?: string;
+  accountLabel?: string;
+  accountPhone?: string;
 }
 
 export interface WhatsAppReportPendingItem {
@@ -141,6 +185,9 @@ export interface WhatsAppReportPendingItem {
   customerMessage: string;
   waitingSince: string;
   priority: 'high' | 'normal';
+  accountId?: string;
+  accountLabel?: string;
+  accountPhone?: string;
 }
 
 export interface WhatsAppReportTodoItem {
@@ -148,6 +195,8 @@ export interface WhatsAppReportTodoItem {
   detail: string;
   phone?: string;
   priority: 'high' | 'normal';
+  accountId?: string;
+  accountPhone?: string;
 }
 
 export interface WhatsAppReportReplySuggestion {
@@ -157,11 +206,80 @@ export interface WhatsAppReportReplySuggestion {
   draftReply: string;
   needsHumanCheck: boolean;
   reason: string;
+  lastMessageAt?: string;
+  accountId?: string;
+  accountLabel?: string;
+  accountPhone?: string;
 }
 
+export interface WhatsAppReportCompactLead {
+  chatId: string;
+  phone: string;
+  name: string;
+  accountId?: string;
+  accountLabel?: string;
+  accountPhone?: string;
+  isUnsaved?: boolean;
+  step: WhatsAppFollowUpStep;
+  stage: WhatsAppFollowUpStage;
+  lastBy: 'customer' | 'staff' | 'ai';
+  lastText: string;
+  lastMessageAt: string;
+  lastMessageIst: string;
+  hoursWaiting?: number;
+  adTitle?: string;
+  topics?: string[];
+}
+
+export interface WhatsAppAdvancedReport extends WhatsAppActionReport {
+  funnel?: {
+    totalStoredChats: number;
+    unsavedCount: number;
+    savedEnqCount: number;
+    studentCount: number;
+    convertedCount: number;
+    steps: { step1: number; step2: number; step3: number; step4: number };
+    unansweredCount: number;
+    urgent24hCount: number;
+    waiting2to24hCount: number;
+    freshUnder2hCount: number;
+    followUpDueCount: number;
+    repliedRatePct: number;
+  };
+  sla?: {
+    avgFirstResponseMinutes: number | null;
+    medianFirstResponseMinutes: number | null;
+    sameHourReplyPct: number;
+  };
+  breakdowns?: {
+    byAccount: {
+      accountId: string;
+      label: string;
+      phone?: string;
+      total: number;
+      unsaved: number;
+      savedEnq: number;
+      unanswered: number;
+      converted: number;
+    }[];
+    byTopic: { topic: string; count: number; unanswered: number; converted: number }[];
+    byAd: { adTitle: string; count: number; unanswered: number; converted: number }[];
+    byDay: { day: string; inbound: number; staffReplied: number; unsaved: number; savedEnq: number }[];
+    byHourIst: { hour: string; count: number }[];
+  };
+  queues?: {
+    unsavedTop: WhatsAppReportCompactLead[];
+    step1Top: WhatsAppReportCompactLead[];
+    step2Top: WhatsAppReportCompactLead[];
+    step3Top: WhatsAppReportCompactLead[];
+    step4Top: WhatsAppReportCompactLead[];
+    urgentTop: WhatsAppReportCompactLead[];
+  };
+}
 export interface WhatsAppActionReport {
   id: string;
   brandId: string;
+  accountId?: string;
   generatedAt: string;
   sourceType: 'whatsapp_mcp' | 'uploaded_chats' | 'cloud_sync';
   totals: {
@@ -188,7 +306,128 @@ export interface ScannerChatInput {
   matchedKeywords?: string[];
   adTitle?: string;
   isGroup?: boolean;
+  accountId?: string;
+  accountLabel?: string;
+  accountPhone?: string;
   messages?: { by: 'customer' | 'staff'; text: string; ts?: string }[];
+}
+
+/** Formats an ISO timestamp cleanly in IST (`15 Dec 2026, 3:19 PM IST`) for WhatsApp inbox & reports. */
+export function formatIstDateTime(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  try {
+    return `${new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    }).format(d)} IST`;
+  } catch {
+    return String(iso).slice(0, 16).replace('T', ' ');
+  }
+}
+
+export const FOLLOW_UP_STEP_LABELS: Record<WhatsAppFollowUpStep, string> = {
+  1: '1 · Send Address & Brochure',
+  2: '2 · Second Follow-Up',
+  3: '3 · Third Follow-Up',
+  4: '4 · Last Follow-Up',
+};
+
+export function defaultFollowUpTemplatesForBrand(brandName: string, website?: string): Required<WhatsAppFollowUpTemplates> {
+  const siteNote = website ? ` Details: ${website}` : '';
+  return {
+    brochure: `Hello! Thank you for messaging ${brandName}. Please find our centre addresses & course brochure/catalog attached below.${siteNote} Let us know which course or branch you prefer!`,
+    followUp2: `Hello! Just following up from ${brandName} — did you get a chance to check our brochure & batch details? Would you like to book a free demo class or visit?`,
+    followUp3: `Hi from ${brandName}! Our upcoming batch seats are filling fast. Let us know your preferred timing (morning/evening) so our counsellor can guide you on fees & enrollment.`,
+    followUp4: `Hello! This is our final follow-up from ${brandName}. Reply anytime if you would still like batch timings, fee structure, or counselling. Wishing you the best!`,
+  };
+}
+
+/**
+ * Resolves whether a WhatsApp thread is an Unsaved number (needs saving as ENQ + brochure only)
+ * or a Saved ENQ inquiry, along with its active 4-step follow-up stage.
+ */
+export function resolveThreadFollowUpInfo(thread: Partial<WhatsAppThread>): {
+  isUnsaved: boolean;
+  isSavedEnq: boolean;
+  step: WhatsAppFollowUpStep;
+  stepLabel: string;
+} {
+  const name = String(thread.customerName || '').trim();
+  const phoneDigits = String(thread.phone || '').replace(/\D/g, '');
+  const nameDigits = name.replace(/\D/g, '');
+  const nameIsPhoneOnly = !name || (phoneDigits.length >= 6 && nameDigits === phoneDigits) || /^\+?[\d\s\-()]+$/.test(name);
+  const nameHasEnq = /enq/i.test(name);
+
+  let isUnsaved = false;
+  let isSavedEnq = false;
+
+  if (thread.isSavedEnq === true || thread.label === 'enquiry' || nameHasEnq) {
+    isSavedEnq = true;
+    isUnsaved = false;
+  } else if (thread.label === 'student' || thread.customerType === 'student' || thread.customerType === 'repeat_customer') {
+    isSavedEnq = false;
+    isUnsaved = false;
+  } else if (thread.label === 'new' || thread.isSavedEnq === false || nameIsPhoneOnly) {
+    isUnsaved = true;
+    isSavedEnq = false;
+  }
+
+  let step: WhatsAppFollowUpStep = 1;
+  if (isUnsaved) {
+    step = 1;
+  } else if (thread.followUpStep && [1, 2, 3, 4].includes(thread.followUpStep)) {
+    step = thread.followUpStep;
+  } else if (thread.stage === 'followup_1') step = 1;
+  else if (thread.stage === 'followup_2') step = 2;
+  else if (thread.stage === 'followup_3') step = 3;
+  else if (thread.stage === 'followup_4') step = 4;
+  else {
+    const replies = Number(thread.staffReplyCount ?? (thread.lastStaffAt ? 1 : 0));
+    if (replies <= 0) step = 1;
+    else if (replies === 1) step = 2;
+    else if (replies === 2) step = 3;
+    else step = 4;
+  }
+
+  return {
+    isUnsaved,
+    isSavedEnq,
+    step,
+    stepLabel: FOLLOW_UP_STEP_LABELS[step],
+  };
+}
+
+/** Returns the right message template for a student: unsaved numbers ONLY get Step 1 Address + Brochure. */
+export function suggestedFollowUpMessageForThread(
+  brandName: string,
+  website: string | undefined,
+  cfg: Pick<BrandWhatsAppConfig, 'followUpTemplates'> | undefined,
+  thread: Partial<WhatsAppThread>,
+): { step: WhatsAppFollowUpStep; stepLabel: string; text: string } {
+  const defaults = defaultFollowUpTemplatesForBrand(brandName, website);
+  const custom = cfg?.followUpTemplates;
+  const info = resolveThreadFollowUpInfo(thread);
+  const effectiveStep: WhatsAppFollowUpStep = info.isUnsaved ? 1 : info.step;
+  const text =
+    effectiveStep === 1
+      ? custom?.brochure?.trim() || defaults.brochure
+      : effectiveStep === 2
+        ? custom?.followUp2?.trim() || defaults.followUp2
+        : effectiveStep === 3
+          ? custom?.followUp3?.trim() || defaults.followUp3
+          : custom?.followUp4?.trim() || defaults.followUp4;
+  return {
+    step: effectiveStep,
+    stepLabel: FOLLOW_UP_STEP_LABELS[effectiveStep],
+    text,
+  };
 }
 
 const SAFE_AUTO_INTENTS: ReadonlySet<WhatsAppChatIntent> = new Set([
@@ -344,6 +583,9 @@ export function buildScannerActionReportFallback(params: {
         name: displayName,
         summary: `Replied: ${lastText.slice(0, 120)}`,
         lastMessageAt: lastAt,
+        ...(chat.accountId ? { accountId: chat.accountId } : {}),
+        ...(chat.accountLabel ? { accountLabel: chat.accountLabel } : {}),
+        ...(chat.accountPhone ? { accountPhone: chat.accountPhone } : {}),
       });
       if ((check.label === 'enquiry' || check.label === 'new') && Number.isFinite(parsedTs) && parsedTs <= staleCutoffMs) {
         followUpsDue.push({
@@ -353,6 +595,9 @@ export function buildScannerActionReportFallback(params: {
           customerMessage: lastText.slice(0, 220),
           waitingSince: lastAt,
           priority: 'normal',
+          ...(chat.accountId ? { accountId: chat.accountId } : {}),
+          ...(chat.accountLabel ? { accountLabel: chat.accountLabel } : {}),
+          ...(chat.accountPhone ? { accountPhone: chat.accountPhone } : {}),
         });
       }
       continue;
@@ -367,14 +612,19 @@ export function buildScannerActionReportFallback(params: {
       customerMessage: lastText.slice(0, 220),
       waitingSince: lastAt,
       priority,
+      ...(chat.accountId ? { accountId: chat.accountId } : {}),
+      ...(chat.accountLabel ? { accountLabel: chat.accountLabel } : {}),
+      ...(chat.accountPhone ? { accountPhone: chat.accountPhone } : {}),
     });
     whatToDo.push({
       title: asksFee ? `Share fee & batch details with ${displayName}` : `Reply to ${displayName}`,
       detail: chat.adTitle
         ? `Inbound from ad "${chat.adTitle}". Review question and send reply from WhatsApp.`
-        : `Customer waiting since ${lastAt.slice(0, 10)}. Copy suggested reply and respond on phone.`,
+        : `Customer waiting since ${formatIstDateTime(lastAt)}. Copy suggested reply and respond on phone.`,
       phone: chat.phone,
       priority,
+      ...(chat.accountId ? { accountId: chat.accountId } : {}),
+      ...(chat.accountPhone ? { accountPhone: chat.accountPhone } : {}),
     });
     const kwNote = chat.matchedKeywords?.length ? ` on ${chat.matchedKeywords.slice(0, 2).join(', ')}` : '';
     const siteHint = params.website ? ` You can also check details at ${params.website}.` : '';
@@ -387,6 +637,10 @@ export function buildScannerActionReportFallback(params: {
         : `Hello ${displayName}, thanks for reaching out to ${params.brandName}${kwNote}! Happy to help you get started.${siteHint} Would you like to book a quick demo or counselling slot?`,
       needsHumanCheck: asksFee,
       reason: asksFee ? 'Customer asked about fees/admission — verify before sending.' : 'General enquiry follow-up.',
+      lastMessageAt: lastAt,
+      ...(chat.accountId ? { accountId: chat.accountId } : {}),
+      ...(chat.accountLabel ? { accountLabel: chat.accountLabel } : {}),
+      ...(chat.accountPhone ? { accountPhone: chat.accountPhone } : {}),
     });
   }
 
@@ -416,5 +670,407 @@ export function buildScannerActionReportFallback(params: {
     followUpsDue,
     whatToDo,
     suggestedReplies,
+  };
+}
+
+const TOPIC_RULES: readonly { topic: string; pattern: RegExp }[] = [
+  { topic: 'Data Analysis', pattern: /\b(data\s*analy|power\s*bi|tableau|looker|mis|dashboard)\b/i },
+  { topic: 'Python', pattern: /\b(python|django|flask|fastapi|pandas|numpy)\b/i },
+  { topic: 'AI / ML', pattern: /\b(ai|artificial\s*intel|machine\s*learning|ml|chatgpt|gemini|prompt|agent|automation)\b/i },
+  { topic: 'Full Stack / Web', pattern: /\b(full\s*stack|web\s*dev|react|node|javascript|html|css|mern|frontend|backend)\b/i },
+  { topic: 'Excel & SQL', pattern: /\b(excel|vlookup|sql|mysql|postgres|database)\b/i },
+  { topic: 'Tally & GST', pattern: /\b(tally|gst|accounting|tds|payroll)\b/i },
+  { topic: 'Digital Marketing', pattern: /\b(digital\s*market|seo|meta\s*ads|google\s*ads|social\s*media|reels)\b/i },
+  { topic: 'Graphic / UI Design', pattern: /\b(graphic|photoshop|illustrator|figma|ui\/ux|canva|coreldraw)\b/i },
+  { topic: 'CCC / Basic IT', pattern: /\b(ccc|basic\s*computer|ms\s*office|typing)\b/i },
+  { topic: 'Fees / Discount', pattern: /\b(fee|fees|cost|price|charges|discount|installment|emi)\b|₹/i },
+  { topic: 'Demo / Timings', pattern: /\b(demo|trial|timing|batch|morning|evening|weekend|syllabus|brochure|address|location)\b/i },
+];
+
+/** Extracts standardized course/intent tags from WhatsApp message text & ad title with zero LLM tokens. */
+export function detectThreadTopics(text?: string, adTitle?: string): string[] {
+  const hay = `${text || ''}\n${adTitle || ''}`.trim();
+  if (!hay) return [];
+  const hits: string[] = [];
+  for (const rule of TOPIC_RULES) {
+    if (rule.pattern.test(hay)) hits.push(rule.topic);
+  }
+  return hits;
+}
+
+/** Builds a persistent, pre-aggregated WhatsApp CRM report stored in Firestore to eliminate repeat full-chat scans & save LLM tokens. */
+export function buildAdvancedWhatsAppReport(params: {
+  brandId: string;
+  brandName: string;
+  website?: string;
+  accountFilter?: string;
+  threads: readonly Partial<WhatsAppThread>[];
+  cfg?: Pick<BrandWhatsAppConfig, 'personalFilter' | 'businessMarkers' | 'blockedPhones' | 'followUpTemplates'>;
+  nowIso?: string;
+  sourceType?: 'whatsapp_mcp' | 'uploaded_chats' | 'cloud_sync';
+}): WhatsAppAdvancedReport {
+  const nowIso = params.nowIso ?? new Date().toISOString();
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const sorted = [...params.threads].sort((a, b) =>
+    String(b.lastMessageAt || '').localeCompare(String(a.lastMessageAt || '')),
+  );
+
+  const base = buildScannerActionReportFallback({
+    brandId: params.brandId,
+    brandName: params.brandName,
+    website: params.website,
+    cfg: params.cfg,
+    nowIso,
+    sourceType: params.sourceType ?? 'cloud_sync',
+    chats: sorted.map((t) => ({
+      phone: String(t.phone || ''),
+      name: t.customerName ? String(t.customerName) : undefined,
+      lastMessage: t.lastText ? String(t.lastText) : undefined,
+      lastMessageBy: t.lastMessageBy === 'customer' ? 'customer' : 'staff',
+      lastMessageAt: t.lastMessageAt ? String(t.lastMessageAt) : undefined,
+      adTitle: t.adTitle ? String(t.adTitle) : undefined,
+      matchedKeywords: Array.isArray(t.matchedKeywords) ? t.matchedKeywords : undefined,
+      accountId: t.accountId ? String(t.accountId) : undefined,
+      accountLabel: t.accountLabel ? String(t.accountLabel) : undefined,
+      accountPhone: t.accountPhone ? String(t.accountPhone) : undefined,
+    })),
+  });
+
+  let unsavedCount = 0;
+  let savedEnqCount = 0;
+  let studentCount = 0;
+  let convertedCount = 0;
+  let unansweredCount = 0;
+  let urgent24hCount = 0;
+  let waiting2to24hCount = 0;
+  let freshUnder2hCount = 0;
+  let followUpDueCount = 0;
+  let repliedCount = 0;
+  const steps = { step1: 0, step2: 0, step3: 0, step4: 0 };
+
+  const frtMinutes: number[] = [];
+  const accountMap = new Map<string, { accountId: string; label: string; phone?: string; total: number; unsaved: number; savedEnq: number; unanswered: number; converted: number }>();
+  const topicMap = new Map<string, { topic: string; count: number; unanswered: number; converted: number }>();
+  const adMap = new Map<string, { adTitle: string; count: number; unanswered: number; converted: number }>();
+  const dayMap = new Map<string, { day: string; inbound: number; staffReplied: number; unsaved: number; savedEnq: number }>();
+  const hourMap = new Map<string, number>();
+
+  const unsavedTop: WhatsAppReportCompactLead[] = [];
+  const step1Top: WhatsAppReportCompactLead[] = [];
+  const step2Top: WhatsAppReportCompactLead[] = [];
+  const step3Top: WhatsAppReportCompactLead[] = [];
+  const step4Top: WhatsAppReportCompactLead[] = [];
+  const urgentTop: WhatsAppReportCompactLead[] = [];
+
+  for (const t of sorted) {
+    const info = resolveThreadFollowUpInfo(t);
+    const stage = (t.stage || (info.isUnsaved ? 'unanswered' : `followup_${info.step}`)) as WhatsAppFollowUpStage;
+    const isConverted = stage === 'converted';
+    const isClosed = stage === 'closed';
+    const isWaitingCustomer = t.lastMessageBy === 'customer' && t.status !== 'done' && !isConverted && !isClosed;
+    const custAt = String(t.lastCustomerAt || t.lastMessageAt || '');
+    const custMs = Date.parse(custAt);
+    const hoursWaiting = isWaitingCustomer && Number.isFinite(custMs) ? Math.max(0, Math.round((nowMs - custMs) / 3_600_000)) : 0;
+
+    if (info.isUnsaved) unsavedCount += 1;
+    else if (info.isSavedEnq) savedEnqCount += 1;
+    else studentCount += 1;
+    if (isConverted) convertedCount += 1;
+
+    if (t.lastStaffAt) repliedCount += 1;
+    if (t.lastCustomerAt && t.lastStaffAt) {
+      const cMs = Date.parse(String(t.lastCustomerAt));
+      const sMs = Date.parse(String(t.lastStaffAt));
+      if (Number.isFinite(cMs) && Number.isFinite(sMs) && sMs >= cMs && sMs - cMs <= 14 * 86_400_000) {
+        frtMinutes.push(Math.round((sMs - cMs) / 60_000));
+      }
+    }
+
+    if (isWaitingCustomer) {
+      unansweredCount += 1;
+      if (hoursWaiting >= 24) urgent24hCount += 1;
+      else if (hoursWaiting >= 2) waiting2to24hCount += 1;
+      else freshUnder2hCount += 1;
+    }
+
+    const isFollowUpDue =
+      stage === 'follow_up_due' ||
+      ((t.lastMessageBy === 'staff' || stage === 'quoted') &&
+        Boolean(t.lastStaffAt) &&
+        nowMs - Date.parse(String(t.lastStaffAt)) >= 24 * 3_600_000 &&
+        !isConverted &&
+        !isClosed);
+    if (isFollowUpDue) followUpDueCount += 1;
+
+    if (!isConverted && !isClosed) {
+      if (info.step === 1) steps.step1 += 1;
+      else if (info.step === 2) steps.step2 += 1;
+      else if (info.step === 3) steps.step3 += 1;
+      else steps.step4 += 1;
+    }
+
+    const accId = String(t.accountId || 'default');
+    const accEntry = accountMap.get(accId) ?? {
+      accountId: accId,
+      label: String(t.accountLabel || t.accountPhone || (accId === 'default' ? 'Primary Number' : accId)),
+      phone: t.accountPhone ? String(t.accountPhone) : undefined,
+      total: 0,
+      unsaved: 0,
+      savedEnq: 0,
+      unanswered: 0,
+      converted: 0,
+    };
+    accEntry.total += 1;
+    if (info.isUnsaved) accEntry.unsaved += 1;
+    if (info.isSavedEnq) accEntry.savedEnq += 1;
+    if (isWaitingCustomer) accEntry.unanswered += 1;
+    if (isConverted) accEntry.converted += 1;
+    accountMap.set(accId, accEntry);
+
+    const topics = Array.from(
+      new Set([
+        ...(Array.isArray(t.matchedKeywords) ? t.matchedKeywords : []),
+        ...detectThreadTopics(t.lastText, t.adTitle),
+      ]),
+    );
+    for (const tp of topics) {
+      const cur = topicMap.get(tp) ?? { topic: tp, count: 0, unanswered: 0, converted: 0 };
+      cur.count += 1;
+      if (isWaitingCustomer) cur.unanswered += 1;
+      if (isConverted) cur.converted += 1;
+      topicMap.set(tp, cur);
+    }
+
+    if (t.adTitle) {
+      const adKey = String(t.adTitle).trim().slice(0, 100);
+      const cur = adMap.get(adKey) ?? { adTitle: adKey, count: 0, unanswered: 0, converted: 0 };
+      cur.count += 1;
+      if (isWaitingCustomer) cur.unanswered += 1;
+      if (isConverted) cur.converted += 1;
+      adMap.set(adKey, cur);
+    }
+
+    const dMs = Date.parse(String(t.lastMessageAt || ''));
+    if (Number.isFinite(dMs)) {
+      const istDate = new Date(dMs + 330 * 60_000);
+      const dateKey = istDate.toISOString().slice(0, 10);
+      const dEntry = dayMap.get(dateKey) ?? { day: dateKey, inbound: 0, staffReplied: 0, unsaved: 0, savedEnq: 0 };
+      if (t.lastMessageBy === 'customer') dEntry.inbound += 1;
+      else dEntry.staffReplied += 1;
+      if (info.isUnsaved) dEntry.unsaved += 1;
+      if (info.isSavedEnq) dEntry.savedEnq += 1;
+      dayMap.set(dateKey, dEntry);
+
+      const hKey = `${String(istDate.getUTCHours()).padStart(2, '0')}:00`;
+      hourMap.set(hKey, (hourMap.get(hKey) ?? 0) + 1);
+    }
+
+    const compact: WhatsAppReportCompactLead = {
+      chatId: String(t.id || t.phone || ''),
+      phone: String(t.phone || ''),
+      name: String(t.customerName || t.phone || ''),
+      ...(t.accountId ? { accountId: String(t.accountId) } : {}),
+      ...(t.accountLabel ? { accountLabel: String(t.accountLabel) } : {}),
+      ...(t.accountPhone ? { accountPhone: String(t.accountPhone) } : {}),
+      isUnsaved: info.isUnsaved,
+      step: info.step,
+      stage,
+      lastBy: t.lastMessageBy === 'customer' ? 'customer' : t.lastMessageBy === 'ai' ? 'ai' : 'staff',
+      lastText: String(t.lastText || '').slice(0, 120),
+      lastMessageAt: String(t.lastMessageAt || ''),
+      lastMessageIst: formatIstDateTime(String(t.lastMessageAt || '')),
+      ...(isWaitingCustomer ? { hoursWaiting } : {}),
+      ...(t.adTitle ? { adTitle: String(t.adTitle).slice(0, 80) } : {}),
+      ...(topics.length > 0 ? { topics: topics.slice(0, 4) } : {}),
+    };
+
+    if (info.isUnsaved && !isConverted && !isClosed && unsavedTop.length < 50) unsavedTop.push(compact);
+    if (!isConverted && !isClosed) {
+      if (info.isSavedEnq && info.step === 1 && step1Top.length < 30) step1Top.push(compact);
+      if (info.isSavedEnq && info.step === 2 && step2Top.length < 30) step2Top.push(compact);
+      if (info.isSavedEnq && info.step === 3 && step3Top.length < 30) step3Top.push(compact);
+      if (info.isSavedEnq && info.step === 4 && step4Top.length < 30) step4Top.push(compact);
+    }
+    if (isWaitingCustomer && urgentTop.length < 30) urgentTop.push(compact);
+  }
+
+  frtMinutes.sort((a, b) => a - b);
+  const avgFrt = frtMinutes.length > 0 ? Math.round(frtMinutes.reduce((s, n) => s + n, 0) / frtMinutes.length) : null;
+  const medianFrt = frtMinutes.length > 0 ? frtMinutes[Math.floor(frtMinutes.length / 2)] : null;
+  const sameHourPct =
+    frtMinutes.length > 0 ? Math.round((frtMinutes.filter((m) => m <= 60).length / frtMinutes.length) * 100) : 0;
+
+  return {
+    ...base,
+    id: params.accountFilter && params.accountFilter !== 'all' ? `latest__${params.accountFilter}` : 'latest',
+    accountId: params.accountFilter,
+    totals: {
+      ...base.totals,
+      followUpDueCount: Math.max(base.totals.followUpDueCount ?? 0, followUpDueCount),
+    },
+    funnel: {
+      totalStoredChats: sorted.length,
+      unsavedCount,
+      savedEnqCount,
+      studentCount,
+      convertedCount,
+      steps,
+      unansweredCount,
+      urgent24hCount,
+      waiting2to24hCount,
+      freshUnder2hCount,
+      followUpDueCount,
+      repliedRatePct: sorted.length > 0 ? Math.round((repliedCount / sorted.length) * 100) : 0,
+    },
+    sla: {
+      avgFirstResponseMinutes: avgFrt,
+      medianFirstResponseMinutes: medianFrt,
+      sameHourReplyPct: sameHourPct,
+    },
+    breakdowns: {
+      byAccount: [...accountMap.values()].sort((a, b) => b.total - a.total),
+      byTopic: [...topicMap.values()].sort((a, b) => b.count - a.count).slice(0, 12),
+      byAd: [...adMap.values()].sort((a, b) => b.count - a.count).slice(0, 12),
+      byDay: [...dayMap.values()].sort((a, b) => b.day.localeCompare(a.day)).slice(0, 14),
+      byHourIst: [...hourMap.entries()]
+        .map(([hour, count]) => ({ hour, count }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 8),
+    },
+    queues: {
+      unsavedTop,
+      step1Top,
+      step2Top,
+      step3Top,
+      step4Top,
+      urgentTop,
+    },
+  };
+}
+
+/** Answers specific user/AI questions directly from the cached DB report with tiny token usage. */
+export function answerWhatsAppReportQuestion(
+  report: WhatsAppAdvancedReport,
+  params: {
+    question?: string;
+    intent?:
+      | 'overview'
+      | 'unsaved_to_save'
+      | 'step_queue'
+      | 'urgent_unanswered'
+      | 'by_topic'
+      | 'by_ad'
+      | 'by_account'
+      | 'response_sla';
+    step?: WhatsAppFollowUpStep;
+    limit?: number;
+  } = {},
+): { headline: string; summaryText: string; items: WhatsAppReportCompactLead[]; metrics?: Record<string, unknown> } {
+  const limit = Math.min(Math.max(Number(params.limit || 12), 1), 30);
+  const q = String(params.question || '').toLowerCase();
+  const f = report.funnel;
+  const qs = report.queues;
+
+  let intent = params.intent;
+  if (!intent) {
+    if (/unsaved|not saved|unknown|save as enq|brochure only/.test(q)) intent = 'unsaved_to_save';
+    else if (/step\s*[1-4]|follow[\s-]*up|2nd|3rd|last follow/.test(q)) intent = 'step_queue';
+    else if (/urgent|unanswered|pending|waiting|reply/.test(q)) intent = 'urgent_unanswered';
+    else if (/course|topic|keyword|python|data|tally|ai|fee/.test(q)) intent = 'by_topic';
+    else if (/ad|campaign|meta|facebook|instagram/.test(q)) intent = 'by_ad';
+    else if (/number|branch|vesu|citylight|pal|account/.test(q)) intent = 'by_account';
+    else if (/sla|response time|speed|fast|hour/.test(q)) intent = 'response_sla';
+    else intent = 'overview';
+  }
+
+  const formatRow = (r: WhatsAppReportCompactLead) =>
+    `${r.phone} | ${r.name}${r.isUnsaved ? ' [UNSAVED]' : ` [S${r.step}]`} | ${r.lastMessageIst} | ${r.lastText.slice(0, 65)}`;
+
+  if (intent === 'unsaved_to_save') {
+    const items = (qs?.unsavedTop ?? []).slice(0, limit);
+    return {
+      headline: `Unsaved numbers to save as ENQ (send Address & Brochure only): ${f?.unsavedCount ?? items.length} total, showing ${items.length}`,
+      summaryText: items.length ? items.map(formatRow).join('\n') : 'No unsaved numbers pending.',
+      items,
+      metrics: { unsavedCount: f?.unsavedCount ?? items.length },
+    };
+  }
+
+  if (intent === 'step_queue') {
+    const s: WhatsAppFollowUpStep =
+      params.step ??
+      (/4|last|final/.test(q) ? 4 : /3|third/.test(q) ? 3 : /2|second/.test(q) ? 2 : 1);
+    const pool =
+      s === 1 ? qs?.step1Top : s === 2 ? qs?.step2Top : s === 3 ? qs?.step3Top : qs?.step4Top;
+    const items = (pool ?? []).slice(0, limit);
+    return {
+      headline: `${FOLLOW_UP_STEP_LABELS[s]} (${items.length} shown)`,
+      summaryText: items.length ? items.map(formatRow).join('\n') : `No Saved ENQ students in Step ${s}.`,
+      items,
+      metrics: f?.steps,
+    };
+  }
+
+  if (intent === 'urgent_unanswered') {
+    const items = (qs?.urgentTop ?? []).slice(0, limit);
+    return {
+      headline: `Unanswered leads: ${f?.unansweredCount ?? report.totals.pendingCount} (${f?.urgent24hCount ?? 0} >24h urgent)`,
+      summaryText: items.length ? items.map(formatRow).join('\n') : 'All leads answered!',
+      items,
+      metrics: { unanswered: f?.unansweredCount ?? report.totals.pendingCount, urgent24h: f?.urgent24hCount ?? 0 },
+    };
+  }
+
+  if (intent === 'by_topic') {
+    const rows = (report.breakdowns?.byTopic ?? []).slice(0, limit);
+    return {
+      headline: `Top enquiry topics (${rows.length})`,
+      summaryText: rows.map((r) => `${r.topic}: ${r.count} total (${r.unanswered} unanswered, ${r.converted} converted)`).join('\n') || 'No topic tags yet.',
+      items: [],
+      metrics: { byTopic: rows },
+    };
+  }
+
+  if (intent === 'by_ad') {
+    const rows = (report.breakdowns?.byAd ?? []).slice(0, limit);
+    return {
+      headline: `Click-to-WhatsApp Ad performance (${rows.length})`,
+      summaryText: rows.map((r) => `${r.adTitle}: ${r.count} leads (${r.unanswered} unanswered, ${r.converted} converted)`).join('\n') || 'No ad attribution tagged yet.',
+      items: [],
+      metrics: { byAd: rows },
+    };
+  }
+
+  if (intent === 'by_account') {
+    const rows = report.breakdowns?.byAccount ?? [];
+    return {
+      headline: `Per-number breakdown (${rows.length} connected numbers)`,
+      summaryText: rows.map((a) => `${a.label}${a.phone ? ` (${a.phone})` : ''}: ${a.total} total | ${a.unsaved} unsaved | ${a.savedEnq} ENQ | ${a.unanswered} unanswered`).join('\n') || 'Single primary account.',
+      items: [],
+      metrics: { byAccount: rows },
+    };
+  }
+
+  if (intent === 'response_sla') {
+    return {
+      headline: `Response SLA (cached report @ ${formatIstDateTime(report.generatedAt)})`,
+      summaryText: [
+        `Avg FRT: ${report.sla?.avgFirstResponseMinutes ?? '—'} min | Median FRT: ${report.sla?.medianFirstResponseMinutes ?? '—'} min | <=1h reply: ${report.sla?.sameHourReplyPct ?? 0}%`,
+        `Unanswered: ${f?.unansweredCount ?? 0} (>24h: ${f?.urgent24hCount ?? 0}, 2-24h: ${f?.waiting2to24hCount ?? 0}, <2h: ${f?.freshUnder2hCount ?? 0})`,
+      ].join('\n'),
+      items: (qs?.urgentTop ?? []).slice(0, 5),
+      metrics: { sla: report.sla, unanswered: f?.unansweredCount ?? 0 },
+    };
+  }
+
+  return {
+    headline: `${report.brandId} WhatsApp Summary (${formatIstDateTime(report.generatedAt)})`,
+    summaryText: [
+      `Stored: ${f?.totalStoredChats ?? report.totals.scannedChats} | Unsaved (Save as ENQ): ${f?.unsavedCount ?? 0} | Saved ENQ: ${f?.savedEnqCount ?? 0} | Students: ${f?.studentCount ?? 0} | Converted: ${f?.convertedCount ?? 0}`,
+      `4-Step Queue: S1 Brochure=${f?.steps.step1 ?? 0}, S2=${f?.steps.step2 ?? 0}, S3=${f?.steps.step3 ?? 0}, S4=${f?.steps.step4 ?? 0}`,
+      `Unanswered: ${f?.unansweredCount ?? report.totals.pendingCount} (>24h urgent: ${f?.urgent24hCount ?? 0}) | Reply Rate: ${f?.repliedRatePct ?? 0}%`,
+    ].join('\n'),
+    items: (qs?.urgentTop ?? []).slice(0, 5),
+    metrics: { funnel: f, sla: report.sla },
   };
 }

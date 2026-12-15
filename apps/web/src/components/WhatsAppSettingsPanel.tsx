@@ -1,14 +1,18 @@
 import { useEffect, useState } from 'react';
 import {
+  defaultFollowUpTemplatesForBrand,
   type BrandProfile,
+  type WhatsAppAccountSummary,
   type WhatsAppChatbotMode,
   type WhatsAppMode,
   type WhatsAppSessionState,
 } from '@brand-studio/shared';
-import { Check, Cloud, Copy, MessageCircle, QrCode, ShieldCheck, Sparkles, Terminal, Unlink } from 'lucide-react';
+import { Check, Cloud, Copy, MessageCircle, Plus, QrCode, ShieldCheck, Sparkles, Terminal, Trash2, Unlink } from 'lucide-react';
 import { InfoTip } from './ui/InfoTip';
 import { Field } from './ui/StudioControls';
 import { useStudio } from '../context/StudioContext';
+import { isFirebaseConfigured } from '../firebase';
+import { subscribeToWhatsAppBrandData } from '../services/cloudStore';
 import { HELP_TEXT } from '../help/helpText';
 
 export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }) {
@@ -19,6 +23,7 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
     startWhatsAppCloudScanner,
     getWhatsAppScannerStatus,
     logoutWhatsAppScanner,
+    deleteWhatsAppAccount,
     getWhatsAppMcpToken,
     rotateWhatsAppMcpToken,
     setActiveTab,
@@ -43,12 +48,20 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
 
   const [chatbotMode, setChatbotMode] = useState<WhatsAppChatbotMode>(wa?.chatbotMode ?? 'draft_only');
   const [factSheet, setFactSheet] = useState(wa?.factSheet ?? '');
+  const [tplBrochure, setTplBrochure] = useState(wa?.followUpTemplates?.brochure ?? '');
+  const [tplFollow2, setTplFollow2] = useState(wa?.followUpTemplates?.followUp2 ?? '');
+  const [tplFollow3, setTplFollow3] = useState(wa?.followUpTemplates?.followUp3 ?? '');
+  const [tplFollow4, setTplFollow4] = useState(wa?.followUpTemplates?.followUp4 ?? '');
   const [workingStart, setWorkingStart] = useState(wa?.workingHoursStart ?? '09:00');
   const [workingEnd, setWorkingEnd] = useState(wa?.workingHoursEnd ?? '20:00');
   const [afterHoursMsg, setAfterHoursMsg] = useState(wa?.afterHoursMessage ?? '');
   const [dailyCap, setDailyCap] = useState(String(wa?.dailyCap ?? 150));
 
   const [pairingPhone, setPairingPhone] = useState('');
+  const [accounts, setAccounts] = useState<WhatsAppAccountSummary[]>([]);
+  const [selectedAccountId, setSelectedAccountId] = useState('default');
+  const [newAccountLabel, setNewAccountLabel] = useState('');
+  const [addingAccount, setAddingAccount] = useState(false);
   const [scannerStatus, setScannerStatus] = useState<WhatsAppSessionState | null>(null);
   const [scannerBusy, setScannerBusy] = useState(false);
 
@@ -74,6 +87,10 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
     setDisplayPhone(brand.whatsapp?.displayPhone ?? brand.whatsappNumber ?? '');
     setChatbotMode(brand.whatsapp?.chatbotMode ?? 'draft_only');
     setFactSheet(brand.whatsapp?.factSheet ?? '');
+    setTplBrochure(brand.whatsapp?.followUpTemplates?.brochure ?? '');
+    setTplFollow2(brand.whatsapp?.followUpTemplates?.followUp2 ?? '');
+    setTplFollow3(brand.whatsapp?.followUpTemplates?.followUp3 ?? '');
+    setTplFollow4(brand.whatsapp?.followUpTemplates?.followUp4 ?? '');
     setWorkingStart(brand.whatsapp?.workingHoursStart ?? '09:00');
     setWorkingEnd(brand.whatsapp?.workingHoursEnd ?? '20:00');
     setAfterHoursMsg(brand.whatsapp?.afterHoursMessage ?? '');
@@ -85,6 +102,9 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
     setMcpToken('');
     setMcpTestResult('');
     setScannerStatus(null);
+    setSelectedAccountId('default');
+    setAddingAccount(false);
+    setNewAccountLabel('');
     setErr('');
     if (brand.whatsapp?.hasMcpToken) {
       void getWhatsAppMcpToken(brand.id)
@@ -93,7 +113,34 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
         })
         .catch(() => {});
     }
+    if (!isFirebaseConfigured) return;
+    return subscribeToWhatsAppBrandData(
+      brand.id,
+      {
+        onThreads: () => {},
+        onOutbox: () => {},
+        onReport: () => {},
+        onAccounts: (list) => setAccounts(list),
+      },
+      () => {},
+    );
   }, [brand.id]);
+
+  const activeAccount = accounts.find((a) => a.id === selectedAccountId);
+  const displayScannerStatus: WhatsAppSessionState | null = activeAccount
+    ? {
+        brandId: brand.id,
+        accountId: activeAccount.id,
+        accountLabel: activeAccount.label,
+        state: activeAccount.state || 'idle',
+        linkedNumber: activeAccount.linkedNumber ?? null,
+        qrDataUrl: activeAccount.qrDataUrl ?? null,
+        pairingCode: activeAccount.pairingCode ?? null,
+        syncedChats: activeAccount.syncedChats,
+        lastError: activeAccount.lastError ?? null,
+        updatedAt: activeAccount.updatedAt,
+      }
+    : scannerStatus;
 
   const baseOrigin =
     typeof window !== 'undefined' && !window.location.origin.includes('localhost')
@@ -108,16 +155,22 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
     setTimeout(() => setCopiedKey(''), 1800);
   }
 
-  async function handleStartCloudScanner() {
+  async function handleStartCloudScanner(accountOverride?: { accountId: string; label?: string }) {
     setScannerBusy(true);
     setErr('');
+    const targetAccId = accountOverride?.accountId || selectedAccountId || 'default';
+    const targetLabel = accountOverride?.label || activeAccount?.label || (targetAccId === 'default' ? 'Main Number' : targetAccId);
     try {
-      const s = await startWhatsAppCloudScanner(brand.id, pairingPhone.trim() || undefined);
+      const s = await startWhatsAppCloudScanner(brand.id, {
+        accountId: targetAccId,
+        label: targetLabel,
+        pairingPhone: pairingPhone.trim() || undefined,
+      });
       setScannerStatus(s);
       if (s.qrDataUrl) {
-        showToast({ message: `Scan QR with WhatsApp → Linked devices for ${brand.name}.` });
+        showToast({ message: `Scan QR with WhatsApp → Linked devices for ${targetLabel}.` });
       } else if (s.state === 'open') {
-        showToast({ message: `${brand.name} Cloud QR Scanner is connected (${s.linkedNumber || 'linked'}).` });
+        showToast({ message: `${targetLabel} is connected (${s.linkedNumber || 'linked'}).` });
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Failed to start Cloud QR Scanner.');
@@ -126,11 +179,21 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
     }
   }
 
+  async function handleAddNumberSlot() {
+    const label = newAccountLabel.trim();
+    if (!label) return;
+    const slug = `acc_${label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 18) || Date.now().toString(36)}`;
+    setSelectedAccountId(slug);
+    setAddingAccount(false);
+    setNewAccountLabel('');
+    await handleStartCloudScanner({ accountId: slug, label });
+  }
+
   async function handleRefreshCloudScanner() {
     setScannerBusy(true);
     setErr('');
     try {
-      const s = await getWhatsAppScannerStatus(brand.id);
+      const s = await getWhatsAppScannerStatus(brand.id, selectedAccountId);
       setScannerStatus(s);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Failed to check Cloud QR status.');
@@ -143,11 +206,26 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
     setScannerBusy(true);
     setErr('');
     try {
-      const s = await logoutWhatsAppScanner(brand.id);
+      const s = await logoutWhatsAppScanner(brand.id, selectedAccountId);
       setScannerStatus(s);
-      showToast({ message: `Unlinked Cloud QR phone from ${brand.name}.` });
+      showToast({ message: `Unlinked ${activeAccount?.label || 'account'} from ${brand.name}.` });
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Failed to unlink phone.');
+    } finally {
+      setScannerBusy(false);
+    }
+  }
+
+  async function handleRemoveAccount(accId: string) {
+    if (accId === 'default') return;
+    setScannerBusy(true);
+    setErr('');
+    try {
+      await deleteWhatsAppAccount(brand.id, accId);
+      setSelectedAccountId('default');
+      showToast({ message: 'Removed WhatsApp number slot.' });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to remove account.');
     } finally {
       setScannerBusy(false);
     }
@@ -212,8 +290,10 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
       const reportJson = await reportRes.json();
       const summaryText = reportJson?.result?.content?.[0]?.text || '';
       const parsedSummary = summaryText ? JSON.parse(summaryText) : {};
+      const chatTotal = parsedSummary.funnel?.totalStoredChats ?? parsedSummary.totals?.scannedChats ?? 0;
+      const pendingTotal = parsedSummary.funnel?.unansweredCount ?? parsedSummary.totals?.pendingCount ?? 0;
       setMcpTestResult(
-        `Connected (${initJson.result?.serverInfo?.name}) · ${toolsCount} tools active · ${parsedSummary.totals?.scannedChats ?? 0} chats · ${parsedSummary.totals?.pendingCount ?? 0} pending`,
+        `Connected (${initJson.result?.serverInfo?.name}) · ${toolsCount} tools active · ${chatTotal} stored · ${pendingTotal} pending`,
       );
     } catch (e) {
       setMcpTestResult(`Error: ${e instanceof Error ? e.message : 'Request failed'}`);
@@ -242,6 +322,12 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
         ...(appSecret.trim() ? { appSecret: appSecret.trim() } : {}),
         chatbotMode,
         factSheet,
+        followUpTemplates: {
+          brochure: tplBrochure.trim(),
+          followUp2: tplFollow2.trim(),
+          followUp3: tplFollow3.trim(),
+          followUp4: tplFollow4.trim(),
+        },
         workingHoursStart: workingStart,
         workingHoursEnd: workingEnd,
         afterHoursMessage: afterHoursMsg,
@@ -380,7 +466,7 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
               >
                 Refresh Status
               </button>
-              {(scannerStatus?.linkedNumber || wa?.linkedScannerPhone) && (
+              {(displayScannerStatus?.linkedNumber || (selectedAccountId === 'default' && wa?.linkedScannerPhone)) && (
                 <button
                   type="button"
                   onClick={() => void handleLogoutCloudScanner()}
@@ -393,9 +479,86 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
             </div>
           </div>
 
+          {/* Multi-Number Account Switcher inside this brand */}
+          <div className="space-y-2 rounded-xl border border-sky-200 bg-white p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-700">
+                WhatsApp Numbers Connected to {brand.name} (each number saves chats separately):
+              </span>
+              <button
+                type="button"
+                onClick={() => setAddingAccount((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-900 hover:bg-sky-100"
+              >
+                <Plus className="h-3 w-3" /> Add Another Number
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(accounts.length > 0
+                ? accounts
+                : [
+                    {
+                      id: 'default',
+                      brandId: brand.id,
+                      label: 'Main Number',
+                      mode: 'scanner_readonly' as const,
+                      linkedNumber: wa?.linkedScannerPhone ?? null,
+                      state: wa?.scannerState || 'idle',
+                      updatedAt: '',
+                    },
+                  ]
+              ).map((acc) => {
+                const selected = selectedAccountId === acc.id;
+                return (
+                  <div key={acc.id} className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAccountId(acc.id)}
+                      className={`rounded-full px-3 py-1 text-xs font-bold ${
+                        selected ? 'bg-slate-900 text-white' : 'bg-stone-100 text-slate-800 hover:bg-stone-200'
+                      }`}
+                    >
+                      {acc.label}
+                      {acc.linkedNumber ? ` (${acc.linkedNumber})` : ''}
+                      {acc.state === 'open' ? ' · Live' : ''}
+                    </button>
+                    {acc.id !== 'default' && (
+                      <button
+                        type="button"
+                        aria-label={`Remove ${acc.label}`}
+                        onClick={() => void handleRemoveAccount(acc.id)}
+                        className="rounded-full p-1 text-rose-700 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            {addingAccount && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <input
+                  value={newAccountLabel}
+                  onChange={(e) => setNewAccountLabel(e.target.value)}
+                  placeholder="Account label (e.g. Citylight Desk, Pal, Helpline)"
+                  className="flex-1 rounded-xl border border-stone-300 px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={scannerBusy || !newAccountLabel.trim()}
+                  onClick={() => void handleAddNumberSlot()}
+                  className="rounded-xl bg-sky-800 px-3 py-1.5 text-xs font-bold text-white hover:bg-sky-900 disabled:opacity-50"
+                >
+                  Create &amp; Show QR
+                </button>
+              </div>
+            )}
+          </div>
+
           <p className="text-xs text-slate-600">
-            Runs strictly in Google Cloud (<code>asia-south1</code>) with dedicated auth &amp; storage inside{' '}
-            <code>brands/{brand.id}/waChats</code> so zero chats ever mix with other brands.
+            Runs in Google Cloud (<code>asia-south1</code>) with dedicated auth &amp; chat slots (<code>{selectedAccountId}</code>) inside{' '}
+            <code>brands/{brand.id}/waChats</code> — zero mixing across brands or numbers.
           </p>
 
           <Field label="Optional Phone for 8-digit Pairing Code (leave blank for QR)" helpId="whatsapp.scanner" showHelpIcons={showHelpIcons}>
@@ -407,22 +570,24 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
             />
           </Field>
 
-          {scannerStatus && (
+          {displayScannerStatus && (
             <div className="rounded-xl border border-sky-200 bg-white p-4 text-xs text-slate-700 space-y-2">
               <p className="font-bold">
-                Cloud Scanner Status: <span className="uppercase">{scannerStatus.state}</span>
-                {scannerStatus.linkedNumber ? ` · Linked: ${scannerStatus.linkedNumber}` : ''}
+                Cloud Scanner Status ({displayScannerStatus.accountLabel || selectedAccountId}):{' '}
+                <span className="uppercase">{displayScannerStatus.state}</span>
+                {displayScannerStatus.linkedNumber ? ` · Linked: ${displayScannerStatus.linkedNumber}` : ''}
+                {typeof displayScannerStatus.syncedChats === 'number' ? ` · ${displayScannerStatus.syncedChats} chats` : ''}
               </p>
-              {scannerStatus.lastError && <p className="text-rose-700">{scannerStatus.lastError}</p>}
-              {scannerStatus.pairingCode && (
+              {displayScannerStatus.lastError && <p className="text-rose-700">{displayScannerStatus.lastError}</p>}
+              {displayScannerStatus.pairingCode && (
                 <p className="rounded-lg bg-sky-50 px-3 py-2 font-mono text-sm font-black text-sky-950">
-                  Pairing code: {scannerStatus.pairingCode}
+                  Pairing code: {displayScannerStatus.pairingCode}
                 </p>
               )}
-              {scannerStatus.qrDataUrl && (
+              {displayScannerStatus.qrDataUrl && (
                 <div className="space-y-1.5">
                   <p className="font-bold text-slate-900">Scan this QR with WhatsApp → Linked devices → Link a device:</p>
-                  <img src={scannerStatus.qrDataUrl} alt="WhatsApp Cloud QR" className="h-48 w-48 rounded-lg border border-stone-200" />
+                  <img src={displayScannerStatus.qrDataUrl} alt="WhatsApp Cloud QR" className="h-48 w-48 rounded-lg border border-stone-200" />
                 </div>
               )}
             </div>
@@ -618,6 +783,67 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
                 />
               </Field>
             )}
+
+            {/* 4-Step Admissions Follow-Up Templates (Unsaved = Brochure only; Saved ENQ = Steps 1-4) */}
+            {(() => {
+              const defTpl = defaultFollowUpTemplatesForBrand(brand.name, brand.website);
+              return (
+                <div className="space-y-3 rounded-2xl border border-stone-200 bg-white p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-extrabold text-slate-900">
+                        4-Step Follow-Up Templates (Unsaved → Address &amp; Brochure Only · Saved ENQ → Steps 1–4)
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Leave blank to use your brand&apos;s smart default message for each step.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <label className="block space-y-1 text-xs">
+                      <span className="font-bold text-slate-800">Step 1 · Address &amp; Brochure (Unsaved + New ENQ)</span>
+                      <textarea
+                        rows={3}
+                        value={tplBrochure}
+                        onChange={(e) => setTplBrochure(e.target.value)}
+                        placeholder={defTpl.brochure}
+                        className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                      />
+                    </label>
+                    <label className="block space-y-1 text-xs">
+                      <span className="font-bold text-slate-800">Step 2 · Second Follow-Up (Saved ENQ)</span>
+                      <textarea
+                        rows={3}
+                        value={tplFollow2}
+                        onChange={(e) => setTplFollow2(e.target.value)}
+                        placeholder={defTpl.followUp2}
+                        className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                      />
+                    </label>
+                    <label className="block space-y-1 text-xs">
+                      <span className="font-bold text-slate-800">Step 3 · Third Follow-Up (Saved ENQ)</span>
+                      <textarea
+                        rows={3}
+                        value={tplFollow3}
+                        onChange={(e) => setTplFollow3(e.target.value)}
+                        placeholder={defTpl.followUp3}
+                        className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                      />
+                    </label>
+                    <label className="block space-y-1 text-xs">
+                      <span className="font-bold text-slate-800">Step 4 · Last Follow-Up (Saved ENQ)</span>
+                      <textarea
+                        rows={3}
+                        value={tplFollow4}
+                        onChange={(e) => setTplFollow4(e.target.value)}
+                        placeholder={defTpl.followUp4}
+                        className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+                      />
+                    </label>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           {/* Cloud MCP Server Card for Claude, Gemini, Codex & Brand Studio */}

@@ -1,20 +1,30 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  buildAdvancedWhatsAppReport,
+  formatIstDateTime,
+  resolveThreadFollowUpInfo,
+  suggestedFollowUpMessageForThread,
   type ScannerChatInput,
-  type WhatsAppActionReport,
+  type WhatsAppAccountSummary,
+  type WhatsAppAdvancedReport,
   type WhatsAppFollowUpStage,
+  type WhatsAppFollowUpStep,
   type WhatsAppMessage,
   type WhatsAppOutboxItem,
   type WhatsAppSessionState,
   type WhatsAppThread,
 } from '@brand-studio/shared';
 import {
+  BarChart3,
   Check,
+  CheckCheck,
   CheckCircle2,
   ClipboardList,
   Clock,
   Copy,
+  Download,
   MessageCircle,
+  Phone,
   QrCode,
   RefreshCw,
   Send,
@@ -22,6 +32,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  UserCheck,
   X,
 } from 'lucide-react';
 import { BrandAvatar } from '../components/ui/BrandAvatar';
@@ -32,6 +43,13 @@ import {
   subscribeToWhatsAppMessages,
 } from '../services/cloudStore';
 import { isFirebaseConfigured } from '../firebase';
+
+function formatNameAndPhone(name: string | undefined, phone: string | undefined) {
+  const cleanPhone = String(phone || '').trim();
+  const cleanName = String(name || '').trim();
+  if (!cleanName || cleanName === cleanPhone) return { primary: cleanPhone || 'Unknown', secondary: '' };
+  return { primary: cleanName, secondary: cleanPhone };
+}
 
 export default function WhatsAppPage() {
   const {
@@ -59,11 +77,16 @@ export default function WhatsAppPage() {
 
   const [threads, setThreads] = useState<WhatsAppThread[]>([]);
   const [outbox, setOutbox] = useState<WhatsAppOutboxItem[]>([]);
-  const [report, setReport] = useState<WhatsAppActionReport | null>(null);
+  const [report, setReport] = useState<WhatsAppAdvancedReport | null>(null);
   const [session, setSession] = useState<WhatsAppSessionState | null>(null);
+  const [accounts, setAccounts] = useState<WhatsAppAccountSummary[]>([]);
+  const [accountFilter, setAccountFilter] = useState<string>('all');
+
   const [selectedChatId, setSelectedChatId] = useState<string>('');
   const [messages, setMessages] = useState<WhatsAppMessage[]>([]);
-  const [threadFilter, setThreadFilter] = useState<'all' | 'drafts' | 'open' | 'done'>('all');
+  const [threadFilter, setThreadFilter] = useState<
+    'all' | 'unsaved' | 'saved_enq' | 'step_1' | 'step_2' | 'step_3' | 'step_4' | 'unanswered' | 'converted' | 'drafts' | 'done'
+  >('all');
   const [searchText, setSearchText] = useState('');
   const [replyText, setReplyText] = useState('');
   const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
@@ -76,13 +99,18 @@ export default function WhatsAppPage() {
   const [manualPasteOpen, setManualPasteOpen] = useState(false);
   const [manualJsonText, setManualJsonText] = useState('');
   const [busyAction, setBusyAction] = useState(false);
+  const chatViewerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    setAccountFilter('all');
+    setSelectedChatId('');
+    setScannerInfo('');
     if (!brand || !isFirebaseConfigured) {
       setThreads([]);
       setOutbox([]);
       setReport(null);
       setSession(null);
+      setAccounts([]);
       return;
     }
     return subscribeToWhatsAppBrandData(
@@ -96,6 +124,7 @@ export default function WhatsAppPage() {
           if (s?.qrDataUrl) setScannerQr(s.qrDataUrl);
           else if (s?.state === 'open') setScannerQr(null);
         },
+        onAccounts: setAccounts,
       },
       (err) => showToast({ message: err }),
     );
@@ -114,23 +143,155 @@ export default function WhatsAppPage() {
     );
   }, [brand?.id, selectedChatId]);
 
+  const accountScopedThreads = useMemo(() => {
+    if (accountFilter === 'all') return threads;
+    return threads.filter((t) => (t.accountId || 'default') === accountFilter);
+  }, [threads, accountFilter]);
+
+  const displayedReport = useMemo<WhatsAppAdvancedReport | null>(() => {
+    if (!brand) return null;
+    if (accountFilter === 'all' && report) {
+      if (report.funnel && report.breakdowns) return report;
+      const computed = buildAdvancedWhatsAppReport({
+        brandId: brand.id,
+        brandName: brand.name,
+        website: brand.website,
+        threads: accountScopedThreads,
+        cfg: brand.whatsapp,
+        sourceType: report.sourceType,
+      });
+      return {
+        ...computed,
+        totals: report.totals ?? computed.totals,
+        workDone: report.workDone?.length ? report.workDone : computed.workDone,
+        pendingWork: report.pendingWork?.length ? report.pendingWork : computed.pendingWork,
+        whatToDo: report.whatToDo?.length ? report.whatToDo : computed.whatToDo,
+        suggestedReplies: report.suggestedReplies?.length ? report.suggestedReplies : computed.suggestedReplies,
+      };
+    }
+    if (accountScopedThreads.length === 0) return report;
+    return buildAdvancedWhatsAppReport({
+      brandId: brand.id,
+      brandName: brand.name,
+      website: brand.website,
+      accountFilter,
+      threads: accountScopedThreads,
+      cfg: brand.whatsapp,
+      sourceType: 'cloud_sync',
+    });
+  }, [brand, report, accountFilter, accountScopedThreads]);
+
   if (!brand) return null;
 
   const canReply = can('wa_reply', brand.id);
   const canManage = can('wa_manage', brand.id);
-  const selectedThread = threads.find((t) => t.id === selectedChatId) ?? threads[0];
-  const activeDrafts = outbox.filter((o) => o.status === 'draft' && (!selectedThread || o.chatId === selectedThread.id));
 
-  const visibleThreads = threads.filter((t) => {
+  const visibleThreads = accountScopedThreads.filter((t) => {
+    const info = resolveThreadFollowUpInfo(t);
+    if (threadFilter === 'unsaved' && !info.isUnsaved) return false;
+    if (threadFilter === 'saved_enq' && !info.isSavedEnq) return false;
+    if (threadFilter === 'step_1' && (info.isUnsaved || info.step !== 1)) return false;
+    if (threadFilter === 'step_2' && (!info.isSavedEnq || info.step !== 2)) return false;
+    if (threadFilter === 'step_3' && (!info.isSavedEnq || info.step !== 3)) return false;
+    if (threadFilter === 'step_4' && (!info.isSavedEnq || info.step !== 4)) return false;
+    if (threadFilter === 'unanswered' && t.lastMessageBy !== 'customer') return false;
+    if (threadFilter === 'converted' && t.stage !== 'converted') return false;
     if (threadFilter === 'drafts' && !(t.draftsWaiting > 0)) return false;
-    if (threadFilter === 'open' && t.status !== 'open') return false;
     if (threadFilter === 'done' && t.status !== 'done') return false;
     if (searchText.trim()) {
       const q = searchText.trim().toLowerCase();
-      return `${t.customerName} ${t.phone} ${t.lastText}`.toLowerCase().includes(q);
+      return `${t.customerName} ${t.phone} ${t.lastText} ${t.accountLabel || ''} ${t.accountPhone || ''} ${(t.matchedKeywords || []).join(' ')}`
+        .toLowerCase()
+        .includes(q);
     }
     return true;
   });
+
+  const stepCounts = {
+    unsaved: accountScopedThreads.filter((t) => resolveThreadFollowUpInfo(t).isUnsaved).length,
+    savedEnq: accountScopedThreads.filter((t) => resolveThreadFollowUpInfo(t).isSavedEnq).length,
+    step1: accountScopedThreads.filter((t) => {
+      const i = resolveThreadFollowUpInfo(t);
+      return !i.isUnsaved && i.step === 1 && t.stage !== 'converted' && t.stage !== 'closed';
+    }).length,
+    step2: accountScopedThreads.filter((t) => {
+      const i = resolveThreadFollowUpInfo(t);
+      return i.isSavedEnq && i.step === 2 && t.stage !== 'converted' && t.stage !== 'closed';
+    }).length,
+    step3: accountScopedThreads.filter((t) => {
+      const i = resolveThreadFollowUpInfo(t);
+      return i.isSavedEnq && i.step === 3 && t.stage !== 'converted' && t.stage !== 'closed';
+    }).length,
+    step4: accountScopedThreads.filter((t) => {
+      const i = resolveThreadFollowUpInfo(t);
+      return i.isSavedEnq && i.step === 4 && t.stage !== 'converted' && t.stage !== 'closed';
+    }).length,
+  };
+
+  function exportFilteredCsv() {
+    const headers = ['Name', 'Phone', 'Status', 'FollowUpStep', 'Stage', 'LastMessageIST', 'Account', 'LastMessage'];
+    const esc = (v: unknown) => {
+      const s = String(v ?? '');
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const rows = visibleThreads.map((t) => {
+      const info = resolveThreadFollowUpInfo(t);
+      return [
+        t.customerName,
+        t.phone,
+        info.isUnsaved ? 'Unsaved (Save as ENQ)' : info.isSavedEnq ? 'Saved ENQ' : 'Student',
+        `Step ${info.step}`,
+        t.stage || '',
+        formatIstDateTime(t.lastMessageAt),
+        t.accountLabel || t.accountPhone || t.accountId || 'Main',
+        t.lastText,
+      ]
+        .map(esc)
+        .join(',');
+    });
+    const csv = `\uFEFF${[headers.join(','), ...rows].join('\r\n')}\r\n`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${brand.id}-whatsapp-${threadFilter}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast({ message: `Exported ${visibleThreads.length} contacts CSV.` });
+  }
+
+  const selectedThread = visibleThreads.find((t) => t.id === selectedChatId) ?? accountScopedThreads.find((t) => t.id === selectedChatId) ?? visibleThreads[0];
+  const activeDrafts = outbox.filter((o) => o.status === 'draft' && (!selectedThread || o.chatId === selectedThread.id));
+
+  const accountOptions: { id: string; label: string; phone?: string | null; state?: string }[] =
+    accounts.length > 0
+      ? accounts.map((a) => ({ id: a.id, label: a.label, phone: a.linkedNumber || a.displayPhone, state: a.state }))
+      : [
+          {
+            id: 'default',
+            label: 'Main Number',
+            phone: session?.linkedNumber || brand.whatsapp?.linkedScannerPhone || brand.whatsapp?.displayPhone,
+            state: session?.state || brand.whatsapp?.scannerState,
+          },
+        ];
+
+  function openChatByPhoneOrId(phoneOrId: string, preferredAccId?: string) {
+    const cleanPhone = String(phoneOrId || '').replace(/\D/g, '');
+    const hit =
+      accountScopedThreads.find(
+        (t) =>
+          t.id === phoneOrId ||
+          (cleanPhone &&
+            t.phone.replace(/\D/g, '') === cleanPhone &&
+            (!preferredAccId || (t.accountId || 'default') === preferredAccId)),
+      ) ?? threads.find((t) => t.id === phoneOrId || (cleanPhone && t.phone.replace(/\D/g, '') === cleanPhone));
+    if (hit) {
+      setSelectedChatId(hit.id);
+      setTimeout(() => chatViewerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50);
+    } else {
+      showToast({ message: `Chat history for ${phoneOrId} opens as soon as synced.` });
+    }
+  }
 
   function openSettings() {
     setActiveTab('settings');
@@ -159,8 +320,9 @@ export default function WhatsAppPage() {
     if (!brand) return;
     setScanning(true);
     setScannerInfo('');
+    const targetAccountId = accountFilter === 'all' ? 'default' : accountFilter;
     try {
-      const st = await startWhatsAppCloudScanner(brand.id);
+      const st = await startWhatsAppCloudScanner(brand.id, { accountId: targetAccountId });
       setSession(st);
       setScannerQr(st.qrDataUrl || null);
       if (st.state === 'open') {
@@ -168,7 +330,7 @@ export default function WhatsAppPage() {
       } else if (st.qrDataUrl) {
         setScannerInfo('Scan this QR code with WhatsApp → Linked devices → Link a device.');
       } else {
-        const latest = await getWhatsAppScannerStatus(brand.id).catch(() => st);
+        const latest = await getWhatsAppScannerStatus(brand.id, targetAccountId).catch(() => st);
         setSession(latest);
         setScannerQr(latest.qrDataUrl || null);
         setScannerInfo(`Cloud scanner state: ${latest.state}${latest.lastError ? ` — ${latest.lastError}` : ''}`);
@@ -185,10 +347,14 @@ export default function WhatsAppPage() {
     setScanning(true);
     setScannerInfo('');
     try {
-      const saved = await syncWhatsAppScannerReport(brand.id, { sinceDays: 30, syncEnquiries });
-      setReport(saved.report);
+      const saved = await syncWhatsAppScannerReport(brand.id, {
+        sinceDays: 30,
+        syncEnquiries,
+        accountId: accountFilter,
+      });
+      if (accountFilter === 'all') setReport(saved.report);
       setScannerInfo(
-        `Built report from ${saved.report.totals.scannedChats} isolated ${brand.name} chats (${saved.report.totals.pendingCount} unanswered, ${saved.report.totals.followUpDueCount ?? 0} follow-ups due).`,
+        `Built report from ${saved.report.totals.scannedChats} ${brand.name} chats (${saved.report.totals.pendingCount} unanswered, ${saved.report.totals.followUpDueCount ?? 0} follow-ups due).`,
       );
       showToast({ message: `WhatsApp follow-up report updated (${saved.report.totals.pendingCount} pending replies).` });
     } catch (err) {
@@ -234,6 +400,443 @@ export default function WhatsAppPage() {
     }
   }
 
+  const activeQr =
+    (accountFilter !== 'all'
+      ? accounts.find((a) => a.id === accountFilter)?.qrDataUrl
+      : accounts.find((a) => a.qrDataUrl)?.qrDataUrl) ||
+    scannerQr ||
+    session?.qrDataUrl ||
+    null;
+
+  function renderWhatsAppSplitViewer(allowLiveSend: boolean) {
+    return (
+      <div ref={chatViewerRef} className="grid gap-4 lg:grid-cols-12 rounded-3xl border border-stone-200 bg-white p-4">
+        {/* Left: WhatsApp Chat List */}
+        <div className="lg:col-span-5 flex flex-col gap-3 border-b lg:border-b-0 lg:border-r border-stone-200 pb-4 lg:pb-0 lg:pr-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-extrabold text-slate-900">
+              WhatsApp Chats ({visibleThreads.length})
+            </h3>
+            <span className="text-[11px] font-semibold text-slate-500">Click any contact to open</span>
+          </div>
+          <input
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="Search contact name, phone number, or text…"
+            className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
+          />
+          <div className="flex flex-wrap gap-1.5">
+            {([
+              ['all', `All (${accountScopedThreads.length})`],
+              ['unsaved', `Unsaved · Save ENQ (${stepCounts.unsaved})`],
+              ['saved_enq', `Saved ENQ (${stepCounts.savedEnq})`],
+              ['step_1', `1 · Brochure (${stepCounts.step1})`],
+              ['step_2', `2 · 2nd Follow-Up (${stepCounts.step2})`],
+              ['step_3', `3 · 3rd Follow-Up (${stepCounts.step3})`],
+              ['step_4', `4 · Last Follow-Up (${stepCounts.step4})`],
+              ['unanswered', 'Unanswered'],
+              ['converted', 'Converted'],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setThreadFilter(key)}
+                className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                  threadFilter === key
+                    ? key === 'unsaved'
+                      ? 'bg-amber-700 text-white'
+                      : 'bg-slate-900 text-white'
+                    : 'bg-stone-100 text-slate-700 hover:bg-stone-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={exportFilteredCsv}
+              className="ml-auto inline-flex items-center gap-1 rounded-full border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-stone-50"
+              title="Download CSV for Google Contacts / Excel"
+            >
+              <Download className="h-3 w-3" /> CSV
+            </button>
+          </div>
+
+          {visibleThreads.length === 0 ? (
+            <p className="py-8 text-center text-xs text-slate-500">
+              No chats synced for this filter yet.
+            </p>
+          ) : (
+            <div className="space-y-1.5 max-h-[540px] overflow-y-auto pr-1">
+              {visibleThreads.map((t) => {
+                const active = selectedThread?.id === t.id;
+                const { primary, secondary } = formatNameAndPhone(t.customerName, t.phone);
+                const info = resolveThreadFollowUpInfo(t);
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setSelectedChatId(t.id)}
+                    className={`w-full rounded-2xl border p-3 text-left transition ${
+                      active ? 'border-[#075e54] bg-[#075e54] text-white' : 'border-stone-200 bg-stone-50/70 hover:bg-stone-100'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="truncate text-xs font-extrabold">{primary}</p>
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 text-[9px] font-extrabold ${
+                              active
+                                ? 'bg-white/20 text-white'
+                                : info.isUnsaved
+                                  ? 'bg-amber-100 text-amber-900'
+                                  : info.isSavedEnq
+                                    ? 'bg-indigo-100 text-indigo-900'
+                                    : 'bg-teal-100 text-teal-900'
+                            }`}
+                          >
+                            {info.isUnsaved ? 'Unsaved · Brochure' : info.isSavedEnq ? `ENQ · S${info.step}` : 'Student'}
+                          </span>
+                        </div>
+                        {secondary && (
+                          <p className={`text-[11px] font-semibold ${active ? 'text-emerald-100' : 'text-slate-600'}`}>
+                            {secondary}
+                          </p>
+                        )}
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <p className={`text-[10px] font-semibold ${active ? 'text-emerald-100' : 'text-slate-500'}`}>
+                          {formatIstDateTime(t.lastMessageAt)}
+                        </p>
+                        {(t.accountPhone || t.accountLabel) && (
+                          <span
+                            className={`mt-0.5 inline-block rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
+                              active ? 'bg-white/20 text-white' : 'bg-stone-200 text-slate-700'
+                            }`}
+                          >
+                            via {t.accountPhone || t.accountLabel}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between gap-2">
+                      <p className={`truncate text-xs ${active ? 'text-white/90' : 'text-slate-600'}`}>{t.lastText}</p>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {t.draftsWaiting > 0 && (
+                          <span className="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-black text-slate-950">
+                            {t.draftsWaiting} draft
+                          </span>
+                        )}
+                        {t.lastMessageBy === 'customer' && (
+                          <span className="h-2 w-2 rounded-full bg-emerald-400" title="Customer waiting" />
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Right: Authentic WhatsApp-Style Chat Thread */}
+        <div className="lg:col-span-7 flex flex-col justify-between min-h-[540px] overflow-hidden rounded-2xl border border-stone-200">
+          {!selectedThread ? (
+            <div className="p-8 my-auto">
+              <EmptyStateCard
+                icon={<MessageCircle className="h-5 w-5 text-slate-600" />}
+                title="Select a chat or phone number"
+                description="Click any contact row to view full WhatsApp-style messages with exact date & time and follow-up controls."
+              />
+            </div>
+          ) : (
+            <>
+              {/* WhatsApp Green Header */}
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-[#075e54] px-4 py-3 text-white">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-extrabold text-sm truncate">
+                      {formatNameAndPhone(selectedThread.customerName, selectedThread.phone).primary}
+                    </h3>
+                    <span className="rounded-full bg-white/15 px-2 py-0.5 text-[11px] font-bold">
+                      {selectedThread.phone}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-emerald-100">
+                    Last active: {formatIstDateTime(selectedThread.lastMessageAt)}
+                    {(selectedThread.accountPhone || selectedThread.accountLabel)
+                      ? ` · Account: ${selectedThread.accountLabel || ''} ${selectedThread.accountPhone || ''}`
+                      : ''}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {canReply && (() => {
+                    const info = resolveThreadFollowUpInfo(selectedThread);
+                    return (
+                      <>
+                        {info.isUnsaved ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void updateWhatsAppThread(brand.id, selectedThread.id, {
+                                isSavedEnq: true,
+                                followUpStep: 1,
+                                stage: 'followup_1',
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold text-slate-950 hover:bg-amber-300"
+                            title="Mark once you save this number in phonebook as ENQ"
+                          >
+                            <UserCheck className="h-3.5 w-3.5" /> Saved as ENQ?
+                          </button>
+                        ) : (
+                          <div className="flex items-center gap-1 rounded-lg bg-white/10 p-0.5">
+                            {([1, 2, 3, 4] as const).map((s) => (
+                              <button
+                                key={s}
+                                type="button"
+                                onClick={() =>
+                                  void updateWhatsAppThread(brand.id, selectedThread.id, {
+                                    followUpStep: s,
+                                    stage: `followup_${s}`,
+                                  })
+                                }
+                                className={`rounded px-2 py-0.5 text-[11px] font-extrabold ${
+                                  info.step === s ? 'bg-white text-[#075e54]' : 'text-white/85 hover:bg-white/15'
+                                }`}
+                                title={`Step ${s}`}
+                              >
+                                S{s}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        <select
+                          aria-label={`Follow-up stage for ${selectedThread.customerName}`}
+                          value={selectedThread.stage || 'unanswered'}
+                          onChange={(e) =>
+                            void updateWhatsAppThread(brand.id, selectedThread.id, {
+                              stage: e.target.value as WhatsAppFollowUpStage,
+                            })
+                          }
+                          className="rounded-lg bg-white/95 px-2 py-1 text-xs font-bold text-slate-900"
+                        >
+                          <option value="unanswered">Unanswered</option>
+                          <option value="followup_1">1 · Brochure</option>
+                          <option value="followup_2">2 · 2nd Follow-Up</option>
+                          <option value="followup_3">3 · 3rd Follow-Up</option>
+                          <option value="followup_4">4 · Last Follow-Up</option>
+                          <option value="quoted">Quoted</option>
+                          <option value="follow_up_due">Follow-Up Due</option>
+                          <option value="student_active">Student / Customer</option>
+                          <option value="converted">Converted</option>
+                          <option value="closed">Closed</option>
+                        </select>
+                      </>
+                    );
+                  })()}
+                  {canReply && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void markWhatsAppDone(brand.id, selectedThread.id, selectedThread.status === 'done' ? 'open' : 'done')
+                      }
+                      className="rounded-lg bg-white/15 px-2.5 py-1 text-xs font-bold text-white hover:bg-white/25"
+                    >
+                      {selectedThread.status === 'done' ? 'Reopen' : 'Mark Done'}
+                    </button>
+                  )}
+                  {canManage && (
+                    <button
+                      type="button"
+                      onClick={() => void clearWhatsAppData(brand.id, selectedThread.id)}
+                      className="rounded-lg bg-rose-600/90 px-2.5 py-1 text-xs font-bold text-white hover:bg-rose-700"
+                    >
+                      Delete
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* WhatsApp Warm Chat Canvas */}
+              <div className="flex-1 space-y-2.5 bg-[#efeae2] p-4 max-h-[380px] overflow-y-auto">
+                {messages.length === 0 ? (
+                  <div className="mx-auto max-w-md rounded-xl bg-white/95 px-4 py-3 text-center text-xs text-slate-700 shadow-xs">
+                    <p className="font-bold text-slate-900">Latest Preview ({formatIstDateTime(selectedThread.lastMessageAt)})</p>
+                    <p className="mt-1">{selectedThread.lastText}</p>
+                  </div>
+                ) : (
+                  messages.map((m) => {
+                    const isCust = m.by === 'customer';
+                    return (
+                      <div key={m.id} className={`flex ${isCust ? 'justify-start' : 'justify-end'}`}>
+                        <div
+                          className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-xs shadow-xs ${
+                            isCust
+                              ? 'rounded-tl-none bg-white text-slate-900'
+                              : m.by === 'ai'
+                                ? 'rounded-tr-none bg-[#d9fdd3] text-slate-900 border border-teal-300'
+                                : 'rounded-tr-none bg-[#d9fdd3] text-slate-900'
+                          }`}
+                        >
+                          <p className="text-[10px] font-bold text-slate-500">
+                            {isCust
+                              ? `${selectedThread.customerName} (${selectedThread.phone})`
+                              : m.by === 'ai'
+                                ? 'AI Chatbot'
+                                : 'Staff'}
+                          </p>
+                          <p className="mt-0.5 whitespace-pre-wrap leading-relaxed text-[13px]">{m.text}</p>
+                          <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-slate-500">
+                            <span>{formatIstDateTime(m.ts)}</span>
+                            {!isCust && <CheckCheck className="h-3.5 w-3.5 text-sky-600" />}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Pending AI Drafts */}
+              {activeDrafts.length > 0 && (
+                <div className="space-y-2 border-t border-amber-200 bg-amber-50 p-3">
+                  <p className="text-xs font-extrabold text-amber-950">Pending Chatbot Drafts (needs staff approval)</p>
+                  {activeDrafts.map((d) => {
+                    const val = draftEdits[d.id] ?? d.text;
+                    return (
+                      <div key={d.id} className="space-y-2 rounded-xl bg-white p-2.5 border border-amber-200">
+                        {d.aiReason && <p className="text-[11px] font-semibold text-amber-800">{d.aiReason}</p>}
+                        <textarea
+                          rows={2}
+                          value={val}
+                          onChange={(e) => setDraftEdits((prev) => ({ ...prev, [d.id]: e.target.value }))}
+                          className="w-full rounded-lg border border-stone-300 p-2 text-xs"
+                        />
+                        {canReply && (
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              disabled={busyAction}
+                              onClick={() => void approveWhatsAppDraft(brand.id, d.id, val)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
+                            >
+                              <Send className="h-3 w-3" /> Approve &amp; Send
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction}
+                              onClick={() => void discardWhatsAppDraft(brand.id, d.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-stone-50"
+                            >
+                              <X className="h-3 w-3" /> Discard
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Footer: Suggested 4-Step Follow-Up Template + Live Send (Cloud API) or Copy Actions (Scanner) */}
+              {(() => {
+                const stepSuggestion = suggestedFollowUpMessageForThread(
+                  brand.name,
+                  brand.website,
+                  brand.whatsapp,
+                  selectedThread,
+                );
+                const info = resolveThreadFollowUpInfo(selectedThread);
+                const nextStep = Math.min(4, stepSuggestion.step + 1) as WhatsAppFollowUpStep;
+                return (
+                  <div className="border-t border-stone-200 bg-[#f0f2f5] p-3 space-y-2.5">
+                    <div className="rounded-xl border border-teal-200 bg-white p-2.5 text-xs space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-extrabold text-[#075e54]">
+                          {info.isUnsaved ? 'Unsaved Number → Step 1: Send Address & Brochure Only' : stepSuggestion.stepLabel}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard.writeText(selectedThread.phone);
+                              showToast({ message: `Copied ${selectedThread.phone}` });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-800 hover:bg-stone-50"
+                          >
+                            <Copy className="h-3 w-3" /> Copy Number
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard.writeText(stepSuggestion.text);
+                              showToast({ message: `Copied ${stepSuggestion.stepLabel}` });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#075e54] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-900"
+                          >
+                            <Copy className="h-3 w-3" /> {info.isUnsaved ? 'Copy Address & Brochure' : 'Copy Follow-Up'}
+                          </button>
+                          {!info.isUnsaved && canReply && stepSuggestion.step < 4 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard.writeText(stepSuggestion.text);
+                                void updateWhatsAppThread(brand.id, selectedThread.id, {
+                                  followUpStep: nextStep,
+                                  stage: `followup_${nextStep}`,
+                                });
+                                showToast({ message: `Copied & moved ${selectedThread.customerName} to Step ${nextStep}` });
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-slate-800"
+                            >
+                              Copy &amp; Next (S{nextStep})
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-slate-700 leading-relaxed">{stepSuggestion.text}</p>
+                    </div>
+
+                    {allowLiveSend && canReply ? (
+                      <form onSubmit={handleSendCloudReply} className="flex gap-2">
+                        <input
+                          value={replyText}
+                          onChange={(e) => setReplyText(e.target.value)}
+                          placeholder="Type or insert step follow-up to send via WhatsApp Cloud API…"
+                          className="flex-1 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setReplyText(stepSuggestion.text)}
+                          className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-stone-50"
+                        >
+                          Use Step {stepSuggestion.step}
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={busyAction || !replyText.trim()}
+                          className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#075e54] px-4 py-2 text-sm font-bold text-white hover:bg-emerald-900 disabled:opacity-50"
+                        >
+                          <Send className="h-4 w-4" /> Send
+                        </button>
+                      </form>
+                    ) : (
+                      <p className="text-[11px] text-slate-600">
+                        QR Scanner is read-only — copy the number / message above and send directly from WhatsApp on your linked phone.
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-stone-200 pb-6">
@@ -261,7 +864,7 @@ export default function WhatsAppPage() {
             <p className="mt-0.5 text-sm text-slate-600">
               {mode === 'cloud_api'
                 ? 'Live Meta Cloud API inbox, AI-draft approvals, and safe auto-replies backed by your Fact Sheet.'
-                : 'Read-only chat scanner builds Work Done, Pending Work, What To Do, and What To Reply without auto-sending.'}
+                : 'Read-only multi-number chat scanner isolated per brand — click any contact to read WhatsApp chats & copy follow-ups.'}
             </p>
           </div>
         </div>
@@ -286,8 +889,8 @@ export default function WhatsAppPage() {
               <h2 className="text-lg font-extrabold">1. QR Scanner (No Cloud API Needed)</h2>
             </div>
             <p className="text-sm text-slate-600">
-              Link an existing WhatsApp Business number locally over QR, retrieve chats read-only, filter personal contacts,
-              and generate <strong>Work Done</strong>, <strong>Pending Work</strong>, <strong>What To Do</strong>, and{' '}
+              Link one or more existing WhatsApp Business numbers over QR, keep personal contacts filtered, and build{' '}
+              <strong>Work Done</strong>, <strong>Pending Work</strong>, <strong>What To Do</strong>, and{' '}
               <strong>What To Reply</strong> reports.
             </p>
             <button
@@ -323,7 +926,52 @@ export default function WhatsAppPage() {
         </div>
       )}
 
-      {/* Mode 1: QR Scanner (Read-Only Report) */}
+      {/* Per-Number Filter Bar (shown whenever brand has WhatsApp configured) */}
+      {mode !== 'none' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-stone-200 bg-white px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 font-bold text-slate-700 mr-1">
+              <Phone className="h-3.5 w-3.5 text-teal-700" /> Filter Number:
+            </span>
+            <button
+              type="button"
+              onClick={() => setAccountFilter('all')}
+              className={`rounded-full px-3 py-1 font-bold ${
+                accountFilter === 'all' ? 'bg-slate-900 text-white' : 'bg-stone-100 text-slate-700 hover:bg-stone-200'
+              }`}
+            >
+              All Numbers (Mix All Chats · {threads.length})
+            </button>
+            {accountOptions.map((acc) => {
+              const count = threads.filter((t) => (t.accountId || 'default') === acc.id).length;
+              return (
+                <button
+                  key={acc.id}
+                  type="button"
+                  onClick={() => setAccountFilter(acc.id)}
+                  className={`rounded-full px-3 py-1 font-bold ${
+                    accountFilter === acc.id ? 'bg-teal-800 text-white' : 'bg-stone-100 text-slate-700 hover:bg-stone-200'
+                  }`}
+                >
+                  {acc.label}
+                  {acc.phone ? ` (${acc.phone})` : ''} · {count}
+                </button>
+              );
+            })}
+          </div>
+          {canManage && (
+            <button
+              type="button"
+              onClick={openSettings}
+              className="text-xs font-bold text-teal-800 hover:underline"
+            >
+              + Add / Manage Numbers
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Mode 1: QR Scanner (Read-Only Report + WhatsApp Chat View) */}
       {mode === 'scanner_readonly' && (
         <div className="space-y-6">
           <div className="rounded-3xl border border-stone-200 bg-white p-5 space-y-4">
@@ -371,7 +1019,7 @@ export default function WhatsAppPage() {
                 >
                   Paste Chats JSON
                 </button>
-                {report && canManage && (
+                {displayedReport && canManage && (
                   <button
                     type="button"
                     onClick={() => void clearWhatsAppData(brand.id)}
@@ -384,12 +1032,12 @@ export default function WhatsAppPage() {
             </div>
 
             {scannerInfo && <p className="rounded-xl bg-sky-50 px-3.5 py-2 text-xs font-semibold text-sky-950">{scannerInfo}</p>}
-            {scannerQr && (
+            {activeQr && (
               <div className="flex items-center gap-4 rounded-2xl border border-sky-200 bg-sky-50/40 p-4">
-                <img src={scannerQr} alt="WhatsApp Web QR" className="h-36 w-36 rounded-xl border border-stone-200 bg-white" />
+                <img src={activeQr} alt="WhatsApp Web QR" className="h-36 w-36 rounded-xl border border-stone-200 bg-white" />
                 <div className="text-xs text-slate-700 space-y-1">
                   <p className="font-extrabold text-slate-900">Link your WhatsApp mobile app</p>
-                  <p>Open WhatsApp on phone → Linked devices → Link a device → point camera at this QR, then click Scan Chats.</p>
+                  <p>Open WhatsApp on phone → Linked devices → Link a device → point camera at this QR, then click Sync Chats.</p>
                 </div>
               </div>
             )}
@@ -418,50 +1066,172 @@ export default function WhatsAppPage() {
             )}
           </div>
 
-          {!report ? (
+          {accountScopedThreads.length > 0 && renderWhatsAppSplitViewer(false)}
+
+          {!displayedReport ? (
             <EmptyStateCard
               icon={<ClipboardList className="h-5 w-5 text-slate-600" />}
               title="No scanner report yet"
-              description="Click Scan Chats & Refresh Report (or paste chats JSON) to build your Work Done, Pending Work, What To Do, and What To Reply breakdown."
+              description="Click Sync Chats & Refresh Report (or paste chats JSON) to build your Work Done, Pending Work, What To Do, and What To Reply breakdown."
             />
           ) : (
             <div className="space-y-5">
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
                 {[
-                  ['Scanned Chats', report.totals.scannedChats],
-                  ['Personal Filtered', report.totals.filteredPersonal],
-                  ['Enquiries', report.totals.enquiryCount],
-                  ['Work Done', report.totals.workDoneCount],
-                  ['Pending Replies', report.totals.pendingCount],
-                  ['Follow-Ups Due', report.totals.followUpDueCount ?? report.followUpsDue?.length ?? 0],
+                  ['Scanned Chats', displayedReport.totals.scannedChats],
+                  ['Personal Filtered', displayedReport.totals.filteredPersonal],
+                  ['Enquiries', displayedReport.totals.enquiryCount],
+                  ['Work Done', displayedReport.totals.workDoneCount],
+                  ['Pending Replies', displayedReport.totals.pendingCount],
+                  ['Follow-Ups Due', displayedReport.totals.followUpDueCount ?? displayedReport.followUpsDue?.length ?? 0],
                 ].map(([label, val]) => (
                   <div key={String(label)} className="rounded-2xl border border-stone-200 bg-white p-4">
-                    <p className="text-xs font-bold text-slate-500">{label}</p>
-                    <p className="mt-1 text-2xl font-black text-slate-900">{val}</p>
+                    <p className="text-xs font-semibold text-slate-500">{label}</p>
+                    <p className="mt-1 text-2xl font-extrabold text-slate-900">{val}</p>
                   </div>
                 ))}
               </div>
+
+              {/* Advanced Pre-Aggregated Analytics (DB-cached funnel, SLA speed, course demand, ads & multi-number breakdown) */}
+              {displayedReport.funnel && (
+                <div className="rounded-3xl border border-stone-200 bg-white p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-slate-900">
+                      <BarChart3 className="h-5 w-5 text-teal-700" />
+                      <h3 className="font-extrabold">Advanced Admissions Funnel &amp; Response Analytics (Stored in DB)</h3>
+                    </div>
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      Reply Rate: {displayedReport.funnel.repliedRatePct}% · Avg First Response:{' '}
+                      {displayedReport.sla?.avgFirstResponseMinutes ?? '—'} min · &le;1h SLA:{' '}
+                      {displayedReport.sla?.sameHourReplyPct ?? 0}%
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-6 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setThreadFilter('unsaved')}
+                      className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3 text-left hover:bg-amber-50"
+                    >
+                      <p className="font-semibold text-amber-900">Unsaved · Save ENQ</p>
+                      <p className="mt-0.5 text-xl font-black text-amber-950">{displayedReport.funnel.unsavedCount}</p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setThreadFilter('step_1')}
+                      className="rounded-2xl border border-stone-200 bg-stone-50 p-3 text-left hover:bg-stone-100"
+                    >
+                      <p className="font-semibold text-slate-600">Step 1 · Brochure</p>
+                      <p className="mt-0.5 text-xl font-black text-slate-900">{displayedReport.funnel.steps.step1}</p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setThreadFilter('step_2')}
+                      className="rounded-2xl border border-stone-200 bg-stone-50 p-3 text-left hover:bg-stone-100"
+                    >
+                      <p className="font-semibold text-slate-600">Step 2 · 2nd F-Up</p>
+                      <p className="mt-0.5 text-xl font-black text-slate-900">{displayedReport.funnel.steps.step2}</p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setThreadFilter('step_3')}
+                      className="rounded-2xl border border-stone-200 bg-stone-50 p-3 text-left hover:bg-stone-100"
+                    >
+                      <p className="font-semibold text-slate-600">Step 3 · 3rd F-Up</p>
+                      <p className="mt-0.5 text-xl font-black text-slate-900">{displayedReport.funnel.steps.step3}</p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setThreadFilter('step_4')}
+                      className="rounded-2xl border border-stone-200 bg-stone-50 p-3 text-left hover:bg-stone-100"
+                    >
+                      <p className="font-semibold text-slate-600">Step 4 · Last F-Up</p>
+                      <p className="mt-0.5 text-xl font-black text-slate-900">{displayedReport.funnel.steps.step4}</p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setThreadFilter('converted')}
+                      className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3 text-left hover:bg-emerald-50"
+                    >
+                      <p className="font-semibold text-emerald-900">Converted</p>
+                      <p className="mt-0.5 text-xl font-black text-emerald-950">{displayedReport.funnel.convertedCount}</p>
+                    </button>
+                  </div>
+
+                  <div className="grid gap-4 md:grid-cols-3 text-xs">
+                    <div className="rounded-2xl border border-stone-200 bg-stone-50/50 p-3.5 space-y-1.5">
+                      <p className="font-extrabold text-slate-900">Top Course / Topic Demand</p>
+                      {(displayedReport.breakdowns?.byTopic?.length ?? 0) === 0 ? (
+                        <p className="text-slate-500">Sync chats to auto-detect Python, AI, Data, Tally topics.</p>
+                      ) : (
+                        <ul className="space-y-1">
+                          {displayedReport.breakdowns!.byTopic.slice(0, 5).map((tp) => (
+                            <li key={tp.topic} className="flex justify-between">
+                              <span className="font-semibold text-slate-800">{tp.topic}</span>
+                              <span className="text-slate-600">{tp.count} ({tp.unanswered} open)</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                    <div className="rounded-2xl border border-stone-200 bg-stone-50/50 p-3.5 space-y-1.5">
+                      <p className="font-extrabold text-slate-900">Waiting SLA Buckets</p>
+                      <ul className="space-y-1 text-slate-700">
+                        <li className="flex justify-between"><span className="text-rose-700 font-bold">&gt;24h Urgent</span><span>{displayedReport.funnel.urgent24hCount}</span></li>
+                        <li className="flex justify-between"><span className="text-amber-800 font-bold">2–24h Waiting</span><span>{displayedReport.funnel.waiting2to24hCount}</span></li>
+                        <li className="flex justify-between"><span className="text-emerald-800 font-bold">&lt;2h Fresh</span><span>{displayedReport.funnel.freshUnder2hCount}</span></li>
+                      </ul>
+                    </div>
+                    <div className="rounded-2xl border border-stone-200 bg-stone-50/50 p-3.5 space-y-1.5">
+                      <p className="font-extrabold text-slate-900">Per-Number &amp; Ad Leads</p>
+                      <ul className="space-y-1 text-slate-700">
+                        {(displayedReport.breakdowns?.byAccount ?? []).slice(0, 4).map((a) => (
+                          <li key={a.accountId} className="flex justify-between">
+                            <span className="font-semibold">{a.label}</span>
+                            <span>{a.total} ({a.unsaved} unsaved)</span>
+                          </li>
+                        ))}
+                        {(displayedReport.breakdowns?.byAd ?? []).slice(0, 2).map((ad) => (
+                          <li key={ad.adTitle} className="flex justify-between text-[11px] text-teal-800">
+                            <span className="truncate">Ad: {ad.adTitle}</span>
+                            <span>{ad.count}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="grid gap-5 lg:grid-cols-2">
                 {/* Work Done */}
                 <div className="rounded-3xl border border-stone-200 bg-white p-5 space-y-3">
                   <div className="flex items-center gap-2 text-emerald-800">
                     <CheckCircle2 className="h-5 w-5" />
-                    <h3 className="font-extrabold">Work Done ({report.workDone.length})</h3>
+                    <h3 className="font-extrabold">Work Done ({displayedReport.workDone.length})</h3>
                   </div>
-                  {report.workDone.length === 0 ? (
+                  {displayedReport.workDone.length === 0 ? (
                     <p className="text-xs text-slate-500">No replied/completed threads in this scan.</p>
                   ) : (
                     <ul className="space-y-2.5">
-                      {report.workDone.map((w, i) => (
-                        <li key={`${w.phone}-${i}`} className="rounded-2xl border border-emerald-100 bg-emerald-50/40 p-3 text-xs">
-                          <div className="flex justify-between font-bold text-slate-900">
-                            <span>{w.name} ({w.phone})</span>
-                            <span className="text-slate-500">{w.lastMessageAt.slice(0, 16)}</span>
-                          </div>
-                          <p className="mt-1 text-slate-700">{w.summary}</p>
-                        </li>
-                      ))}
+                      {displayedReport.workDone.map((w, i) => {
+                        const { primary, secondary } = formatNameAndPhone(w.name, w.phone);
+                        return (
+                          <li key={`${w.phone}-${i}`}>
+                            <button
+                              type="button"
+                              onClick={() => openChatByPhoneOrId(w.phone, w.accountId)}
+                              className="w-full rounded-2xl border border-emerald-100 bg-emerald-50/40 p-3 text-left text-xs hover:bg-emerald-50"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-slate-900">
+                                <span>{secondary ? `${primary} (${secondary})` : primary}</span>
+                                <span className="text-[11px] font-semibold text-slate-500">{formatIstDateTime(w.lastMessageAt)}</span>
+                              </div>
+                              <p className="mt-1 text-slate-700">{w.summary}</p>
+                            </button>
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </div>
@@ -470,27 +1240,39 @@ export default function WhatsAppPage() {
                 <div className="rounded-3xl border border-stone-200 bg-white p-5 space-y-3">
                   <div className="flex items-center gap-2 text-amber-800">
                     <Clock className="h-5 w-5" />
-                    <h3 className="font-extrabold">Pending Work ({report.pendingWork.length})</h3>
+                    <h3 className="font-extrabold">Pending Work ({displayedReport.pendingWork.length})</h3>
                   </div>
-                  {report.pendingWork.length === 0 ? (
+                  {displayedReport.pendingWork.length === 0 ? (
                     <p className="text-xs text-slate-500">All scanned customer chats have already been answered.</p>
                   ) : (
                     <ul className="space-y-2.5">
-                      {report.pendingWork.map((p, i) => (
-                        <li key={`${p.phone}-${i}`} className="rounded-2xl border border-amber-200 bg-amber-50/40 p-3 text-xs">
-                          <div className="flex items-center justify-between gap-2 font-bold text-slate-900">
-                            <span>{p.name} ({p.phone})</span>
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] uppercase ${
-                                p.priority === 'high' ? 'bg-rose-100 text-rose-800' : 'bg-stone-200 text-slate-700'
-                              }`}
+                      {displayedReport.pendingWork.map((p, i) => {
+                        const { primary, secondary } = formatNameAndPhone(p.name, p.phone);
+                        return (
+                          <li key={`${p.phone}-${i}`}>
+                            <button
+                              type="button"
+                              onClick={() => openChatByPhoneOrId(p.phone, p.accountId)}
+                              className="w-full rounded-2xl border border-amber-200 bg-amber-50/40 p-3 text-left text-xs hover:bg-amber-50"
                             >
-                              {p.priority} · {p.label}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-slate-700">&ldquo;{p.customerMessage}&rdquo;</p>
-                        </li>
-                      ))}
+                              <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-slate-900">
+                                <span>{secondary ? `${primary} (${secondary})` : primary}</span>
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[11px] font-semibold text-slate-500">{formatIstDateTime(p.waitingSince)}</span>
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 text-[10px] uppercase ${
+                                      p.priority === 'high' ? 'bg-rose-100 text-rose-800' : 'bg-stone-200 text-slate-700'
+                                    }`}
+                                  >
+                                    {p.priority} · {p.label}
+                                  </span>
+                                </div>
+                              </div>
+                              <p className="mt-1 text-slate-700">&ldquo;{p.customerMessage}&rdquo;</p>
+                            </button>
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </div>
@@ -499,12 +1281,23 @@ export default function WhatsAppPage() {
                 <div className="rounded-3xl border border-stone-200 bg-white p-5 space-y-3">
                   <div className="flex items-center gap-2 text-slate-900">
                     <ClipboardList className="h-5 w-5 text-teal-700" />
-                    <h3 className="font-extrabold">What To Do ({report.whatToDo.length})</h3>
+                    <h3 className="font-extrabold">What To Do ({displayedReport.whatToDo.length})</h3>
                   </div>
                   <ul className="space-y-2.5">
-                    {report.whatToDo.map((t, i) => (
+                    {displayedReport.whatToDo.map((t, i) => (
                       <li key={i} className="rounded-2xl border border-stone-200 bg-stone-50/70 p-3 text-xs">
-                        <p className="font-extrabold text-slate-900">{t.title}</p>
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-extrabold text-slate-900">{t.title}</p>
+                          {t.phone && (
+                            <button
+                              type="button"
+                              onClick={() => openChatByPhoneOrId(t.phone!, t.accountId)}
+                              className="text-[11px] font-bold text-teal-800 hover:underline"
+                            >
+                              Open Chat →
+                            </button>
+                          )}
+                        </div>
                         <p className="mt-1 text-slate-600">{t.detail}</p>
                       </li>
                     ))}
@@ -515,101 +1308,84 @@ export default function WhatsAppPage() {
                 <div className="rounded-3xl border border-stone-200 bg-white p-5 space-y-3">
                   <div className="flex items-center gap-2 text-teal-800">
                     <Sparkles className="h-5 w-5" />
-                    <h3 className="font-extrabold">What To Reply ({report.suggestedReplies.length})</h3>
+                    <h3 className="font-extrabold">What To Reply ({displayedReport.suggestedReplies.length})</h3>
                   </div>
-                  {report.suggestedReplies.length === 0 ? (
+                  {displayedReport.suggestedReplies.length === 0 ? (
                     <p className="text-xs text-slate-500">No reply drafts needed right now.</p>
                   ) : (
                     <div className="space-y-3">
-                      {report.suggestedReplies.map((r, i) => (
-                        <div key={`${r.phone}-${i}`} className="rounded-2xl border border-teal-200 bg-teal-50/30 p-3.5 text-xs space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-extrabold text-slate-900">{r.name} ({r.phone})</span>
-                            {r.needsHumanCheck && (
-                              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
-                                Check fee/details before sending
-                              </span>
-                            )}
+                      {displayedReport.suggestedReplies.map((r, i) => {
+                        const { primary, secondary } = formatNameAndPhone(r.name, r.phone);
+                        return (
+                          <div key={`${r.phone}-${i}`} className="rounded-2xl border border-teal-200 bg-teal-50/30 p-3.5 text-xs space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => openChatByPhoneOrId(r.phone, r.accountId)}
+                                className="font-extrabold text-slate-900 hover:underline text-left"
+                              >
+                                {secondary ? `${primary} (${secondary})` : primary}
+                              </button>
+                              <div className="flex items-center gap-2">
+                                {r.lastMessageAt && (
+                                  <span className="text-[11px] text-slate-500">{formatIstDateTime(r.lastMessageAt)}</span>
+                                )}
+                                {r.needsHumanCheck && (
+                                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                                    Check fee/details before sending
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <p className="text-slate-500 italic">&ldquo;{r.customerMessage}&rdquo;</p>
+                            <p className="rounded-xl border border-teal-100 bg-white p-2.5 font-medium text-slate-900">{r.draftReply}</p>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] text-slate-500">{r.reason}</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard.writeText(r.draftReply);
+                                  setCopiedPhone(r.phone);
+                                  setTimeout(() => setCopiedPhone(''), 1800);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+                              >
+                                {copiedPhone === r.phone ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                                {copiedPhone === r.phone ? 'Copied' : 'Copy Reply'}
+                              </button>
+                            </div>
                           </div>
-                          <p className="text-slate-500 italic">&ldquo;{r.customerMessage}&rdquo;</p>
-                          <p className="rounded-xl border border-teal-100 bg-white p-2.5 font-medium text-slate-900">{r.draftReply}</p>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] text-slate-500">{r.reason}</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void navigator.clipboard.writeText(r.draftReply);
-                                setCopiedPhone(r.phone);
-                                setTimeout(() => setCopiedPhone(''), 1800);
-                              }}
-                              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
-                            >
-                              {copiedPhone === r.phone ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                              {copiedPhone === r.phone ? 'Copied' : 'Copy Reply'}
-                            </button>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
               </div>
 
-              {(report.followUpsDue?.length ?? 0) > 0 && (
+              {(displayedReport.followUpsDue?.length ?? 0) > 0 && (
                 <div className="rounded-3xl border border-amber-200 bg-white p-5 space-y-3">
                   <div className="flex items-center gap-2 text-amber-900">
                     <Clock className="h-5 w-5" />
-                    <h3 className="font-extrabold">Follow-Ups Due (24h+ Since Last Staff Reply · {report.followUpsDue!.length})</h3>
+                    <h3 className="font-extrabold">Follow-Ups Due (24h+ Since Last Staff Reply · {displayedReport.followUpsDue!.length})</h3>
                   </div>
                   <div className="grid gap-3 md:grid-cols-2">
-                    {report.followUpsDue!.map((f, i) => (
-                      <div key={`${f.phone}-${i}`} className="rounded-2xl border border-amber-200 bg-amber-50/40 p-3 text-xs space-y-1">
-                        <div className="flex justify-between font-bold text-slate-900">
-                          <span>{f.name} ({f.phone})</span>
-                          <span className="text-slate-500">{f.waitingSince.slice(0, 10)}</span>
-                        </div>
-                        <p className="text-slate-600">{f.customerMessage}</p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {threads.length > 0 && (
-                <div className="rounded-3xl border border-stone-200 bg-white p-5 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="font-extrabold text-slate-900">
-                      Isolated Brand Chats ({threads.length} saved in <code>brands/{brand.id}/waChats</code>)
-                    </h3>
-                  </div>
-                  <div className="divide-y divide-stone-100">
-                    {threads.slice(0, 20).map((t) => (
-                      <div key={t.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
-                        <div className="min-w-0">
-                          <p className="font-bold text-slate-900">
-                            {t.customerName} <span className="font-normal text-slate-500">({t.phone})</span>
-                          </p>
-                          <p className="truncate text-slate-600 max-w-xl">{t.lastText}</p>
-                        </div>
-                        {canReply && (
-                          <select
-                            aria-label={`Follow-up stage for ${t.customerName}`}
-                            value={t.stage || 'unanswered'}
-                            onChange={(e) =>
-                              void updateWhatsAppThread(brand.id, t.id, { stage: e.target.value as WhatsAppFollowUpStage })
-                            }
-                            className="rounded-xl border border-stone-300 bg-stone-50 px-2.5 py-1.5 text-xs font-bold text-slate-800"
-                          >
-                            <option value="unanswered">Unanswered</option>
-                            <option value="quoted">Quoted</option>
-                            <option value="follow_up_due">Follow-Up Due</option>
-                            <option value="student_active">Student / Customer</option>
-                            <option value="converted">Converted</option>
-                            <option value="closed">Closed</option>
-                          </select>
-                        )}
-                      </div>
-                    ))}
+                    {displayedReport.followUpsDue!.map((f, i) => {
+                      const { primary, secondary } = formatNameAndPhone(f.name, f.phone);
+                      return (
+                        <button
+                          key={`${f.phone}-${i}`}
+                          type="button"
+                          onClick={() => openChatByPhoneOrId(f.phone, f.accountId)}
+                          className="rounded-2xl border border-amber-200 bg-amber-50/40 p-3 text-left text-xs space-y-1 hover:bg-amber-50"
+                        >
+                          <div className="flex flex-wrap justify-between gap-2 font-bold text-slate-900">
+                            <span>{secondary ? `${primary} (${secondary})` : primary}</span>
+                            <span className="text-slate-500">{formatIstDateTime(f.waitingSince)}</span>
+                          </div>
+                          <p className="text-slate-600">{f.customerMessage}</p>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -619,197 +1395,7 @@ export default function WhatsAppPage() {
       )}
 
       {/* Mode 2: Official WhatsApp Cloud API Inbox & Chatbot */}
-      {mode === 'cloud_api' && (
-        <div className="grid gap-5 lg:grid-cols-12">
-          {/* Left Thread List */}
-          <div className="lg:col-span-4 rounded-3xl border border-stone-200 bg-white p-4 space-y-3">
-            <input
-              value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
-              placeholder="Search name, phone, or message…"
-              className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs"
-            />
-            <div className="flex flex-wrap gap-1.5">
-              {(['all', 'drafts', 'open', 'done'] as const).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  onClick={() => setThreadFilter(f)}
-                  className={`rounded-full px-3 py-1 text-xs font-bold capitalize ${
-                    threadFilter === f ? 'bg-slate-900 text-white' : 'bg-stone-100 text-slate-700 hover:bg-stone-200'
-                  }`}
-                >
-                  {f === 'drafts' ? `Drafts (${outbox.filter((o) => o.status === 'draft').length})` : f}
-                </button>
-              ))}
-            </div>
-
-            {visibleThreads.length === 0 ? (
-              <p className="py-6 text-center text-xs text-slate-500">
-                No WhatsApp Cloud API messages yet. Incoming Meta webhook messages will appear here live.
-              </p>
-            ) : (
-              <div className="space-y-1.5 max-h-[540px] overflow-y-auto">
-                {visibleThreads.map((t) => {
-                  const active = selectedThread?.id === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => setSelectedChatId(t.id)}
-                      className={`w-full rounded-2xl border p-3 text-left transition ${
-                        active ? 'border-slate-900 bg-slate-900 text-white' : 'border-stone-200 bg-stone-50/70 hover:bg-stone-100'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 text-xs font-extrabold">
-                        <span className="truncate">{t.customerName || t.phone}</span>
-                        <div className="flex items-center gap-1">
-                          {t.draftsWaiting > 0 && (
-                            <span className="rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-black text-slate-950">
-                              {t.draftsWaiting} draft
-                            </span>
-                          )}
-                          {t.unread > 0 && <span className="h-2 w-2 rounded-full bg-emerald-400" />}
-                        </div>
-                      </div>
-                      <p className={`mt-1 truncate text-xs ${active ? 'text-slate-300' : 'text-slate-600'}`}>{t.lastText}</p>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Right Thread Detail + AI Drafts + Live Send */}
-          <div className="lg:col-span-8 rounded-3xl border border-stone-200 bg-white p-5 flex flex-col justify-between min-h-[560px]">
-            {!selectedThread ? (
-              <EmptyStateCard
-                icon={<MessageCircle className="h-5 w-5 text-slate-600" />}
-                title="Select or wait for a customer chat"
-                description="Your Cloud API chatbot responds automatically to safe general queries and holds fee/discount answers here as staff drafts."
-              />
-            ) : (
-              <>
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 pb-3">
-                    <div>
-                      <h3 className="font-extrabold text-slate-900">{selectedThread.customerName}</h3>
-                      <p className="text-xs text-slate-500">{selectedThread.phone}</p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {canReply && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void markWhatsAppDone(brand.id, selectedThread.id, selectedThread.status === 'done' ? 'open' : 'done')
-                          }
-                          className="rounded-xl border border-stone-300 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-stone-50"
-                        >
-                          {selectedThread.status === 'done' ? 'Reopen' : 'Mark Done'}
-                        </button>
-                      )}
-                      {canManage && (
-                        <button
-                          type="button"
-                          onClick={() => void clearWhatsAppData(brand.id, selectedThread.id)}
-                          className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-100"
-                        >
-                          Delete Chat
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Message Bubbles */}
-                  <div className="space-y-2.5 max-h-[320px] overflow-y-auto pr-1">
-                    {messages.map((m) => {
-                      const isCust = m.by === 'customer';
-                      return (
-                        <div key={m.id} className={`flex ${isCust ? 'justify-start' : 'justify-end'}`}>
-                          <div
-                            className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-xs space-y-1 ${
-                              isCust
-                                ? 'bg-stone-100 text-slate-900'
-                                : m.by === 'ai'
-                                  ? 'bg-teal-900 text-white'
-                                  : 'bg-slate-900 text-white'
-                            }`}
-                          >
-                            <p className="text-[10px] font-bold opacity-75">
-                              {isCust ? selectedThread.customerName : m.by === 'ai' ? 'AI Chatbot' : 'Staff'} · {m.ts.slice(11, 16)}
-                            </p>
-                            <p className="whitespace-pre-wrap">{m.text}</p>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Pending AI Drafts */}
-                  {activeDrafts.length > 0 && (
-                    <div className="space-y-2.5 rounded-2xl border border-amber-200 bg-amber-50/60 p-4">
-                      <p className="text-xs font-extrabold text-amber-950">Pending Chatbot Drafts (needs staff approval)</p>
-                      {activeDrafts.map((d) => {
-                        const val = draftEdits[d.id] ?? d.text;
-                        return (
-                          <div key={d.id} className="space-y-2 rounded-xl bg-white p-3 border border-amber-200">
-                            {d.aiReason && <p className="text-[11px] font-semibold text-amber-800">{d.aiReason}</p>}
-                            <textarea
-                              rows={2}
-                              value={val}
-                              onChange={(e) => setDraftEdits((prev) => ({ ...prev, [d.id]: e.target.value }))}
-                              className="w-full rounded-lg border border-stone-300 p-2 text-xs"
-                            />
-                            {canReply && (
-                              <div className="flex gap-2">
-                                <button
-                                  type="button"
-                                  disabled={busyAction}
-                                  onClick={() => void approveWhatsAppDraft(brand.id, d.id, val)}
-                                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
-                                >
-                                  <Send className="h-3 w-3" /> Approve &amp; Send
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={busyAction}
-                                  onClick={() => void discardWhatsAppDraft(brand.id, d.id)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-stone-50"
-                                >
-                                  <X className="h-3 w-3" /> Discard
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {/* Live Reply Composer */}
-                {canReply && (
-                  <form onSubmit={handleSendCloudReply} className="mt-4 flex gap-2 border-t border-stone-200 pt-3">
-                    <input
-                      value={replyText}
-                      onChange={(e) => setReplyText(e.target.value)}
-                      placeholder="Write a reply to send via WhatsApp Cloud API…"
-                      className="flex-1 rounded-xl border border-stone-300 px-3.5 py-2 text-sm"
-                    />
-                    <button
-                      type="submit"
-                      disabled={busyAction || !replyText.trim()}
-                      className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
-                    >
-                      <Send className="h-4 w-4" /> Send
-                    </button>
-                  </form>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-      )}
+      {mode === 'cloud_api' && renderWhatsAppSplitViewer(true)}
     </div>
   );
 }
