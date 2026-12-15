@@ -1390,6 +1390,12 @@ export async function cloudUpdateWhatsAppThread(
   });
 }
 
+export async function cloudGetWhatsAppMcpToken(
+  brandId: string,
+): Promise<{ hasMcpToken: boolean; mcpToken: string | null; mcpTokenLastFour: string | null }> {
+  return callCloudFunction('brandApi', { action: 'wa-get-mcp-token', brandId });
+}
+
 export async function cloudRotateWhatsAppMcpToken(
   brandId: string,
 ): Promise<{ mcpToken: string; mcpTokenLastFour: string }> {

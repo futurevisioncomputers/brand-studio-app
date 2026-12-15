@@ -1,7 +1,7 @@
 import {
   Browsers,
   DisconnectReason,
-  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   isJidBroadcast,
   isJidGroup,
   isJidNewsletter,
@@ -229,9 +229,12 @@ class BrandScannerSession {
     if (res.stored) this.syncedCount += 1;
   }
 
-  async start(pairingPhone = '') {
+  async start(pairingPhone = '', isRetry = false) {
     if (this.sock && (this.state === 'open' || this.state === 'waiting_for_qr' || this.state === 'connecting')) {
       return this.getPublicStatus();
+    }
+    if (!isRetry) {
+      this.retries = 0;
     }
 
     await this.refreshBrandFilter();
@@ -242,7 +245,8 @@ class BrandScannerSession {
     const { state, saveCreds } = await useFirestoreAuthState(this.db, this.brandId);
     let version;
     try {
-      ({ version } = await fetchLatestBaileysVersion());
+      const res = await fetchLatestWaWebVersion();
+      if (res?.version) version = res.version;
     } catch {
       // use bundled Baileys WA Web version
     }
@@ -251,7 +255,7 @@ class BrandScannerSession {
       ...(version ? { version } : {}),
       auth: state,
       logger: this.logger,
-      browser: Browsers.macOS('Desktop'),
+      browser: Browsers.ubuntu('Chrome'),
       syncFullHistory: true,
       markOnlineOnConnect: false,
       shouldSyncHistoryMessage: () => true,
@@ -342,6 +346,8 @@ class BrandScannerSession {
       }
       if (connection === 'close') {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
+        const errMsg = lastDisconnect?.error?.message || 'Disconnected from WhatsApp Web.';
+        console.error(`[wa-cloud-scanner:${this.brandId}] close status=${statusCode} msg=${errMsg}`);
         this.sock = null;
         if (statusCode === DisconnectReason.loggedOut) {
           this.state = 'logged_out';
@@ -353,16 +359,23 @@ class BrandScannerSession {
           this.state = 'replaced';
           this.lastError = 'Session was replaced by another connection.';
           await this.writeSessionDoc().catch(() => {});
-        } else if (this.retries < 5) {
-          this.retries += 1;
+        } else if (statusCode === DisconnectReason.restartRequired) {
           this.state = 'reconnecting';
           await this.writeSessionDoc().catch(() => {});
           setTimeout(() => {
-            void this.start(pairingPhone);
-          }, 3000 * this.retries);
+            void this.start(pairingPhone, true);
+          }, 200);
+        } else if (this.retries < 5) {
+          this.retries += 1;
+          this.state = 'reconnecting';
+          this.lastError = `Status ${statusCode || '?'}: ${errMsg}`;
+          await this.writeSessionDoc().catch(() => {});
+          setTimeout(() => {
+            void this.start(pairingPhone, true);
+          }, 2000 * this.retries);
         } else {
           this.state = 'disconnected';
-          this.lastError = lastDisconnect?.error?.message || 'Disconnected from WhatsApp Web.';
+          this.lastError = `Status ${statusCode || '?'}: ${errMsg}`;
           await this.writeSessionDoc().catch(() => {});
         }
       }

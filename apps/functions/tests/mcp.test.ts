@@ -16,13 +16,35 @@ describe('Brand Studio Cloud MCP server', () => {
     expect(BRAND_STUDIO_MCP_TOOLS.map((t) => t.name)).toContain('whatsapp_update_followup');
   });
 
-  it('rejects POST requests missing a valid Bearer token', async () => {
+  it('rejects POST requests missing a valid Bearer token and returns 404 on well-known OAuth probes', async () => {
     const res = await handleBrandMcpRequest({
       method: 'POST',
       headers: {},
       body: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
     });
     expect(res.status).toBe(401);
+
+    const wk = await handleBrandMcpRequest({
+      method: 'GET',
+      path: '/.well-known/oauth-protected-resource',
+    });
+    expect(wk.status).toBe(404);
+
+    const sseProbe = await handleBrandMcpRequest({
+      method: 'GET',
+      path: '/api/mcp/bs_mcp_some_token_1234',
+      headers: { accept: 'text/event-stream' },
+    });
+    expect(sseProbe.status).toBe(405);
+    expect(sseProbe.headers?.Allow).toBe('POST');
+
+    const notif = await handleBrandMcpRequest({
+      method: 'POST',
+      path: '/api/mcp',
+      headers: {},
+      body: { jsonrpc: '2.0', method: 'notifications/initialized' },
+    });
+    expect(notif.status).toBe(401);
   });
 
   it('blocks cross-brand tool calls strictly', async () => {

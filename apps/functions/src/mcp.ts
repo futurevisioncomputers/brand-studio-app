@@ -399,15 +399,39 @@ export async function executeBrandMcpTool(
   throw new Error(`Unknown MCP tool "${name}".`);
 }
 
-/** Handles Cloud MCP requests (GET discovery + POST JSON-RPC 2.0) compatible with Claude, Gemini, Codex, and Brand Studio. */
+const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2025-06-18', '2025-03-26', '2024-11-05']);
+
+/** Handles Cloud MCP requests (Streamable HTTP + JSON-RPC 2.0) compatible with Claude, Gemini, Codex, and Brand Studio. */
 export async function handleBrandMcpRequest(req: {
   method: string;
   path?: string;
   query?: Record<string, unknown>;
   headers?: Record<string, unknown>;
   body?: unknown;
-}): Promise<{ status: number; body: unknown }> {
+}): Promise<{ status: number; headers?: Record<string, string>; body?: unknown; ssePayload?: string }> {
+  const pathStr = String(req.path || '');
+  if (pathStr.includes('/.well-known/') || pathStr.startsWith('/.well-known')) {
+    return { status: 404, body: { error: 'OAuth discovery not used; pass your brand token via Bearer header or /api/mcp/<token>.' } };
+  }
+
+  if (req.method === 'OPTIONS') {
+    return { status: 204, body: '' };
+  }
+
+  if (req.method === 'DELETE') {
+    return { status: 405, headers: { Allow: 'POST' }, body: { error: 'Method not allowed.' } };
+  }
+
   if (req.method === 'GET') {
+    const accept = String(req.headers?.accept || req.headers?.Accept || '').toLowerCase();
+    const hasPathToken = Boolean(extractToken({ path: req.path, query: req.query, headers: {} }));
+    if (accept.includes('text/event-stream') || hasPathToken) {
+      return {
+        status: 405,
+        headers: { Allow: 'POST' },
+        body: { jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed.' }, id: null },
+      };
+    }
     return {
       status: 200,
       body: {
@@ -422,7 +446,7 @@ export async function handleBrandMcpRequest(req: {
   }
 
   if (req.method !== 'POST') {
-    return { status: 405, body: { error: 'Method not allowed.' } };
+    return { status: 405, headers: { Allow: 'POST' }, body: { error: 'Method not allowed.' } };
   }
 
   const token = extractToken(req);
@@ -433,7 +457,10 @@ export async function handleBrandMcpRequest(req: {
       body: {
         jsonrpc: '2.0',
         id: null,
-        error: { code: -32001, message: 'Invalid or missing Brand Studio MCP Bearer token.' },
+        error: {
+          code: -32001,
+          message: 'Invalid or missing Brand Studio MCP token. Use Authorization: Bearer <token> or https://fv-brand-studio.web.app/api/mcp/<token>.',
+        },
       },
     };
   }
@@ -445,74 +472,81 @@ export async function handleBrandMcpRequest(req: {
     method?: string;
     params?: Record<string, unknown>;
   };
+  const hasId = rpc.id !== undefined && rpc.id !== null;
   const id = rpc.id ?? null;
+
+  if (rpc.method?.startsWith('notifications/') || (!hasId && rpc.method === 'initialized')) {
+    return { status: 202, body: '' };
+  }
+
+  const formatOut = (payload: unknown) => {
+    const accept = String(req.headers?.accept || req.headers?.Accept || '').toLowerCase();
+    if (accept.includes('text/event-stream') && !accept.includes('application/json')) {
+      return {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        ssePayload: `event: message\ndata: ${JSON.stringify(payload)}\n\n`,
+      };
+    }
+    return { status: 200, body: payload };
+  };
 
   try {
     if (rpc.method === 'initialize') {
-      return {
-        status: 200,
-        body: {
-          jsonrpc: '2.0',
-          id,
-          result: {
-            protocolVersion: '2025-03-26',
-            capabilities: {
-              tools: { listChanged: false },
-              resources: { subscribe: false, listChanged: false },
-            },
-            serverInfo: {
-              name: `brand-studio-${brand.id}`,
-              version: '1.0.0',
-            },
+      const requestedVer = String(rpc.params?.protocolVersion || '').trim();
+      const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.has(requestedVer) ? requestedVer : '2025-03-26';
+      return formatOut({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion,
+          capabilities: {
+            tools: { listChanged: false },
+            resources: { subscribe: false, listChanged: false },
+          },
+          serverInfo: {
+            name: `brand-studio-${brand.id}`,
+            version: '1.0.0',
           },
         },
-      };
+      });
     }
 
-    if (rpc.method === 'notifications/initialized' || rpc.method === 'ping') {
-      return { status: 200, body: { jsonrpc: '2.0', id, result: {} } };
+    if (rpc.method === 'ping') {
+      return formatOut({ jsonrpc: '2.0', id, result: {} });
     }
 
     if (rpc.method === 'tools/list') {
-      return {
-        status: 200,
-        body: { jsonrpc: '2.0', id, result: { tools: BRAND_STUDIO_MCP_TOOLS } },
-      };
+      return formatOut({ jsonrpc: '2.0', id, result: { tools: BRAND_STUDIO_MCP_TOOLS } });
     }
 
     if (rpc.method === 'tools/call') {
       const toolName = String(rpc.params?.name || '');
       const toolArgs = (rpc.params?.arguments ?? {}) as Record<string, unknown>;
       const data = await executeBrandMcpTool(brand, toolName, toolArgs);
-      return {
-        status: 200,
-        body: {
-          jsonrpc: '2.0',
-          id,
-          result: {
-            content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-          },
+      return formatOut({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
         },
-      };
+      });
     }
 
     if (rpc.method === 'resources/list') {
-      return {
-        status: 200,
-        body: {
-          jsonrpc: '2.0',
-          id,
-          result: {
-            resources: [
-              {
-                uri: `brand://${brand.id}/whatsapp/followup-report`,
-                name: `${brand.name} WhatsApp Follow-Up Report`,
-                mimeType: 'application/json',
-              },
-            ],
-          },
+      return formatOut({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          resources: [
+            {
+              uri: `brand://${brand.id}/whatsapp/followup-report`,
+              name: `${brand.name} WhatsApp Follow-Up Report`,
+              mimeType: 'application/json',
+            },
+          ],
         },
-      };
+      });
     }
 
     if (rpc.method === 'resources/read') {
@@ -521,30 +555,25 @@ export async function handleBrandMcpRequest(req: {
         throw new Error(`Resource "${uri}" is not accessible under brand "${brand.id}".`);
       }
       const data = await executeBrandMcpTool(brand, 'whatsapp_get_followup_report', {});
-      return {
-        status: 200,
-        body: {
-          jsonrpc: '2.0',
-          id,
-          result: {
-            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }],
-          },
-        },
-      };
-    }
-
-    return {
-      status: 200,
-      body: { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${String(rpc.method)}` } },
-    };
-  } catch (err) {
-    return {
-      status: 200,
-      body: {
+      return formatOut({
         jsonrpc: '2.0',
         id,
-        error: { code: -32000, message: err instanceof Error ? err.message : 'MCP execution error.' },
-      },
-    };
+        result: {
+          contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }],
+        },
+      });
+    }
+
+    return formatOut({
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32601, message: `Method not found: ${String(rpc.method)}` },
+    });
+  } catch (err) {
+    return formatOut({
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32000, message: err instanceof Error ? err.message : 'MCP execution error.' },
+    });
   }
 }

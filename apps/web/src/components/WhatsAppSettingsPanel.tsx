@@ -19,6 +19,7 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
     startWhatsAppCloudScanner,
     getWhatsAppScannerStatus,
     logoutWhatsAppScanner,
+    getWhatsAppMcpToken,
     rotateWhatsAppMcpToken,
     setActiveTab,
   } = useStudio();
@@ -53,6 +54,7 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
 
   const [mcpToken, setMcpToken] = useState('');
   const [mcpBusy, setMcpBusy] = useState(false);
+  const [mcpTestResult, setMcpTestResult] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
 
   const [saving, setSaving] = useState(false);
@@ -81,8 +83,16 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
     setAppSecret('');
     setGeneratedVerify('');
     setMcpToken('');
+    setMcpTestResult('');
     setScannerStatus(null);
     setErr('');
+    if (brand.whatsapp?.hasMcpToken) {
+      void getWhatsAppMcpToken(brand.id)
+        .then((r) => {
+          if (r?.mcpToken) setMcpToken(r.mcpToken);
+        })
+        .catch(() => {});
+    }
   }, [brand.id]);
 
   const baseOrigin =
@@ -145,6 +155,7 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
 
   async function handleRotateMcpToken() {
     setMcpBusy(true);
+    setMcpTestResult('');
     setErr('');
     try {
       const res = await rotateWhatsAppMcpToken(brand.id);
@@ -152,6 +163,60 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
       showToast({ message: `Generated isolated Cloud MCP token for ${brand.name}.` });
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Failed to generate MCP token.');
+    } finally {
+      setMcpBusy(false);
+    }
+  }
+
+  async function handleTestCloudMcp() {
+    if (!mcpToken) {
+      setMcpTestResult('Generate your Brand MCP Token first.');
+      return;
+    }
+    setMcpBusy(true);
+    setMcpTestResult('');
+    try {
+      const targetUrl = `${mcpBaseUrl}/${mcpToken}`;
+      const initRes = await fetch(targetUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'brand-studio-ui', version: '1.0' } },
+        }),
+      });
+      const initJson = await initRes.json();
+      if (!initRes.ok || initJson.error) {
+        setMcpTestResult(`Failed (${initRes.status}): ${initJson.error?.message || 'MCP error'}`);
+        return;
+      }
+      const listRes = await fetch(targetUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+      });
+      const listJson = await listRes.json();
+      const toolsCount = Array.isArray(listJson?.result?.tools) ? listJson.result.tools.length : 0;
+      const reportRes = await fetch(targetUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'whatsapp_get_followup_report', arguments: { sinceDays: 30 } },
+        }),
+      });
+      const reportJson = await reportRes.json();
+      const summaryText = reportJson?.result?.content?.[0]?.text || '';
+      const parsedSummary = summaryText ? JSON.parse(summaryText) : {};
+      setMcpTestResult(
+        `Connected (${initJson.result?.serverInfo?.name}) · ${toolsCount} tools active · ${parsedSummary.totals?.scannedChats ?? 0} chats · ${parsedSummary.totals?.pendingCount ?? 0} pending`,
+      );
+    } catch (e) {
+      setMcpTestResult(`Error: ${e instanceof Error ? e.message : 'Request failed'}`);
     } finally {
       setMcpBusy(false);
     }
@@ -575,33 +640,44 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
             <p className="text-xs text-slate-600">
               Scoped strictly to <strong>{brand.name}</strong> (<code>brands/{brand.id}/waChats</code>) so chats never mix with other brands.
             </p>
-            <div className="rounded-xl border border-teal-200 bg-white p-3 text-xs space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-bold text-slate-700">Cloud MCP URL:</span>
-                <div className="flex items-center gap-2">
-                  <code className="rounded bg-stone-100 px-2 py-1 font-bold text-slate-900">{mcpBaseUrl}</code>
-                  <button type="button" onClick={() => copyValue('url', mcpBaseUrl)} className="rounded-lg border border-stone-300 px-2 py-1 text-[11px] font-bold">
-                    {copiedKey === 'url' ? 'Copied' : 'Copy'}
-                  </button>
-                </div>
-              </div>
-
-              {mcpToken && (
-                <div className="space-y-2 border-t border-stone-200 pt-2">
-                  <p className="font-bold text-emerald-900">Copy your new Bearer Token now (shown once):</p>
-                  <div className="flex items-center gap-2">
-                    <code className="flex-1 rounded bg-emerald-50 px-2 py-1.5 font-mono text-[11px] break-all text-emerald-950">{mcpToken}</code>
-                    <button type="button" onClick={() => copyValue('tok', mcpToken)} className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white">
-                      {copiedKey === 'tok' ? 'Copied' : 'Copy Token'}
-                    </button>
+            <div className="rounded-xl border border-teal-200 bg-white p-3 text-xs space-y-2.5">
+              {mcpToken ? (
+                <>
+                  <div className="space-y-1">
+                    <p className="font-extrabold text-emerald-900">
+                      Claude Custom Connector URL (paste this COMPLETE URL in Claude → Connectors → Add custom connector):
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="flex-1 rounded bg-emerald-50 px-2 py-1.5 font-mono text-[11px] break-all text-emerald-950">
+                        {`${mcpBaseUrl}/${mcpToken}`}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => copyValue('claude', `${mcpBaseUrl}/${mcpToken}`)}
+                        className="rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white"
+                      >
+                        {copiedKey === 'claude' ? 'Copied Claude URL!' : 'Copy Claude Custom Connector URL'}
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap gap-2 pt-1">
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 pt-2">
+                    <span className="font-bold text-slate-700">Codex / Gemini Base URL (uses Bearer token):</span>
+                    <div className="flex items-center gap-2">
+                      <code className="rounded bg-stone-100 px-2 py-1 font-bold text-slate-900">{mcpBaseUrl}</code>
+                      <button type="button" onClick={() => copyValue('url', mcpBaseUrl)} className="rounded-lg border border-stone-300 px-2 py-1 text-[11px] font-bold">
+                        {copiedKey === 'url' ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => copyValue('claude', `${mcpBaseUrl}/${mcpToken}`)}
+                      onClick={() => copyValue('tok', mcpToken)}
                       className="rounded-lg border border-stone-300 bg-stone-50 px-2.5 py-1 text-[11px] font-bold text-slate-800 hover:bg-stone-100"
                     >
-                      {copiedKey === 'claude' ? 'Copied Claude URL!' : 'Copy Claude Custom Connector URL'}
+                      {copiedKey === 'tok' ? 'Copied Token!' : 'Copy Bearer Token'}
                     </button>
                     <button
                       type="button"
@@ -617,8 +693,23 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
                     >
                       {copiedKey === 'gemini' ? 'Copied Gemini JSON!' : 'Copy Gemini settings.json'}
                     </button>
+                    <button
+                      type="button"
+                      disabled={mcpBusy}
+                      onClick={() => void handleTestCloudMcp()}
+                      className="rounded-lg bg-teal-700 px-3 py-1 text-[11px] font-bold text-white hover:bg-teal-800 disabled:opacity-50"
+                    >
+                      {mcpBusy ? 'Testing…' : 'Test Cloud MCP Live'}
+                    </button>
                   </div>
-                </div>
+                  {mcpTestResult && (
+                    <p className="rounded-lg bg-teal-50 px-3 py-2 font-bold text-teal-950">{mcpTestResult}</p>
+                  )}
+                </>
+              ) : (
+                <p className="text-slate-600">
+                  Click <strong>Generate Brand MCP Token</strong> above to create your private Claude Custom Connector URL and Codex/Gemini Bearer token.
+                </p>
               )}
             </div>
           </div>

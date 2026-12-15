@@ -67,6 +67,13 @@
         }
       },
       {
+        "source": "/.well-known/**",
+        "function": {
+          "functionId": "brandMcp",
+          "region": "asia-south1"
+        }
+      },
+      {
         "source": "/api/articleOAuth",
         "function": {
           "functionId": "articleOAuth",

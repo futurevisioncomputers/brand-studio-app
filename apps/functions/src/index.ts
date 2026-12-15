@@ -2391,14 +2391,29 @@ export const whatsappWebhook = onRequest({ invoker: 'public' }, async (req, res)
 
 /** Cloud Brand Studio MCP Server (`https://fv-brand-studio.web.app/api/mcp`) for Claude, Gemini, Codex & Brand Studio. */
 export const brandMcp = onRequest({ cors: true, invoker: 'public' }, async (req, res) => {
+  res.set('Access-Control-Allow-Origin', '*');
+  res.set('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept, Mcp-Session-Id, Mcp-Protocol-Version');
+  res.set('Access-Control-Expose-Headers', 'Mcp-Session-Id');
   try {
     const out = await handleBrandMcpRequest({
       method: req.method,
-      path: req.path,
+      path: req.path || req.originalUrl,
       query: (req.query ?? {}) as Record<string, unknown>,
       headers: (req.headers ?? {}) as Record<string, unknown>,
       body: req.body,
     });
+    if (out.headers) {
+      for (const [k, v] of Object.entries(out.headers)) res.set(k, v);
+    }
+    if (out.ssePayload !== undefined) {
+      res.status(out.status).send(out.ssePayload);
+      return;
+    }
+    if (out.status === 202 || out.status === 204) {
+      res.status(out.status).end();
+      return;
+    }
     res.status(out.status).json(out.body);
   } catch (err) {
     sendError(res, err);

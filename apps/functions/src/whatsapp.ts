@@ -679,6 +679,21 @@ export async function handleWhatsAppBrandAction(
     return { status: 200, json: out };
   }
 
+  if (action === 'wa-get-mcp-token') {
+    await requireAction(authHeader, 'wa_manage', brandId);
+    const secSnap = await db().doc(`brands/${brandId}/integrationSecrets/mcp`).get();
+    const mcpToken = String(secSnap.data()?.mcpToken || '').trim();
+    return {
+      status: 200,
+      json: {
+        ok: true,
+        hasMcpToken: Boolean(mcpToken),
+        mcpToken: mcpToken || null,
+        mcpTokenLastFour: mcpToken ? mcpToken.slice(-4) : null,
+      },
+    };
+  }
+
   if (action === 'wa-rotate-mcp-token') {
     await requireAction(authHeader, 'wa_manage', brandId);
     const brandSnap = await db().doc(`brands/${brandId}`).get();

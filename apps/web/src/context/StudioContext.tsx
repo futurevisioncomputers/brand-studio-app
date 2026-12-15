@@ -127,6 +127,7 @@ import {
   cloudClearWhatsAppData,
   cloudDiscardWhatsAppDraft,
   cloudGenerateWhatsAppScannerReport,
+  cloudGetWhatsAppMcpToken,
   cloudGetWhatsAppScannerStatus,
   cloudLogoutWhatsAppScanner,
   cloudMarkWhatsAppDone,
@@ -624,6 +625,9 @@ interface StudioContextValue {
     chatId: string,
     patch: { stage?: string; customerType?: string; nextFollowUpAt?: string; notes?: string; status?: 'open' | 'done' },
   ) => Promise<void>;
+  getWhatsAppMcpToken: (
+    brandId: string,
+  ) => Promise<{ hasMcpToken: boolean; mcpToken: string | null; mcpTokenLastFour: string | null }>;
   rotateWhatsAppMcpToken: (brandId: string) => Promise<{ mcpToken: string; mcpTokenLastFour: string }>;
   resetLocalDemo: () => void;
 }
@@ -3629,6 +3633,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  async function getWhatsAppMcpToken(
+    brandId: string,
+  ): Promise<{ hasMcpToken: boolean; mcpToken: string | null; mcpTokenLastFour: string | null }> {
+    if (isFirebaseConfigured) {
+      return cloudGetWhatsAppMcpToken(brandId);
+    }
+    return { hasMcpToken: false, mcpToken: null, mcpTokenLastFour: null };
+  }
+
   async function rotateWhatsAppMcpToken(brandId: string): Promise<{ mcpToken: string; mcpTokenLastFour: string }> {
     if (isFirebaseConfigured) {
       const res = await cloudRotateWhatsAppMcpToken(brandId);
@@ -3802,6 +3815,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         logoutWhatsAppScanner,
         syncWhatsAppScannerReport,
         updateWhatsAppThread,
+        getWhatsAppMcpToken,
         rotateWhatsAppMcpToken,
         resetLocalDemo,
       }}
