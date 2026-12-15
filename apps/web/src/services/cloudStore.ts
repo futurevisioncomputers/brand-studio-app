@@ -1259,16 +1259,29 @@ export async function fetchWhatsAppBrandData(
   }
 
   const { db } = clients;
-  const [chatsSnap, outboxSnap, reportSnap, sessionSnap, accountsSnap] = await Promise.all([
+  const [chatsSnap, personalSnap, outboxSnap, reportSnap, sessionSnap, accountsSnap] = await Promise.all([
     getDocs(query(collection(db, 'brands', brandId, 'waChats'), orderBy('lastMessageAt', 'desc'), limit(250))),
+    getDocs(query(collection(db, 'brands', brandId, 'waChats'), where('label', '==', 'personal'), limit(250))),
     getDocs(query(collection(db, 'brands', brandId, 'waOutbox'), limit(40))),
     getDoc(doc(db, 'brands', brandId, 'waReports', 'latest')),
     getDoc(doc(db, 'brands', brandId, 'waSession', 'state')),
     getDocs(collection(db, 'brands', brandId, 'waAccounts')),
   ]);
 
-  const threads = chatsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WhatsAppThread, 'id'>) }));
-  threads.sort((a, b) => String(b.lastMessageAt || '').localeCompare(String(a.lastMessageAt || '')));
+  const threadMap = new Map<string, WhatsAppThread>();
+  for (const d of chatsSnap.docs) {
+    threadMap.set(d.id, { id: d.id, ...(d.data() as Omit<WhatsAppThread, 'id'>) });
+  }
+  for (const d of personalSnap.docs) {
+    if (!threadMap.has(d.id)) {
+      threadMap.set(d.id, { id: d.id, ...(d.data() as Omit<WhatsAppThread, 'id'>) });
+    }
+  }
+  const threads = [...threadMap.values()];
+  threads.sort((a, b) =>
+    String(b.lastMessageAt || '').localeCompare(String(a.lastMessageAt || '')) ||
+    String(a.customerName || a.phone || '').localeCompare(String(b.customerName || b.phone || '')),
+  );
 
   const outbox = outboxSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WhatsAppOutboxItem, 'id'>) }));
   outbox.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
@@ -1396,6 +1409,9 @@ export async function cloudSaveWhatsAppConfig(
     personalFilter?: boolean;
     enquiryMarkers?: string[] | string;
     studentMarkers?: string[] | string;
+    labelTitles?: Record<string, string>;
+    enquiryKeywords?: string[] | string;
+    marketingKeywords?: string[] | string;
     blockedPhones?: string[] | string;
     linkedScannerPhone?: string;
     phoneNumberId?: string;

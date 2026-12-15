@@ -1,6 +1,6 @@
 export type WhatsAppMode = 'none' | 'scanner_readonly' | 'cloud_api';
 export type WhatsAppChatbotMode = 'off' | 'draft_only' | 'auto_safe';
-export type WhatsAppCustomerType = 'new_enquiry' | 'repeat_customer' | 'student';
+export type WhatsAppCustomerType = 'new_enquiry' | 'repeat_customer' | 'student' | 'personal';
 export type WhatsAppFollowUpStep = 1 | 2 | 3 | 4;
 export type WhatsAppFollowUpStage =
   | 'unanswered'
@@ -80,11 +80,13 @@ export function isPersonalContactNameHidden(
         isSavedContact?: boolean;
         isSavedEnq?: boolean;
         label?: string | null;
+        manualCategory?: boolean;
       },
   businessMarkers?: Partial<WhatsAppBusinessMarkers>,
 ): boolean {
   const obj = target && typeof target === 'object' ? target : null;
   if (obj?.label === 'personal') return true;
+  if (obj?.manualCategory === true && obj?.label && obj.label !== 'personal') return false;
   const clean = String(obj ? obj.customerName ?? obj.name ?? '' : target ?? '').trim();
   if (!clean) return false;
   if (/^\+?[\d\s\-()]+$/.test(clean) || clean.startsWith('WhatsApp User ')) return false;
@@ -103,7 +105,11 @@ export function isPersonalContactNameHidden(
     }
   }
 
-  if (/enq|enquir|inquir|vesu|city\s*light|students?/i.test(clean)) return false;
+  if (!businessMarkers) {
+    if (/enq|enquir|inquir|vesu|city\s*light|students?/i.test(clean)) return false;
+  } else if (/enq|enquir|inquir/i.test(clean)) {
+    return false;
+  }
   const enqMarkers = businessMarkers?.enquiry ?? DEFAULT_WA_BUSINESS_MARKERS.enquiry;
   const studentMarkers = businessMarkers?.student ?? DEFAULT_WA_BUSINESS_MARKERS.student;
   if (matchesMarkerWord(clean, enqMarkers, true)) return false;
@@ -115,6 +121,9 @@ export interface BrandWhatsAppConfig {
   mode: WhatsAppMode;
   personalFilter?: boolean;
   businessMarkers?: WhatsAppBusinessMarkers;
+  labelTitles?: Partial<Record<WhatsAppSimpleLabel, string>>;
+  enquiryKeywords?: string[];
+  marketingKeywords?: string[];
   blockedPhones?: string[];
   linkedScannerPhone?: string;
   lastScannerReportAt?: string;
@@ -197,6 +206,7 @@ export interface WhatsAppAccountSummary {
   mode: WhatsAppMode;
   state?: string;
   linkedNumber?: string | null;
+  lastLinkedNumber?: string | null;
   displayPhone?: string;
   phoneNumberId?: string;
   wabaId?: string;
@@ -216,6 +226,7 @@ export interface WhatsAppSessionState {
   accountLabel?: string;
   state: string;
   linkedNumber?: string | null;
+  lastLinkedNumber?: string | null;
   qrDataUrl?: string | null;
   pairingCode?: string | null;
   syncedChats?: number;
@@ -402,6 +413,7 @@ export interface ScannerChatInput {
   isSavedContact?: boolean;
   isSavedEnq?: boolean;
   label?: string;
+  manualCategory?: boolean;
   lastMessage?: string;
   lastMessageBy?: 'customer' | 'staff';
   lastMessageAt?: string;
@@ -574,11 +586,167 @@ export function detectFollowUpStepFromText(
   return null;
 }
 
+export function getBrandSimpleLabelTitle(
+  label: WhatsAppSimpleLabel,
+  cfg?: Pick<BrandWhatsAppConfig, 'labelTitles'> | null,
+): string {
+  const custom = cfg?.labelTitles?.[label];
+  if (typeof custom === 'string' && custom.trim()) return custom.trim();
+  return WHATSAPP_SIMPLE_LABEL_META[label].title;
+}
+
+const FACT_SHEET_STOPWORDS = new Set([
+  'about', 'after', 'also', 'and', 'any', 'are', 'available', 'batch', 'best', 'brand', 'call',
+  'centre', 'centres', 'center', 'centers', 'check', 'contact', 'details', 'for', 'from', 'have',
+  'help', 'here', 'hours', 'into', 'just', 'like', 'location', 'more', 'near', 'need', 'our',
+  'please', 'price', 'send', 'share', 'store', 'surat', 'that', 'their', 'them', 'then', 'there',
+  'these', 'this', 'time', 'timings', 'today', 'visit', 'want', 'whatsapp', 'when', 'where', 'which',
+  'will', 'with', 'work', 'working', 'your', 'monday', 'saturday', 'sunday',
+]);
+
+/**
+ * Derives per-brand label titles, phonebook contact markers, and inquiry keywords
+ * directly from a brand's own Fact Sheet + metadata so non-institute brands
+ * (sarees, apparel, retail, SaaS, etc.) never inherit Future Vision's labels.
+ */
+export function deriveWhatsAppClassificationFromFactSheet(input: {
+  brandId?: string;
+  brandName: string;
+  factSheet?: string;
+  aiSummary?: string;
+  website?: string;
+  cities?: readonly string[];
+}): {
+  labelTitles: Partial<Record<WhatsAppSimpleLabel, string>>;
+  businessMarkers: WhatsAppBusinessMarkers;
+  enquiryKeywords: string[];
+  marketingKeywords: string[];
+} {
+  const corpus = [
+    input.brandId || '',
+    input.brandName || '',
+    input.factSheet || '',
+    input.aiSummary || '',
+    ...(input.cities ?? []),
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  const isEdu =
+    /\b(?:future\s*vision|nerdit|course|courses|student|students|coaching|institute|academy|syllabus|curriculum|admission|python|tally|gst|data\s*analy|classroom)\b/i.test(
+      corpus,
+    );
+  const isApparelRetail =
+    /\b(?:akruti|shaurya|saree|sarees|lehenga|bridal|kurti|kurtis|dress|suit|fabric|textile|boutique|apparel|garment|ethnic|wedding|trouser|wholesale|showroom|store|cloth)\b/i.test(
+      corpus,
+    );
+
+  const cityTokens = (input.cities ?? [])
+    .map((c) => c.trim().toLowerCase())
+    .filter((c) => c.length >= 3);
+
+  const rawWords = `${input.factSheet || ''} ${input.aiSummary || ''}`
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .toLowerCase()
+    .split(/[^a-z0-9+]+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !FACT_SHEET_STOPWORDS.has(w));
+
+  const extractedFreq = new Map<string, number>();
+  for (const w of rawWords) extractedFreq.set(w, (extractedFreq.get(w) ?? 0) + 1);
+  const factKeywords = [...extractedFreq.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 18)
+    .map(([w]) => w);
+
+  const marketingKeywords = [
+    'brochure', 'pamphlet', 'flyer', 'sponsorship', 'hiring', 'job', 'dealership',
+    'franchise', 'loan', 'insurance', 'real estate', 'bulk sms', 'promotion',
+  ];
+
+  if (isEdu) {
+    return {
+      labelTitles: {
+        inquiry: 'Inquiry',
+        follow_up_1: 'Follow-up 1',
+        follow_up_2: 'Follow-up 2',
+        follow_up_3: 'Follow-up 3',
+        student: 'Student',
+        marketing: 'Marketing',
+        personal: 'Personal',
+        other: 'Others',
+      },
+      businessMarkers: {
+        enquiry: ['enq', 'enquir', 'inquir'],
+        student: Array.from(new Set(['student', 'students', 'citylight', 'city light', 'vesu', 'pal', ...cityTokens])).slice(0, 12),
+      },
+      enquiryKeywords: Array.from(
+        new Set(['course', 'fees', 'batch', 'admission', 'address', 'location', 'demo', ...factKeywords]),
+      ).slice(0, 24),
+      marketingKeywords,
+    };
+  }
+
+  if (isApparelRetail) {
+    return {
+      labelTitles: {
+        inquiry: 'Product Inquiry',
+        follow_up_1: 'Follow-up 1',
+        follow_up_2: 'Follow-up 2',
+        follow_up_3: 'Follow-up 3',
+        student: 'Customer / Buyer',
+        marketing: 'Marketing',
+        personal: 'Personal',
+        other: 'Others',
+      },
+      businessMarkers: {
+        enquiry: ['enq', 'inquiry', 'order', 'bride', 'bridal'],
+        student: Array.from(new Set(['customer', 'buyer', 'client', 'vip', 'regular', 'retailer', ...cityTokens])).slice(0, 12),
+      },
+      enquiryKeywords: Array.from(
+        new Set(['saree', 'sarees', 'lehenga', 'kurti', 'bridal', 'price', 'rate', 'catalog', 'catalogue', 'available', 'order', 'delivery', 'shipping', 'address', 'location', ...factKeywords]),
+      ).slice(0, 24),
+      marketingKeywords,
+    };
+  }
+
+  return {
+    labelTitles: {
+      inquiry: 'Lead / Inquiry',
+      follow_up_1: 'Follow-up 1',
+      follow_up_2: 'Follow-up 2',
+      follow_up_3: 'Follow-up 3',
+      student: 'Active Client',
+      marketing: 'Marketing',
+      personal: 'Personal',
+      other: 'Others',
+    },
+    businessMarkers: {
+      enquiry: ['enq', 'inquiry', 'lead', 'demo'],
+      student: Array.from(new Set(['client', 'customer', 'member', 'paid', ...cityTokens])).slice(0, 12),
+    },
+    enquiryKeywords: Array.from(
+      new Set(['price', 'pricing', 'details', 'demo', 'address', 'location', 'available', ...factKeywords]),
+    ).slice(0, 24),
+    marketingKeywords,
+  };
+}
+
 export function resolveSimpleWhatsAppLabel(
   thread: Partial<WhatsAppThread>,
   businessMarkers?: Partial<WhatsAppBusinessMarkers>,
 ): WhatsAppSimpleLabel {
   if (isPersonalContactNameHidden(thread, businessMarkers)) return 'personal';
+  if (thread.manualCategory === true && thread.label) {
+    if (thread.label === 'inquiry' || thread.label === 'enquiry') return 'inquiry';
+    if (thread.label === 'follow_up_1') return 'follow_up_1';
+    if (thread.label === 'follow_up_2') return 'follow_up_2';
+    if (thread.label === 'follow_up_3') return 'follow_up_3';
+    if (thread.label === 'student') return 'student';
+    if (thread.label === 'marketing') return 'marketing';
+    if (thread.label === 'personal') return 'personal';
+    if (thread.label === 'other') return 'other';
+  }
   const name = String(thread.customerName || '').trim();
   if (
     /student/i.test(name) ||
@@ -956,6 +1124,11 @@ export function buildScannerActionReportFallback(params: {
   const staleCutoffMs = Date.parse(nowIso) - 24 * 3_600_000;
 
   for (const chat of params.chats) {
+    if (chat.label === 'personal') {
+      filteredPersonal += 1;
+      continue;
+    }
+    const manualNonPersonal = Boolean(chat.manualCategory && chat.label && chat.label !== 'personal');
     const isUnsavedPushOnly =
       chat.isSavedContact === false ||
       (chat.isSavedContact === undefined &&
@@ -967,11 +1140,16 @@ export function buildScannerActionReportFallback(params: {
       { name: isUnsavedPushOnly ? '' : chat.name, phone: chat.phone, isGroup: chat.isGroup },
       params.cfg,
     );
-    if (!check.allowed) {
+    if (!check.allowed && !manualNonPersonal) {
       filteredPersonal += 1;
       continue;
     }
-    if (check.label === 'enquiry' || check.label === 'new') enquiryCount += 1;
+    const safeCheckLabel: 'new' | 'enquiry' | 'student' = check.allowed
+      ? check.label
+      : manualNonPersonal && chat.label === 'student'
+        ? 'student'
+        : 'new';
+    if (safeCheckLabel === 'enquiry' || safeCheckLabel === 'new') enquiryCount += 1;
 
     const msgs = Array.isArray(chat.messages) ? chat.messages : [];
     const lastMsg = msgs[msgs.length - 1];
@@ -993,11 +1171,11 @@ export function buildScannerActionReportFallback(params: {
         ...(chat.accountLabel ? { accountLabel: chat.accountLabel } : {}),
         ...(chat.accountPhone ? { accountPhone: chat.accountPhone } : {}),
       });
-      if ((check.label === 'enquiry' || check.label === 'new') && Number.isFinite(parsedTs) && parsedTs <= staleCutoffMs) {
+      if ((safeCheckLabel === 'enquiry' || safeCheckLabel === 'new') && Number.isFinite(parsedTs) && parsedTs <= staleCutoffMs) {
         followUpsDue.push({
           phone: chat.phone,
           name: displayName,
-          label: check.label,
+          label: safeCheckLabel,
           customerMessage: lastText.slice(0, 220),
           waitingSince: lastAt,
           priority: 'normal',
@@ -1014,7 +1192,7 @@ export function buildScannerActionReportFallback(params: {
     pendingWork.push({
       phone: chat.phone,
       name: displayName,
-      label: check.label,
+      label: safeCheckLabel,
       customerMessage: lastText.slice(0, 220),
       waitingSince: lastAt,
       priority,
@@ -1135,6 +1313,7 @@ export function buildAdvancedWhatsAppReport(params: {
       ...(typeof t.isSavedContact === 'boolean' ? { isSavedContact: t.isSavedContact } : {}),
       ...(typeof t.isSavedEnq === 'boolean' ? { isSavedEnq: t.isSavedEnq } : {}),
       ...(t.label ? { label: t.label } : {}),
+      ...(typeof t.manualCategory === 'boolean' ? { manualCategory: t.manualCategory } : {}),
       lastMessage: t.lastText ? String(t.lastText) : undefined,
       lastMessageBy: t.lastMessageBy === 'customer' ? 'customer' : 'staff',
       lastMessageAt: t.lastMessageAt ? String(t.lastMessageAt) : undefined,

@@ -47,9 +47,10 @@ export function classifyScannerContact(input, cfg) {
     return { allowed: true, label: 'new' };
   }
 
+  const hasCustomMarkers = Boolean(cfg?.businessMarkers?.student?.length);
   const markers = cfg?.businessMarkers ?? DEFAULT_WA_BUSINESS_MARKERS;
   const studentMarkers = markers.student ?? DEFAULT_WA_BUSINESS_MARKERS.student;
-  if (/student/i.test(savedName) || matchesMarkerWord(savedName, studentMarkers, false)) {
+  if ((!hasCustomMarkers && /student/i.test(savedName)) || matchesMarkerWord(savedName, studentMarkers, false)) {
     return { allowed: true, label: 'student' };
   }
   if (matchesMarkerWord(savedName, markers.enquiry ?? DEFAULT_WA_BUSINESS_MARKERS.enquiry, true)) {
@@ -63,25 +64,46 @@ export function classifyScannerContact(input, cfg) {
 
 /**
  * Classifies an unsaved contact (`label: 'new'`) into:
- * - `'inquiry'`: brochure/address shared or course/institute enquiry
+ * - `'inquiry'`: brochure/address shared or brand product/course/fact-sheet enquiry
  * - `'marketing'`: received unsolicited brochure/flyer/offer/promo/hiring/sponsorship
  * - `'personal'`: informal/family casual chat
  * - `'other'`: unknown unverified message
  */
-export function classifyUnsavedChatCategory(input = {}) {
+export function classifyUnsavedChatCategory(input = {}, filterCfg = null) {
   const hay = String(input.text || '').trim();
+  const hayLower = hay.toLowerCase();
   const hasCatalogFromStaff = Boolean(input.fromMe) && /^\[(?:WhatsApp Catalog|Catalog Product|Catalog Order)\]/i.test(hay);
+  const customEnqWords = Array.isArray(filterCfg?.enquiryKeywords)
+    ? filterCfg.enquiryKeywords.map((w) => String(w || '').trim().toLowerCase()).filter((w) => w.length >= 2)
+    : [];
+  const customMktWords = Array.isArray(filterCfg?.marketingKeywords)
+    ? filterCfg.marketingKeywords.map((w) => String(w || '').trim().toLowerCase()).filter((w) => w.length >= 2)
+    : [];
+
+  const matchesCustomEnquiry =
+    customEnqWords.length > 0 && customEnqWords.some((kw) => hayLower.includes(kw));
+  const matchesUniversalEnquiry =
+    /maps\.app\.goo\.gl|google\.com\/maps|goo\.gl\/maps|\[location\]|\b(?:address|location|direction|directions|timing|timings|price|rate|catalog(?:ue)?|available|order|brochure|enquir(?:y|e)|inquir(?:y|e))\b/i.test(
+      hay,
+    );
+  const matchesDefaultEduEnquiry =
+    customEnqWords.length === 0 &&
+    /citylight|city\s*light|\bvesu\b|\bpal\b|canal\s*road|high\s*street|navmalnagam|raj\s*victoria|agrasen\s*bhavan|future\s*vision|futurevisioncomputers|nerdit\.in|\b(?:course|courses|python|tally|gst|data\s*analy|power\s*bi|tableau|excel|sql|graphic|canva|photoshop|illustrator|figma|ui\/ux|web\s*dev|full\s*stack|ccc|ms\s*office|digital\s*marketing|seo\s*course|branch|centre|center|batch|fees|fee|admission|syllabus|curriculum|demo\s*class|certificate|placement|internship)\b/i.test(
+      hay,
+    );
+
   const hasAddressOrCourseEnq =
     Boolean(input.adTitle) ||
     hasCatalogFromStaff ||
-    /maps\.app\.goo\.gl|google\.com\/maps|goo\.gl\/maps|\[location\]|citylight|city\s*light|\bvesu\b|\bpal\b|canal\s*road|high\s*street|navmalnagam|raj\s*victoria|agrasen\s*bhavan|future\s*vision|futurevisioncomputers|nerdit\.in|\b(?:course|courses|python|tally|gst|data\s*analy|power\s*bi|tableau|excel|sql|graphic|canva|photoshop|illustrator|figma|ui\/ux|web\s*dev|full\s*stack|ccc|ms\s*office|digital\s*marketing|seo\s*course|address|location|branch|centre|center|direction|directions|timing|timings|batch|fees|fee|admission|syllabus|curriculum|demo\s*class|certificate|placement|internship|brochure|enquir(?:y|e)|inquir(?:y|e))\b/i.test(
-      hay,
-    );
+    matchesCustomEnquiry ||
+    matchesUniversalEnquiry ||
+    matchesDefaultEduEnquiry;
   const isPromoOutboundAttempt =
     !input.fromMe &&
-    /\b(?:sponsorship|hiring|we['’]?re\s*hiring|job\s*description|partner\s*program|greetings\s*from|service\s*provider|valuers|podcast|negotiable|trip\s*for|tour\s*package|adventur|monsoon\s*group|winter\s*travel)\b/i.test(
-      hay,
-    );
+    ((customMktWords.length > 0 && customMktWords.some((kw) => hayLower.includes(kw))) ||
+      /\b(?:sponsorship|hiring|we['’]?re\s*hiring|job\s*description|partner\s*program|greetings\s*from|service\s*provider|valuers|podcast|negotiable|trip\s*for|tour\s*package|adventur|monsoon\s*group|winter\s*travel)\b/i.test(
+        hay,
+      ));
   if (!isPromoOutboundAttempt && (hasAddressOrCourseEnq || input.prevLabel === 'inquiry' || input.prevLabel === 'enquiry')) {
     return 'inquiry';
   }

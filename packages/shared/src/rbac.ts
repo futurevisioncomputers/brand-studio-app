@@ -14,7 +14,8 @@ export type BrandAction =
   | 'view_paid_analytics'
   | 'wa_view'
   | 'wa_reply'
-  | 'wa_manage';
+  | 'wa_manage'
+  | 'wa_unlock_personal';
 
 const GLOBAL_ACTIONS: Record<GlobalRole, readonly BrandAction[]> = {
   admin: [
@@ -32,6 +33,7 @@ const GLOBAL_ACTIONS: Record<GlobalRole, readonly BrandAction[]> = {
     'wa_view',
     'wa_reply',
     'wa_manage',
+    'wa_unlock_personal',
   ],
   manager: [
     'create_brand',

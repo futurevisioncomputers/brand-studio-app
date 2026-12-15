@@ -350,9 +350,9 @@ export async function executeBrandMcpTool(
         step: info.step,
         stage: String(c.stage || (info.isUnsaved ? 'unanswered' : `followup_${info.step}`)),
         lastBy: String(c.lastMessageBy || 'customer'),
-        ist: formatIstDateTime(String(c.lastMessageAt || '')),
+        ist: hidePersonal ? undefined : formatIstDateTime(String(c.lastMessageAt || '')),
         ...(c.accountLabel || c.accountId ? { acc: String(c.accountLabel || c.accountId) } : {}),
-        preview: hidePersonal ? 'Personal contact — messages hidden' : String(c.lastText || '').slice(0, 70),
+        preview: hidePersonal ? 'Personal contact — no messages or timing fetched' : String(c.lastText || '').slice(0, 70),
       };
     });
     return { brandId: brand.id, totalMatched: matched.length, shown: chats.length, chats };
@@ -384,8 +384,8 @@ export async function executeBrandMcpTool(
           name: String(c.customerName || ''),
           unsaved: info.isUnsaved,
           step: info.step,
-          ist: formatIstDateTime(String(c.lastMessageAt || '')),
-          snippet: hidePersonal ? 'Personal contact — messages hidden' : String(c.lastText || '').slice(0, 80),
+          ist: hidePersonal ? undefined : formatIstDateTime(String(c.lastMessageAt || '')),
+          snippet: hidePersonal ? 'Personal contact — no messages or timing fetched' : String(c.lastText || '').slice(0, 80),
         };
       }),
     };
@@ -412,9 +412,24 @@ export async function executeBrandMcpTool(
     }
     if (!chatSnap.exists) throw new Error(`No WhatsApp thread found for ${phoneRaw} under brand "${brand.id}".`);
     const limit = Math.min(Math.max(Number(args.limit || 15), 1), 50);
-    const msgsSnap = await chatRef.collection('messages').orderBy('ts', 'desc').limit(limit).get();
     const tData = chatSnap.data() as Partial<WhatsAppThread>;
+    const hidePersonal = isPersonalContactNameHidden(tData, brand.whatsapp?.businessMarkers);
     const info = resolveThreadFollowUpInfo(tData);
+    if (hidePersonal) {
+      return {
+        brandId: brand.id,
+        thread: {
+          chatId: chatSnap.id,
+          phone: tData.phone,
+          name: tData.customerName,
+          label: 'personal',
+          accountLabel: tData.accountLabel || tData.accountPhone || tData.accountId,
+        },
+        messages: [],
+        note: 'Personal contact — messages and timing are never fetched or shown.',
+      };
+    }
+    const msgsSnap = await chatRef.collection('messages').orderBy('ts', 'desc').limit(limit).get();
     const suggested = suggestedFollowUpMessageForThread(brand.name, brand.website, brand.whatsapp, tData);
     return {
       brandId: brand.id,

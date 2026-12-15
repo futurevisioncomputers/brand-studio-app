@@ -113,9 +113,9 @@ export async function backfillBrandChatNames({
         cls.allowed &&
         cls.label === 'student' &&
         (data?.label !== 'student' || data?.customerType !== 'student' || data?.isSavedEnq === true);
-      if (curIsPlaceholder || needsStudentFix || (cls.allowed && (!data?.isSavedEnq || curName !== saved))) {
+      if (curIsPlaceholder || needsStudentFix || (!data?.manualCategory && cls.allowed && (!data?.isSavedEnq || curName !== saved))) {
         if (curName !== saved) patch.customerName = saved;
-        if (cls.allowed) {
+        if (cls.allowed && !data?.manualCategory) {
           patch.label = cls.label;
           patch.isSavedEnq = cls.label === 'enquiry';
           if (cls.label === 'student') {
@@ -245,23 +245,30 @@ export async function persistScannedMessageToBrand({
     { savedName: effectiveSavedName, phone: digits || customerKey, isGroup: Boolean(isGroup) },
     filterCfg,
   );
-  if (!check.allowed) {
+  if (!check.allowed && check.reason !== 'personal') {
     return { stored: false, reason: check.reason };
   }
 
   const cleanAcc = String(accountId || 'default').trim() || 'default';
   const storedDocId = chatDocIdFor(cleanAcc, customerKey);
   const chatRef = db.doc(`brands/${brandId}/waChats/${storedDocId}`);
-  const msgRef = chatRef.collection('messages').doc(String(msgId || `wa-${Date.now()}`));
-  const by = fromMe ? 'staff_phone' : 'customer';
-
-  const existingMsgSnap = await msgRef.get();
-  const msgExists = existingMsgSnap.exists;
-  const existingMediaUrl = msgExists ? String(existingMsgSnap.data()?.mediaUrl || '') : '';
   const existing = await chatRef.get();
   const prev = existing.exists ? existing.data() : null;
-  const prevLatest = prev?.lastMessageAt ? String(prev.lastMessageAt) : '';
-  const isNewer = !prevLatest || tsIso >= prevLatest;
+
+  const ALLOWED_MANUAL = new Set([
+    'inquiry',
+    'enquiry',
+    'follow_up_1',
+    'follow_up_2',
+    'follow_up_3',
+    'student',
+    'marketing',
+    'personal',
+    'other',
+  ]);
+  const manualOverrideNonPersonal = Boolean(
+    prev?.manualCategory && prev?.label && prev.label !== 'personal' && ALLOWED_MANUAL.has(String(prev.label)),
+  );
 
   const formattedPhone = digits ? `+${digits}` : customerKey;
   const cleanPush = String(pushName || displayName || '').trim();
@@ -278,27 +285,33 @@ export async function persistScannedMessageToBrand({
           ? prevName
           : candidateName || formattedPhone;
 
-  const isSavedEnq = check.label === 'student' ? false : check.label === 'enquiry' || Boolean(prev?.isSavedEnq);
-  const curStaffReplies = Number(prev?.staffReplyCount || 0) + (!msgExists && fromMe ? 1 : 0);
-  const msgMatchedStep = detectFollowUpStepFromText(text, filterCfg?.followUpTemplates);
+  const isSavedPersonalOnly = !check.allowed && check.reason === 'personal' && !manualOverrideNonPersonal;
+  const by = fromMe ? 'staff_phone' : 'customer';
   const prevMatchedStep = Number(prev?.matchedFollowUpStep || 0);
+  const msgMatchedStep = isSavedPersonalOnly ? null : detectFollowUpStepFromText(text, filterCfg?.followUpTemplates);
   const bestMatchedStep =
     msgMatchedStep && msgMatchedStep > prevMatchedStep ? msgMatchedStep : prevMatchedStep > 0 ? prevMatchedStep : null;
 
-  const baseCategoryLabel =
-    check.label === 'student'
+  const baseCategoryLabel = manualOverrideNonPersonal
+    ? String(prev.label)
+    : check.label === 'student'
       ? 'student'
       : check.label === 'enquiry'
         ? 'inquiry'
-        : prev?.manualCategory && ['inquiry', 'enquiry', 'follow_up_1', 'follow_up_2', 'follow_up_3', 'student', 'marketing', 'personal', 'other'].includes(String(prev.label || ''))
+        : prev?.manualCategory && ALLOWED_MANUAL.has(String(prev.label || ''))
           ? String(prev.label)
-          : classifyUnsavedChatCategory({
-              text,
-              mediaType,
-              adTitle,
-              fromMe,
-              prevLabel: prev?.label,
-            });
+          : isSavedPersonalOnly
+            ? 'personal'
+            : classifyUnsavedChatCategory(
+                {
+                  text,
+                  mediaType,
+                  adTitle,
+                  fromMe,
+                  prevLabel: prev?.label,
+                },
+                filterCfg,
+              );
   const effectiveLabel =
     prev?.manualCategory
       ? baseCategoryLabel
@@ -311,6 +324,53 @@ export async function persistScannedMessageToBrand({
             : bestMatchedStep === 2
               ? 'follow_up_1'
               : baseCategoryLabel;
+
+  // NEVER fetch/store messages, timestamps, or media for Personal contacts — store only number + name + label.
+  if (effectiveLabel === 'personal') {
+    const personalStub = {
+      id: storedDocId,
+      brandId,
+      accountId: cleanAcc,
+      ...(accountLabel ? { accountLabel } : {}),
+      ...(accountPhone ? { accountPhone } : {}),
+      source: 'scanner',
+      phone: formattedPhone,
+      chatJid: chatJid || `${customerKey}@s.whatsapp.net`,
+      customerName: resolvedName,
+      ...(cleanPush && cleanPush !== formattedPhone && !cleanPush.startsWith('WhatsApp User ')
+        ? { pushName: cleanPush.slice(0, 100) }
+        : {}),
+      label: 'personal',
+      isSavedContact: Boolean(effectiveSavedName) || prev?.isSavedContact === true,
+      isSavedEnq: false,
+      customerType: 'personal',
+      updatedAt: new Date().toISOString(),
+    };
+    if (prev) {
+      if (prev.lastText !== undefined) personalStub.lastText = FieldValue.delete();
+      if (prev.lastMessageAt !== undefined) personalStub.lastMessageAt = FieldValue.delete();
+      if (prev.lastCustomerAt !== undefined) personalStub.lastCustomerAt = FieldValue.delete();
+      if (prev.lastStaffAt !== undefined) personalStub.lastStaffAt = FieldValue.delete();
+      if (prev.lastMessageBy !== undefined) personalStub.lastMessageBy = FieldValue.delete();
+      if (prev.followUpStep !== undefined) personalStub.followUpStep = FieldValue.delete();
+      if (prev.unread !== undefined) personalStub.unread = FieldValue.delete();
+      if (prev.stage !== undefined) personalStub.stage = FieldValue.delete();
+      if (prev.adTitle !== undefined) personalStub.adTitle = FieldValue.delete();
+      if (prev.matchedKeywords !== undefined) personalStub.matchedKeywords = FieldValue.delete();
+    }
+    await chatRef.set(personalStub, { merge: true });
+    return { stored: false, storedContactOnly: true, reason: 'personal', label: 'personal', phone: digits || customerKey, docId: storedDocId };
+  }
+
+  const msgRef = chatRef.collection('messages').doc(String(msgId || `wa-${Date.now()}`));
+  const existingMsgSnap = await msgRef.get();
+  const msgExists = existingMsgSnap.exists;
+  const existingMediaUrl = msgExists ? String(existingMsgSnap.data()?.mediaUrl || '') : '';
+  const prevLatest = prev?.lastMessageAt ? String(prev.lastMessageAt) : '';
+  const isNewer = !prevLatest || tsIso >= prevLatest;
+
+  const isSavedEnq = check.label === 'student' ? false : check.label === 'enquiry' || Boolean(prev?.isSavedEnq);
+  const curStaffReplies = Number(prev?.staffReplyCount || 0) + (!msgExists && fromMe ? 1 : 0);
   const customerType =
     check.label === 'student'
       ? 'student'
@@ -450,6 +510,7 @@ class BrandScannerSession {
     this.qrDataUrl = null;
     this.pairingCode = null;
     this.linkedNumber = null;
+    this.lastLinkedNumber = null;
     this.lastError = null;
     this.retries = 0;
     this.lidMap = new Map();
@@ -586,18 +647,24 @@ class BrandScannerSession {
     return wa;
   }
 
-  async writeSessionDoc(force = false) {
+  async writeSessionDoc(force = false, clearLastLinked = false) {
     if (!force && Date.now() - this.lastSessionWriteAt < 15_000) {
       return;
     }
     this.lastSessionWriteAt = Date.now();
     const now = new Date().toISOString();
+    const effectiveLastLinked = clearLastLinked ? null : this.linkedNumber || this.lastLinkedNumber;
     const payload = {
       brandId: this.brandId,
       accountId: this.accountId,
       accountLabel: this.accountLabel,
       state: this.state,
       linkedNumber: this.linkedNumber,
+      ...(clearLastLinked
+        ? { lastLinkedNumber: null }
+        : effectiveLastLinked
+          ? { lastLinkedNumber: effectiveLastLinked }
+          : {}),
       qrDataUrl: this.state === 'waiting_for_qr' ? this.qrDataUrl : null,
       pairingCode: this.pairingCode,
       syncedChats: this.syncedChatsSet.size || this.syncedCount,
@@ -733,13 +800,6 @@ class BrandScannerSession {
 
     const unixSec = Number(msg.messageTimestamp);
     const tsMs = Number.isFinite(unixSec) && unixSec > 0 ? unixSec * 1000 : Date.now();
-    const prevAnchor = this.chatAnchors.get(chatJid);
-    const nextLatest = prevAnchor ? Math.max(prevAnchor.latestTsMs || 0, tsMs) : tsMs;
-    if (!prevAnchor || tsMs < prevAnchor.tsMs) {
-      this.chatAnchors.set(chatJid, { key, tsMs, latestTsMs: nextLatest });
-    } else if (nextLatest > (prevAnchor.latestTsMs || 0)) {
-      this.chatAnchors.set(chatJid, { ...prevAnchor, latestTsMs: nextLatest });
-    }
 
     const normLid = isLidUser(key.remoteJid) ? jidNormalizedUser(key.remoteJid) : '';
     const savedName =
@@ -790,6 +850,15 @@ class BrandScannerSession {
     if (res.stored) {
       this.syncedCount += 1;
       this.syncedChatsSet.add(res.docId || docId);
+      const prevAnchor = this.chatAnchors.get(chatJid);
+      const nextLatest = prevAnchor ? Math.max(prevAnchor.latestTsMs || 0, tsMs) : tsMs;
+      if (!prevAnchor || tsMs < prevAnchor.tsMs) {
+        this.chatAnchors.set(chatJid, { key, tsMs, latestTsMs: nextLatest });
+      } else if (nextLatest > (prevAnchor.latestTsMs || 0)) {
+        this.chatAnchors.set(chatJid, { ...prevAnchor, latestTsMs: nextLatest });
+      }
+    } else if (res.reason === 'personal') {
+      this.chatAnchors.delete(chatJid);
     }
     return res;
   }
@@ -1109,6 +1178,7 @@ class BrandScannerSession {
         this.retries = 0;
         this.lastError = null;
         this.linkedNumber = sock.user?.id ? `+${jidNormalizedUser(sock.user.id).split('@')[0]}` : null;
+        if (this.linkedNumber) this.lastLinkedNumber = this.linkedNumber;
         if (state?.creds?.me?.id && !state.creds.registered) {
           state.creds.registered = true;
           this.credsSaveQueue = this.credsSaveQueue.then(() => saveCreds()).catch(() => {});
@@ -1195,11 +1265,12 @@ class BrandScannerSession {
     this.qrDataUrl = null;
     this.pairingCode = null;
     this.linkedNumber = null;
+    this.lastLinkedNumber = null;
     this.lastError = null;
     this.syncedCount = 0;
     this.syncedChatsSet.clear();
     await clearFirestoreAuthState(this.db, this.brandId, this.accountId);
-    await this.writeSessionDoc();
+    await this.writeSessionDoc(true, true);
     return this.getPublicStatus();
   }
 }

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  WHATSAPP_SIMPLE_LABEL_META,
   buildAdvancedWhatsAppReport,
   formatIstDateTime,
+  getBrandSimpleLabelTitle,
   isPersonalContactNameHidden,
   resolveSimpleWhatsAppLabel,
   suggestedFollowUpMessageForThread,
@@ -66,6 +66,61 @@ function formatNameAndPhone(name: string | undefined, phone: string | undefined)
   const cleanName = String(name || '').trim();
   if (!cleanName || cleanName === cleanPhone) return { primary: cleanPhone || 'Unknown', secondary: '' };
   return { primary: cleanName, secondary: cleanPhone };
+}
+
+function getConnectionBadge(state?: string | null, accountMode?: string, configured?: boolean) {
+  if (accountMode === 'cloud_api') {
+    return configured
+      ? {
+          isConnected: true,
+          label: 'Connected',
+          dot: 'bg-emerald-500',
+          chip: 'border-emerald-300 bg-emerald-50 text-emerald-900',
+          chipActive: 'border-emerald-300/60 bg-emerald-500/25 text-emerald-100',
+        }
+      : {
+          isConnected: false,
+          label: 'Disconnected',
+          dot: 'bg-rose-500',
+          chip: 'border-rose-200 bg-rose-50 text-rose-900',
+          chipActive: 'border-rose-300/60 bg-rose-500/25 text-rose-100',
+        };
+  }
+  const s = String(state || '').toLowerCase();
+  if (s === 'open') {
+    return {
+      isConnected: true,
+      label: 'Connected',
+      dot: 'bg-emerald-500',
+      chip: 'border-emerald-300 bg-emerald-50 text-emerald-900',
+      chipActive: 'border-emerald-300/60 bg-emerald-500/25 text-emerald-100',
+    };
+  }
+  if (s === 'waiting_for_qr') {
+    return {
+      isConnected: false,
+      label: 'Waiting QR',
+      dot: 'bg-amber-500',
+      chip: 'border-amber-300 bg-amber-50 text-amber-900',
+      chipActive: 'border-amber-300/60 bg-amber-500/25 text-amber-100',
+    };
+  }
+  if (s === 'connecting' || s === 'reconnecting' || s === 'starting') {
+    return {
+      isConnected: false,
+      label: 'Connecting…',
+      dot: 'bg-sky-500',
+      chip: 'border-sky-300 bg-sky-50 text-sky-900',
+      chipActive: 'border-sky-300/60 bg-sky-500/25 text-sky-100',
+    };
+  }
+  return {
+    isConnected: false,
+    label: 'Disconnected',
+    dot: 'bg-rose-500',
+    chip: 'border-rose-200 bg-rose-50 text-rose-900',
+    chipActive: 'border-rose-300/60 bg-rose-500/25 text-rose-100',
+  };
 }
 
 export default function WhatsAppPage() {
@@ -171,6 +226,7 @@ export default function WhatsAppPage() {
     patch: Parameters<typeof updateWhatsAppThread>[2],
   ) {
     if (!brand) return;
+    const nowIso = new Date().toISOString();
     setThreads((prev) =>
       prev.map((t) =>
         t.id === chatId
@@ -183,6 +239,15 @@ export default function WhatsAppPage() {
                 ? { isSavedEnq: patch.isSavedEnq, label: patch.isSavedEnq ? 'inquiry' : patch.label || 'other' }
                 : patch.label
                   ? { label: patch.label, manualCategory: true }
+                  : {}),
+              ...(patch.label === 'personal'
+                ? { lastText: '', lastMessageAt: '', customerType: 'personal' as const }
+                : t.label === 'personal' && patch.label
+                  ? {
+                      lastMessageAt: t.lastMessageAt || nowIso,
+                      lastText: t.lastText || 'Moved from Personal — next sync will fetch messages.',
+                      customerType: (patch.label === 'student' ? 'student' : 'new_enquiry') as WhatsAppThread['customerType'],
+                    }
                   : {}),
               ...(patch.followUpStep ? { followUpStep: patch.followUpStep } : {}),
             }
@@ -309,6 +374,7 @@ export default function WhatsAppPage() {
 
   const canReply = can('wa_reply', brand.id);
   const canManage = can('wa_manage', brand.id);
+  const canUnlockPersonal = can('wa_unlock_personal', brand.id);
 
   const visibleThreads = accountScopedThreads.filter((t) => {
     const simpleLabel = resolveSimpleWhatsAppLabel(t, brand.whatsapp?.businessMarkers);
@@ -349,10 +415,10 @@ export default function WhatsAppPage() {
       return [
         t.customerName,
         t.phone,
-        WHATSAPP_SIMPLE_LABEL_META[sl].title,
-        formatIstDateTime(t.lastMessageAt),
+        getBrandSimpleLabelTitle(sl, brand.whatsapp),
+        sl === 'personal' ? '—' : formatIstDateTime(t.lastMessageAt),
         t.accountLabel || t.accountPhone || t.accountId || 'Main',
-        sl === 'personal' ? 'Personal contact — messages hidden' : t.lastText,
+        sl === 'personal' ? 'Personal contact — no messages fetched' : t.lastText,
       ]
         .map(esc)
         .join(',');
@@ -374,17 +440,69 @@ export default function WhatsAppPage() {
     selectedThread && isPersonalContactNameHidden(selectedThread, brand?.whatsapp?.businessMarkers),
   );
 
-  const accountOptions: { id: string; label: string; phone?: string | null; state?: string }[] =
+  const threadPhoneByAccount = new Map<string, string>();
+  for (const t of threads) {
+    const accId = t.accountId || 'default';
+    if (!threadPhoneByAccount.has(accId) && t.accountPhone) {
+      threadPhoneByAccount.set(accId, t.accountPhone);
+    }
+  }
+
+  const accountOptions: {
+    id: string;
+    label: string;
+    phone?: string | null;
+    state?: string;
+    mode?: string;
+    configured?: boolean;
+    lastError?: string | null;
+  }[] =
     accounts.length > 0
-      ? accounts.map((a) => ({ id: a.id, label: a.label, phone: a.linkedNumber || a.displayPhone, state: a.state }))
+      ? accounts.map((a) => {
+          const isDefault = a.id === 'default';
+          const effectiveState =
+            isDefault && session?.updatedAt && (!a.updatedAt || session.updatedAt >= a.updatedAt)
+              ? session.state
+              : a.state || (isDefault ? session?.state || brand.whatsapp?.scannerState : 'idle');
+          return {
+            id: a.id,
+            label: a.label,
+            phone:
+              a.linkedNumber ||
+              a.lastLinkedNumber ||
+              a.displayPhone ||
+              threadPhoneByAccount.get(a.id) ||
+              (isDefault ? session?.linkedNumber || brand.whatsapp?.linkedScannerPhone || brand.whatsapp?.displayPhone : undefined),
+            state: effectiveState,
+            mode: a.mode || mode,
+            configured: a.configured ?? brand.whatsapp?.configured,
+            lastError: a.lastError ?? (isDefault ? session?.lastError : null),
+          };
+        })
       : [
           {
             id: 'default',
             label: 'Main Number',
-            phone: session?.linkedNumber || brand.whatsapp?.linkedScannerPhone || brand.whatsapp?.displayPhone,
-            state: session?.state || brand.whatsapp?.scannerState,
+            phone:
+              session?.linkedNumber ||
+              session?.lastLinkedNumber ||
+              threadPhoneByAccount.get('default') ||
+              brand.whatsapp?.linkedScannerPhone ||
+              brand.whatsapp?.displayPhone,
+            state: mode === 'cloud_api' ? (brand.whatsapp?.configured ? 'open' : 'idle') : session?.state || brand.whatsapp?.scannerState || 'idle',
+            mode,
+            configured: brand.whatsapp?.configured,
+            lastError: session?.lastError ?? null,
           },
         ];
+
+  const targetAccountId = accountFilter === 'all' ? 'default' : accountFilter;
+  const targetAccount = accountOptions.find((a) => a.id === targetAccountId) ?? accountOptions[0];
+  const targetConn = getConnectionBadge(targetAccount?.state, targetAccount?.mode ?? mode, targetAccount?.configured ?? brand.whatsapp?.configured);
+  const connectedAccountCount = accountOptions.filter((a) =>
+    getConnectionBadge(a.state, a.mode ?? mode, a.configured ?? brand.whatsapp?.configured).isConnected,
+  ).length;
+  const disconnectedAccountCount = accountOptions.length - connectedAccountCount;
 
   function openChatByPhoneOrId(phoneOrId: string, preferredAccId?: string) {
     const cleanPhone = String(phoneOrId || '').replace(/\D/g, '');
@@ -427,16 +545,46 @@ export default function WhatsAppPage() {
     }
   }
 
+  function syncAccountStateFromSession(accId: string, st: WhatsAppSessionState) {
+    setAccounts((prev) => {
+      const idx = prev.findIndex((a) => a.id === accId);
+      const patch: Partial<WhatsAppAccountSummary> = {
+        state: st.state,
+        linkedNumber: st.linkedNumber ?? null,
+        ...(st.lastLinkedNumber !== undefined ? { lastLinkedNumber: st.lastLinkedNumber } : {}),
+        qrDataUrl: st.qrDataUrl ?? null,
+        pairingCode: st.pairingCode ?? null,
+        lastError: st.lastError ?? null,
+        updatedAt: st.updatedAt || new Date().toISOString(),
+      };
+      if (idx >= 0) {
+        return prev.map((a, i) => (i === idx ? { ...a, ...patch } : a));
+      }
+      return [
+        ...prev,
+        {
+          id: accId,
+          brandId: brand?.id || '',
+          label: st.accountLabel || (accId === 'default' ? 'Main Number' : accId),
+          mode: 'scanner_readonly',
+          configured: true,
+          updatedAt: st.updatedAt || new Date().toISOString(),
+          ...patch,
+        },
+      ];
+    });
+  }
+
   async function logoutQrInCloud() {
     if (!brand) return;
-    const targetAccountId = accountFilter === 'all' ? 'default' : accountFilter;
-    if (!window.confirm(`Unlink WhatsApp Cloud Scanner (${targetAccountId}) for ${brand.name}? Stored chats stay saved.`)) {
+    if (!window.confirm(`Unlink WhatsApp Cloud Scanner (${targetAccount?.label || targetAccountId}) for ${brand.name}? Stored chats stay saved.`)) {
       return;
     }
     setScanning(true);
     try {
       const st = await logoutWhatsAppScanner(brand.id, targetAccountId);
-      setSession(st);
+      if (targetAccountId === 'default') setSession(st);
+      syncAccountStateFromSession(targetAccountId, st);
       setScannerQr(null);
       setScannerInfo('WhatsApp device unlinked cleanly. Click Link QR in Cloud whenever you want to link again.');
     } catch (err) {
@@ -450,7 +598,6 @@ export default function WhatsAppPage() {
     if (!brand) return;
     setScanning(true);
     setScannerInfo('');
-    const targetAccountId = accountFilter === 'all' ? 'default' : accountFilter;
     const pairingPhone = usePairingPhone && pairingPhoneInput.trim() ? pairingPhoneInput.trim() : undefined;
     const label = mobileLabelInput.trim() || undefined;
     try {
@@ -459,7 +606,8 @@ export default function WhatsAppPage() {
         ...(label ? { label } : {}),
         ...(pairingPhone ? { pairingPhone } : {}),
       });
-      setSession(st);
+      if (targetAccountId === 'default') setSession(st);
+      syncAccountStateFromSession(targetAccountId, st);
       setScannerQr(st.qrDataUrl || null);
       if (st.state === 'open') {
         setScannerInfo(`Cloud QR Scanner linked as ${st.linkedNumber || 'your WhatsApp number'}. Syncing chats into brands/${brand.id}/waChats.`);
@@ -472,7 +620,8 @@ export default function WhatsAppPage() {
         for (let i = 0; i < 6; i += 1) {
           await new Promise((r) => setTimeout(r, 1500));
           latest = await getWhatsAppScannerStatus(brand.id, targetAccountId).catch(() => latest);
-          setSession(latest);
+          if (targetAccountId === 'default') setSession(latest);
+          syncAccountStateFromSession(targetAccountId, latest);
           setScannerQr(latest.qrDataUrl || null);
           if (latest.qrDataUrl || latest.pairingCode || latest.state === 'open' || latest.state === 'disconnected' || latest.state === 'logged_out') {
             break;
@@ -613,7 +762,7 @@ export default function WhatsAppPage() {
             {(
               ['inquiry', 'follow_up_1', 'follow_up_2', 'follow_up_3', 'student', 'marketing', 'personal', 'other'] as const
             ).map((key) => {
-              const meta = WHATSAPP_SIMPLE_LABEL_META[key];
+              const title = getBrandSimpleLabelTitle(key, brand.whatsapp);
               const style = LOCAL_LABEL_STYLES[key];
               return (
                 <button
@@ -624,7 +773,7 @@ export default function WhatsAppPage() {
                     threadFilter === key ? style.active : 'bg-stone-100 text-slate-700 hover:bg-stone-200'
                   }`}
                 >
-                  {meta.title} ({labelCounts[key]})
+                  {title} ({labelCounts[key]})
                 </button>
               );
             })}
@@ -648,7 +797,8 @@ export default function WhatsAppPage() {
                 const active = selectedThread?.id === t.id;
                 const { primary, secondary } = formatNameAndPhone(t.customerName, t.phone);
                 const sl = resolveSimpleWhatsAppLabel(t, brand.whatsapp?.businessMarkers);
-                const meta = WHATSAPP_SIMPLE_LABEL_META[sl];
+                const isPersonalRow = sl === 'personal';
+                const labelTitle = getBrandSimpleLabelTitle(sl, brand.whatsapp);
                 const style = LOCAL_LABEL_STYLES[sl];
                 return (
                   <button
@@ -668,7 +818,7 @@ export default function WhatsAppPage() {
                               active ? 'bg-white/20 text-white' : style.badge
                             }`}
                           >
-                            {meta.title}
+                            {labelTitle}
                           </span>
                         </div>
                         {secondary && (
@@ -678,9 +828,11 @@ export default function WhatsAppPage() {
                         )}
                       </div>
                       <div className="shrink-0 text-right">
-                        <p className={`text-[10px] font-semibold ${active ? 'text-emerald-100' : 'text-slate-500'}`}>
-                          {formatIstDateTime(t.lastMessageAt)}
-                        </p>
+                        {!isPersonalRow && (
+                          <p className={`text-[10px] font-semibold ${active ? 'text-emerald-100' : 'text-slate-500'}`}>
+                            {formatIstDateTime(t.lastMessageAt)}
+                          </p>
+                        )}
                         {(t.accountPhone || t.accountLabel) && (
                           <span
                             className={`mt-0.5 inline-block rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
@@ -695,18 +847,20 @@ export default function WhatsAppPage() {
                     </div>
                     <div className="mt-1.5 flex items-center justify-between gap-2">
                       <p className={`truncate text-xs ${active ? 'text-white/90' : 'text-slate-600'}`}>
-                        {sl === 'personal' ? 'Personal contact · messages hidden' : t.lastText}
+                        {isPersonalRow ? 'Personal contact · verify name & number (no messages fetched)' : t.lastText}
                       </p>
-                      <div className="flex items-center gap-1 shrink-0">
-                        {t.draftsWaiting > 0 && (
-                          <span className="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-black text-slate-950">
-                            {t.draftsWaiting} draft
-                          </span>
-                        )}
-                        {t.lastMessageBy === 'customer' && (
-                          <span className="h-2 w-2 rounded-full bg-emerald-400" title="Customer waiting" />
-                        )}
-                      </div>
+                      {!isPersonalRow && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          {t.draftsWaiting > 0 && (
+                            <span className="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-black text-slate-950">
+                              {t.draftsWaiting} draft
+                            </span>
+                          )}
+                          {t.lastMessageBy === 'customer' && (
+                            <span className="h-2 w-2 rounded-full bg-emerald-400" title="Customer waiting" />
+                          )}
+                        </div>
+                      )}
                     </div>
                   </button>
                 );
@@ -739,14 +893,21 @@ export default function WhatsAppPage() {
                     </span>
                   </div>
                   <p className="text-[11px] text-emerald-100">
-                    Last active: {formatIstDateTime(selectedThread.lastMessageAt)}
-                    {(selectedThread.accountPhone || selectedThread.accountLabel)
-                      ? ` · Account: ${selectedThread.accountLabel || ''} ${selectedThread.accountPhone || ''}`
-                      : ''}
+                    {selectedIsPersonalHidden
+                      ? `Personal contact · No messages or timing fetched${
+                          selectedThread.accountPhone || selectedThread.accountLabel
+                            ? ` · Account: ${selectedThread.accountLabel || ''} ${selectedThread.accountPhone || ''}`
+                            : ''
+                        }`
+                      : `Last active: ${formatIstDateTime(selectedThread.lastMessageAt)}${
+                          selectedThread.accountPhone || selectedThread.accountLabel
+                            ? ` · Account: ${selectedThread.accountLabel || ''} ${selectedThread.accountPhone || ''}`
+                            : ''
+                        }`}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {canReply && (() => {
+                  {canReply && (!selectedIsPersonalHidden || canUnlockPersonal) ? (() => {
                     const simpleLabel = resolveSimpleWhatsAppLabel(selectedThread, brand.whatsapp?.businessMarkers);
                     return (
                       <select
@@ -766,17 +927,21 @@ export default function WhatsAppPage() {
                         }}
                         className="rounded-lg bg-white/95 px-2.5 py-1 text-xs font-extrabold text-slate-900"
                       >
-                        <option value="inquiry">Inquiry (Brochure)</option>
-                        <option value="follow_up_1">Follow-up 1</option>
-                        <option value="follow_up_2">Follow-up 2</option>
-                        <option value="follow_up_3">Follow-up 3</option>
-                        <option value="student">Student</option>
-                        <option value="marketing">Marketing</option>
-                        <option value="personal">Personal (Hide Chats)</option>
-                        <option value="other">Others</option>
+                        <option value="inquiry">{getBrandSimpleLabelTitle('inquiry', brand.whatsapp)}</option>
+                        <option value="follow_up_1">{getBrandSimpleLabelTitle('follow_up_1', brand.whatsapp)}</option>
+                        <option value="follow_up_2">{getBrandSimpleLabelTitle('follow_up_2', brand.whatsapp)}</option>
+                        <option value="follow_up_3">{getBrandSimpleLabelTitle('follow_up_3', brand.whatsapp)}</option>
+                        <option value="student">{getBrandSimpleLabelTitle('student', brand.whatsapp)}</option>
+                        <option value="marketing">{getBrandSimpleLabelTitle('marketing', brand.whatsapp)}</option>
+                        <option value="personal">{getBrandSimpleLabelTitle('personal', brand.whatsapp)} (Hide Chats)</option>
+                        <option value="other">{getBrandSimpleLabelTitle('other', brand.whatsapp)}</option>
                       </select>
                     );
-                  })()}
+                  })() : selectedIsPersonalHidden ? (
+                    <span className="rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-extrabold text-rose-100">
+                      Locked (Personal · Admin only)
+                    </span>
+                  ) : null}
                   {canManage && (
                     <button
                       type="button"
@@ -792,15 +957,56 @@ export default function WhatsAppPage() {
               {/* WhatsApp Warm Chat Canvas */}
               <div className="flex-1 space-y-2.5 bg-[#efeae2] p-4 max-h-[380px] overflow-y-auto">
                 {selectedIsPersonalHidden ? (
-                  <div className="mx-auto my-8 max-w-md rounded-2xl border border-stone-200 bg-white/95 p-5 text-center text-xs text-slate-700 shadow-xs space-y-2">
-                    <ShieldCheck className="mx-auto h-6 w-6 text-slate-500" />
-                    <p className="font-extrabold text-slate-900">
-                      {formatNameAndPhone(selectedThread.customerName, selectedThread.phone).primary}
-                    </p>
+                  <div className="mx-auto my-8 max-w-md rounded-2xl border border-stone-200 bg-white/95 p-5 text-center text-xs text-slate-700 shadow-xs space-y-3">
+                    <ShieldCheck className="mx-auto h-6 w-6 text-rose-600" />
+                    <div>
+                      <p className="font-extrabold text-sm text-slate-900">
+                        {formatNameAndPhone(selectedThread.customerName, selectedThread.phone).primary}
+                      </p>
+                      <p className="mt-0.5 font-mono text-xs font-bold text-slate-600">{selectedThread.phone}</p>
+                    </div>
                     <p className="text-slate-600">
-                      Only contact name is shown. Messages are hidden because this contact number is already saved in
-                      your phonebook without <strong>Inquiry/Enq</strong>, <strong>Vesu</strong>,{' '}
-                      <strong>Citylight</strong>, <strong>Pal</strong>, or <strong>Student</strong> (personal contact).
+                      Marked as <strong>Personal</strong>. No messages, timing, or media are fetched or stored for this number.
+                    </p>
+                    {canUnlockPersonal ? (
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void patchThreadAndSync(selectedThread.id, {
+                              label: 'other',
+                              manualCategory: true,
+                              followUpStep: 1,
+                              stage: 'followup_1',
+                              isSavedEnq: false,
+                            })
+                          }
+                          className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                        >
+                          Not Personal → Move to {getBrandSimpleLabelTitle('other', brand.whatsapp)}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void patchThreadAndSync(selectedThread.id, {
+                              label: 'inquiry',
+                              manualCategory: true,
+                              followUpStep: 1,
+                              stage: 'followup_1',
+                            })
+                          }
+                          className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold text-slate-800 hover:bg-stone-50"
+                        >
+                          Move to {getBrandSimpleLabelTitle('inquiry', brand.whatsapp)}
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="rounded-xl bg-rose-50 px-3 py-2 text-[11px] font-bold text-rose-800">
+                        Only the Brand Admin can change a Personal contact to {getBrandSimpleLabelTitle('other', brand.whatsapp)} — staff cannot unlock personal chats.
+                      </p>
+                    )}
+                    <p className="text-[11px] text-slate-500">
+                      If this is a business/other contact, changing to <strong>Others</strong> keeps that label permanently and fetches messages on the next sync.
                     </p>
                   </div>
                 ) : messages.length === 0 ? (
@@ -1115,12 +1321,12 @@ export default function WhatsAppPage() {
         </div>
       )}
 
-      {/* Per-Number Filter Bar (shown whenever brand has WhatsApp configured) */}
+      {/* Per-Number Filter Bar & Live Connection Status */}
       {mode !== 'none' && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-stone-200 bg-white px-4 py-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1 font-bold text-slate-700 mr-1">
-              <Phone className="h-3.5 w-3.5 text-teal-700" /> Filter Number:
+              <Phone className="h-3.5 w-3.5 text-teal-700" /> WhatsApp Numbers:
             </span>
             <button
               type="button"
@@ -1129,34 +1335,62 @@ export default function WhatsAppPage() {
                 accountFilter === 'all' ? 'bg-slate-900 text-white' : 'bg-stone-100 text-slate-700 hover:bg-stone-200'
               }`}
             >
-              All Numbers (Mix All Chats · {threads.length})
+              All Numbers ({threads.length})
             </button>
             {accountOptions.map((acc) => {
               const count = threads.filter((t) => (t.accountId || 'default') === acc.id).length;
+              const badge = getConnectionBadge(acc.state, acc.mode ?? mode, acc.configured ?? brand.whatsapp?.configured);
+              const selected = accountFilter === acc.id;
               return (
                 <button
                   key={acc.id}
                   type="button"
                   onClick={() => setAccountFilter(acc.id)}
-                  className={`rounded-full px-3 py-1 font-bold ${
-                    accountFilter === acc.id ? 'bg-teal-800 text-white' : 'bg-stone-100 text-slate-700 hover:bg-stone-200'
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-bold transition ${
+                    selected
+                      ? 'border-teal-800 bg-teal-800 text-white'
+                      : 'border-stone-200 bg-stone-50 text-slate-800 hover:bg-stone-100'
                   }`}
                 >
-                  {acc.label}
-                  {acc.phone ? ` (${acc.phone})` : ''} · {count}
+                  <span className={`h-2 w-2 rounded-full ${badge.dot}`} />
+                  <span>
+                    {acc.label}
+                    {acc.phone ? ` (${acc.phone})` : ''}
+                  </span>
+                  <span
+                    className={`rounded-full border px-1.5 py-0.5 text-[10px] font-extrabold ${
+                      selected ? badge.chipActive : badge.chip
+                    }`}
+                  >
+                    {badge.label}
+                  </span>
+                  <span className={selected ? 'text-white/80' : 'text-slate-500'}>· {count}</span>
                 </button>
               );
             })}
           </div>
-          {canManage && (
-            <button
-              type="button"
-              onClick={openSettings}
-              className="text-xs font-bold text-teal-800 hover:underline"
-            >
-              + Add / Manage Numbers
-            </button>
-          )}
+          <div className="flex items-center gap-3">
+            <span className="inline-flex items-center gap-2 text-[11px] font-bold text-slate-600">
+              <span className="inline-flex items-center gap-1 text-emerald-800">
+                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                {connectedAccountCount} Connected
+              </span>
+              <span className="text-slate-300">·</span>
+              <span className="inline-flex items-center gap-1 text-rose-800">
+                <span className="h-2 w-2 rounded-full bg-rose-500" />
+                {disconnectedAccountCount} Disconnected
+              </span>
+            </span>
+            {canManage && (
+              <button
+                type="button"
+                onClick={openSettings}
+                className="text-xs font-bold text-teal-800 hover:underline"
+              >
+                + Add / Manage Numbers
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -1166,14 +1400,21 @@ export default function WhatsAppPage() {
           <div className="rounded-3xl border border-stone-200 bg-white p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-extrabold text-slate-900">
-                  Cloud QR Scanner &amp; Follow-Up Report ({brand.name})
-                </h2>
-                <p className="text-xs text-slate-500">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    Cloud QR Scanner &amp; Follow-Up Report ({brand.name})
+                  </h2>
+                  {targetAccount && (
+                    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold ${targetConn.chip}`}>
+                      <span className={`h-2 w-2 rounded-full ${targetConn.dot}`} />
+                      {targetAccount.label}
+                      {targetAccount.phone ? ` (${targetAccount.phone})` : ''} · {targetConn.label}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
                   Isolated per brand in <code>brands/{brand.id}/waChats</code>. Reads chats only — never auto-sends WhatsApp messages.
-                  {session?.linkedNumber || brand.whatsapp?.linkedScannerPhone
-                    ? ` Linked: ${session?.linkedNumber || brand.whatsapp?.linkedScannerPhone}`
-                    : ''}
+                  {targetAccount?.lastError ? ` Status note: ${targetAccount.lastError}` : ''}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1208,13 +1449,15 @@ export default function WhatsAppPage() {
                     type="button"
                     onClick={() => void linkQrInCloud()}
                     disabled={scanning}
-                    className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-sky-800 px-4 py-2 text-xs font-bold text-white hover:bg-sky-900 disabled:opacity-50"
+                    className={`inline-flex min-h-10 items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-50 ${
+                      targetConn.isConnected ? 'bg-emerald-700 hover:bg-emerald-800' : 'bg-sky-800 hover:bg-sky-900'
+                    }`}
                   >
                     <QrCode className="h-3.5 w-3.5" />
-                    {session?.state === 'open' ? 'Cloud QR Linked' : 'Link QR in Cloud'}
+                    {targetConn.isConnected ? `Connected (${targetAccount?.label || 'QR'})` : `Link QR (${targetAccount?.label || 'Cloud'})`}
                   </button>
                 )}
-                {canManage && (hasLinkedScanner || Boolean(session?.linkedNumber || brand.whatsapp?.linkedScannerPhone)) && (
+                {canManage && (targetConn.isConnected || hasLinkedScanner) && (
                   <button
                     type="button"
                     onClick={() => void logoutQrInCloud()}
@@ -1255,7 +1498,7 @@ export default function WhatsAppPage() {
             </div>
 
             {scannerInfo && <p className="rounded-xl bg-sky-50 px-3.5 py-2 text-xs font-semibold text-sky-950">{scannerInfo}</p>}
-            {(activeQr || session?.pairingCode || session?.state !== 'open') && (
+            {(activeQr || session?.pairingCode || !targetConn.isConnected) && (
               <div className="space-y-3 rounded-2xl border border-sky-200 bg-sky-50/40 p-4">
                 {(activeQr || session?.pairingCode) && (
                   <div className="flex flex-wrap items-center gap-4">
@@ -1277,7 +1520,7 @@ export default function WhatsAppPage() {
                     </div>
                   </div>
                 )}
-                {canManage && session?.state !== 'open' && (
+                {canManage && !targetConn.isConnected && (
                   <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-sky-200/70">
                     <input
                       value={mobileLabelInput}
@@ -1372,7 +1615,7 @@ export default function WhatsAppPage() {
                     {(
                       ['inquiry', 'follow_up_1', 'follow_up_2', 'follow_up_3', 'student', 'marketing', 'personal', 'other'] as const
                     ).map((key) => {
-                      const meta = WHATSAPP_SIMPLE_LABEL_META[key];
+                      const title = getBrandSimpleLabelTitle(key, brand.whatsapp);
                       return (
                         <button
                           key={key}
@@ -1380,7 +1623,7 @@ export default function WhatsAppPage() {
                           onClick={() => setThreadFilter(key)}
                           className="rounded-2xl border border-stone-200 bg-stone-50 p-3 text-left hover:bg-stone-100"
                         >
-                          <p className="font-semibold text-slate-700">{meta.title}</p>
+                          <p className="font-semibold text-slate-700">{title}</p>
                           <p className="mt-0.5 text-xl font-black text-slate-900">{labelCounts[key]}</p>
                         </button>
                       );

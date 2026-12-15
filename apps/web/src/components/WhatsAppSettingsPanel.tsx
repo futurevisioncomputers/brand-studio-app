@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   defaultFollowUpTemplatesForBrand,
+  deriveWhatsAppClassificationFromFactSheet,
   type BrandProfile,
   type WhatsAppAccountSummary,
   type WhatsAppChatbotMode,
@@ -30,11 +31,33 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
   } = useStudio();
 
   const wa = brand.whatsapp;
+  const derivedDefaults = deriveWhatsAppClassificationFromFactSheet({
+    brandId: brand.id,
+    brandName: brand.name,
+    factSheet: wa?.factSheet,
+    aiSummary: `${brand.industryLabel || ''} ${brand.branches || ''} ${(brand.leadKeywords ?? []).join(' ')}`,
+    website: brand.website,
+    cities: brand.locations,
+  });
   const [mode, setMode] = useState<WhatsAppMode>(wa?.mode ?? 'none');
   const [personalFilter, setPersonalFilter] = useState(wa?.personalFilter !== false);
-  const [enquiryMarkers, setEnquiryMarkers] = useState((wa?.businessMarkers?.enquiry ?? ['enq', 'enquiry']).join(', '));
+  const [enquiryMarkers, setEnquiryMarkers] = useState(
+    (wa?.businessMarkers?.enquiry ?? derivedDefaults.businessMarkers.enquiry).join(', '),
+  );
   const [studentMarkers, setStudentMarkers] = useState(
-    (wa?.businessMarkers?.student ?? ['student', 'citylight', 'city light', 'vesu', 'pal']).join(', '),
+    (wa?.businessMarkers?.student ?? derivedDefaults.businessMarkers.student).join(', '),
+  );
+  const [inquiryLabelTitle, setInquiryLabelTitle] = useState(
+    wa?.labelTitles?.inquiry ?? derivedDefaults.labelTitles.inquiry ?? 'Inquiry',
+  );
+  const [convertedLabelTitle, setConvertedLabelTitle] = useState(
+    wa?.labelTitles?.student ?? derivedDefaults.labelTitles.student ?? 'Student',
+  );
+  const [enquiryKeywords, setEnquiryKeywords] = useState(
+    (wa?.enquiryKeywords ?? derivedDefaults.enquiryKeywords).join(', '),
+  );
+  const [marketingKeywords, setMarketingKeywords] = useState(
+    (wa?.marketingKeywords ?? derivedDefaults.marketingKeywords).join(', '),
   );
   const [blockedPhones, setBlockedPhones] = useState((wa?.blockedPhones ?? []).join(', '));
 
@@ -78,11 +101,33 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
   const [copiedHook, setCopiedHook] = useState(false);
 
   useEffect(() => {
+    const nextDerived = deriveWhatsAppClassificationFromFactSheet({
+      brandId: brand.id,
+      brandName: brand.name,
+      factSheet: brand.whatsapp?.factSheet,
+      aiSummary: `${brand.industryLabel || ''} ${brand.branches || ''} ${(brand.leadKeywords ?? []).join(' ')}`,
+      website: brand.website,
+      cities: brand.locations,
+    });
     setMode(brand.whatsapp?.mode ?? 'none');
     setPersonalFilter(brand.whatsapp?.personalFilter !== false);
-    setEnquiryMarkers((brand.whatsapp?.businessMarkers?.enquiry ?? ['enq', 'enquiry']).join(', '));
+    setEnquiryMarkers(
+      (brand.whatsapp?.businessMarkers?.enquiry ?? nextDerived.businessMarkers.enquiry).join(', '),
+    );
     setStudentMarkers(
-      (brand.whatsapp?.businessMarkers?.student ?? ['student', 'citylight', 'city light', 'vesu', 'pal']).join(', '),
+      (brand.whatsapp?.businessMarkers?.student ?? nextDerived.businessMarkers.student).join(', '),
+    );
+    setInquiryLabelTitle(
+      brand.whatsapp?.labelTitles?.inquiry ?? nextDerived.labelTitles.inquiry ?? 'Inquiry',
+    );
+    setConvertedLabelTitle(
+      brand.whatsapp?.labelTitles?.student ?? nextDerived.labelTitles.student ?? 'Student',
+    );
+    setEnquiryKeywords(
+      (brand.whatsapp?.enquiryKeywords ?? nextDerived.enquiryKeywords).join(', '),
+    );
+    setMarketingKeywords(
+      (brand.whatsapp?.marketingKeywords ?? nextDerived.marketingKeywords).join(', '),
     );
     setBlockedPhones((brand.whatsapp?.blockedPhones ?? []).join(', '));
     setPhoneNumberId(brand.whatsapp?.phoneNumberId ?? '');
@@ -201,6 +246,7 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
     try {
       const s = await getWhatsAppScannerStatus(brand.id, selectedAccountId);
       setScannerStatus(s);
+      void fetchWhatsAppAccountsData(brand.id, { force: true }).then(setAccounts).catch(() => {});
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Failed to check Cloud QR status.');
     } finally {
@@ -214,6 +260,7 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
     try {
       const s = await logoutWhatsAppScanner(brand.id, selectedAccountId);
       setScannerStatus(s);
+      void fetchWhatsAppAccountsData(brand.id, { force: true }).then(setAccounts).catch(() => {});
       showToast({ message: `Unlinked ${activeAccount?.label || 'account'} from ${brand.name}.` });
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Failed to unlink phone.');
@@ -318,6 +365,12 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
         personalFilter,
         enquiryMarkers,
         studentMarkers,
+        labelTitles: {
+          inquiry: inquiryLabelTitle.trim() || 'Inquiry',
+          student: convertedLabelTitle.trim() || 'Student',
+        },
+        enquiryKeywords,
+        marketingKeywords,
         blockedPhones,
         ...(scannerStatus?.linkedNumber ? { linkedScannerPhone: scannerStatus.linkedNumber } : {}),
         phoneNumberId,
@@ -512,24 +565,48 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
                       label: 'Main Number',
                       mode: 'scanner_readonly' as const,
                       linkedNumber: wa?.linkedScannerPhone ?? null,
+                      lastLinkedNumber: wa?.displayPhone ?? null,
                       state: wa?.scannerState || 'idle',
                       updatedAt: '',
                     },
                   ]
               ).map((acc) => {
                 const selected = selectedAccountId === acc.id;
+                const phoneText =
+                  acc.linkedNumber ||
+                  acc.lastLinkedNumber ||
+                  acc.displayPhone ||
+                  (acc.id === 'default' ? wa?.linkedScannerPhone || wa?.displayPhone : '');
+                const isConnected = acc.state === 'open';
+                const isWaiting = acc.state === 'waiting_for_qr' || acc.state === 'connecting' || acc.state === 'reconnecting';
+                const statusWord = isConnected ? 'Connected' : acc.state === 'waiting_for_qr' ? 'Waiting QR' : isWaiting ? 'Connecting' : 'Disconnected';
+                const dotCls = isConnected ? 'bg-emerald-500' : isWaiting ? 'bg-amber-500' : 'bg-rose-500';
+                const statusTextCls = selected
+                  ? isConnected
+                    ? 'text-emerald-300'
+                    : isWaiting
+                      ? 'text-amber-300'
+                      : 'text-rose-300'
+                  : isConnected
+                    ? 'text-emerald-800'
+                    : isWaiting
+                      ? 'text-amber-800'
+                      : 'text-rose-800';
                 return (
                   <div key={acc.id} className="inline-flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => setSelectedAccountId(acc.id)}
-                      className={`rounded-full px-3 py-1 text-xs font-bold ${
+                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${
                         selected ? 'bg-slate-900 text-white' : 'bg-stone-100 text-slate-800 hover:bg-stone-200'
                       }`}
                     >
-                      {acc.label}
-                      {acc.linkedNumber ? ` (${acc.linkedNumber})` : ''}
-                      {acc.state === 'open' ? ' · Live' : ''}
+                      <span className={`h-2 w-2 rounded-full ${dotCls}`} />
+                      <span>
+                        {acc.label}
+                        {phoneText ? ` (${phoneText})` : ''}
+                      </span>
+                      <span className={statusTextCls}>· {statusWord}</span>
                     </button>
                     {acc.id !== 'default' && (
                       <button
@@ -581,12 +658,43 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
 
           {displayScannerStatus && (
             <div className="rounded-xl border border-sky-200 bg-white p-4 text-xs text-slate-700 space-y-2">
-              <p className="font-bold">
-                Cloud Scanner Status ({displayScannerStatus.accountLabel || selectedAccountId}):{' '}
-                <span className="uppercase">{displayScannerStatus.state}</span>
+              <div className="flex flex-wrap items-center gap-2 font-bold">
+                <span>
+                  Cloud Scanner Status ({displayScannerStatus.accountLabel || selectedAccountId}):
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
+                    displayScannerStatus.state === 'open'
+                      ? 'bg-emerald-100 text-emerald-900'
+                      : displayScannerStatus.state === 'waiting_for_qr' ||
+                          displayScannerStatus.state === 'connecting' ||
+                          displayScannerStatus.state === 'reconnecting'
+                        ? 'bg-amber-100 text-amber-900'
+                        : 'bg-rose-100 text-rose-900'
+                  }`}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      displayScannerStatus.state === 'open'
+                        ? 'bg-emerald-500'
+                        : displayScannerStatus.state === 'waiting_for_qr' ||
+                            displayScannerStatus.state === 'connecting' ||
+                            displayScannerStatus.state === 'reconnecting'
+                          ? 'bg-amber-500'
+                          : 'bg-rose-500'
+                    }`}
+                  />
+                  {displayScannerStatus.state === 'open'
+                    ? 'Connected'
+                    : displayScannerStatus.state === 'waiting_for_qr'
+                      ? 'Waiting QR'
+                      : displayScannerStatus.state === 'connecting' || displayScannerStatus.state === 'reconnecting'
+                        ? 'Connecting…'
+                        : 'Disconnected'}
+                </span>
                 {displayScannerStatus.linkedNumber ? ` · Linked: ${displayScannerStatus.linkedNumber}` : ''}
                 {typeof displayScannerStatus.syncedChats === 'number' ? ` · ${displayScannerStatus.syncedChats} chats` : ''}
-              </p>
+              </div>
               {displayScannerStatus.lastError && <p className="text-rose-700">{displayScannerStatus.lastError}</p>}
               {displayScannerStatus.pairingCode && (
                 <p className="rounded-lg bg-sky-50 px-3 py-2 font-mono text-sm font-black text-sky-950">
@@ -620,7 +728,7 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
                 className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
               />
             </Field>
-            <Field label="Student / branch markers" helpId="whatsapp.scanner" showHelpIcons={showHelpIcons}>
+            <Field label={`${convertedLabelTitle || 'Customer / Converted'} / branch markers`} helpId="whatsapp.scanner" showHelpIcons={showHelpIcons}>
               <input
                 value={studentMarkers}
                 onChange={(e) => setStudentMarkers(e.target.value)}
@@ -812,14 +920,80 @@ export default function WhatsAppSettingsPanel({ brand }: { brand: BrandProfile }
             )}
 
             <Field label={HELP_TEXT['whatsapp.factSheet'].title} helpId="whatsapp.factSheet" showHelpIcons={showHelpIcons}>
-              <textarea
-                rows={4}
-                value={factSheet}
-                onChange={(e) => setFactSheet(e.target.value)}
-                placeholder="Centres (Vesu, Citylight, Pal), batch timings (9 AM - 8 PM), course list, demo booking steps. Fees always stay drafts."
-                className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
-              />
+              <div className="space-y-2">
+                <textarea
+                  rows={4}
+                  value={factSheet}
+                  onChange={(e) => setFactSheet(e.target.value)}
+                  placeholder={`Describe ${brand.name} products/courses, branch addresses, timings, pricing rules & customer keywords…`}
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-500">
+                    Each brand uses its own Fact Sheet + label titles so {brand.name} chats are categorized automatically for this business.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const d = deriveWhatsAppClassificationFromFactSheet({
+                        brandId: brand.id,
+                        brandName: brand.name,
+                        factSheet,
+                        aiSummary: `${brand.industryLabel || ''} ${brand.branches || ''} ${(brand.leadKeywords ?? []).join(' ')}`,
+                        website: brand.website,
+                        cities: brand.locations,
+                      });
+                      setInquiryLabelTitle(d.labelTitles.inquiry || 'Inquiry');
+                      setConvertedLabelTitle(d.labelTitles.student || 'Customer');
+                      setEnquiryMarkers(d.businessMarkers.enquiry.join(', '));
+                      setStudentMarkers(d.businessMarkers.student.join(', '));
+                      setEnquiryKeywords(d.enquiryKeywords.join(', '));
+                      setMarketingKeywords(d.marketingKeywords.join(', '));
+                      showToast({ message: `Generated WhatsApp labels & Fact-Sheet keywords for ${brand.name}. Save settings to apply.` });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-bold text-teal-900 hover:bg-teal-100"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Auto-Fill Labels &amp; Keywords from Fact Sheet
+                  </button>
+                </div>
+              </div>
             </Field>
+
+            <div className="grid gap-3 sm:grid-cols-2 rounded-2xl border border-stone-200 bg-white p-4">
+              <Field label={`Inquiry label name for ${brand.name}`} helpId="whatsapp.scanner" showHelpIcons={showHelpIcons}>
+                <input
+                  value={inquiryLabelTitle}
+                  onChange={(e) => setInquiryLabelTitle(e.target.value)}
+                  placeholder="e.g. Product Inquiry, Course Inquiry, Lead"
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold"
+                />
+              </Field>
+              <Field label={`Converted / Customer label name for ${brand.name}`} helpId="whatsapp.scanner" showHelpIcons={showHelpIcons}>
+                <input
+                  value={convertedLabelTitle}
+                  onChange={(e) => setConvertedLabelTitle(e.target.value)}
+                  placeholder="e.g. Customer / Buyer, Student, Active Client"
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold"
+                />
+              </Field>
+              <Field label="Fact-Sheet Inquiry Keywords (comma-separated)" helpId="whatsapp.factSheet" showHelpIcons={showHelpIcons}>
+                <input
+                  value={enquiryKeywords}
+                  onChange={(e) => setEnquiryKeywords(e.target.value)}
+                  placeholder="e.g. saree, lehenga, bridal, catalogue, price, dispatch"
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                />
+              </Field>
+              <Field label="Marketing / Promo Keywords (comma-separated)" helpId="whatsapp.scanner" showHelpIcons={showHelpIcons}>
+                <input
+                  value={marketingKeywords}
+                  onChange={(e) => setMarketingKeywords(e.target.value)}
+                  placeholder="brochure, pamphlet, sponsorship, wholesale offer"
+                  className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                />
+              </Field>
+            </div>
 
             {mode === 'cloud_api' && (
               <Field label="After-hours auto-acknowledgment (optional)" helpId="whatsapp.chatbot" showHelpIcons={showHelpIcons}>

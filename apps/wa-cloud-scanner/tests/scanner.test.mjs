@@ -14,8 +14,15 @@ function makeMockDb() {
       return { exists: data !== undefined, data: () => data };
     },
     async set(val, opts) {
-      const prev = opts?.merge ? store.get(path) || {} : {};
-      store.set(path, { ...prev, ...val });
+      const prev = opts?.merge ? { ...(store.get(path) || {}) } : {};
+      for (const [k, v] of Object.entries(val || {})) {
+        if (v && typeof v === 'object' && v.constructor?.name === 'DeleteTransform') {
+          delete prev[k];
+        } else {
+          prev[k] = v;
+        }
+      }
+      store.set(path, prev);
     },
     collection(sub) {
       return {
@@ -29,7 +36,7 @@ function makeMockDb() {
   };
 }
 
-test('drops personal saved contacts before writing to Firestore', async () => {
+test('stores only number and name stub for personal contacts (zero messages or timing) and unlocks messages after relabel to other', async () => {
   const res = classifyScannerContact({ name: 'Mom Home', phone: '919800001111', isGroup: false });
   assert.equal(res.allowed, false);
 
@@ -48,7 +55,38 @@ test('drops personal saved contacts before writing to Firestore', async () => {
     isGroup: false,
   });
   assert.equal(saved.stored, false);
-  assert.equal(db.store.size, 0);
+  assert.equal(saved.storedContactOnly, true);
+  assert.equal(saved.label, 'personal');
+  const stub = db.store.get('brands/futurevision/waChats/919800001111');
+  assert.equal(stub.phone, '+919800001111');
+  assert.equal(stub.customerName, 'Mom Home');
+  assert.equal(stub.label, 'personal');
+  assert.equal(stub.lastText, undefined);
+  assert.equal(stub.lastMessageAt, undefined);
+  assert.equal(db.store.has('brands/futurevision/waChats/919800001111/messages/m1'), false);
+
+  // Staff verifies & relabels to 'other' with manualCategory: true -> next sync fetches messages cleanly!
+  await db.doc('brands/futurevision/waChats/919800001111').set(
+    { label: 'other', manualCategory: true, isSavedEnq: false },
+    { merge: true },
+  );
+  const nextSync = await persistScannedMessageToBrand({
+    db,
+    brandId: 'futurevision',
+    phone: '919800001111',
+    customerName: 'Mom Home',
+    chatJid: '919800001111@s.whatsapp.net',
+    msgId: 'm2',
+    text: 'Sharing my son admission enquiry details',
+    adTitle: null,
+    fromMe: false,
+    tsIso: '2026-12-15T09:30:00.000Z',
+    isGroup: false,
+  });
+  assert.equal(nextSync.stored, true);
+  assert.equal(nextSync.label, 'other');
+  assert.equal(db.store.get('brands/futurevision/waChats/919800001111').label, 'other');
+  assert.equal(db.store.has('brands/futurevision/waChats/919800001111/messages/m2'), true);
 });
 
 test('allows unknown numbers with public pushName and contacts with enq in saved name', async () => {
@@ -542,4 +580,47 @@ test('skips all media for personal contacts, skips heavy videos >1.5MB, and allo
     shouldDownloadWaMedia({ includeMedia: true, mediaType: 'audio', mediaFileSize: 40_000, label: 'inquiry' }).download,
     true,
   );
+});
+
+test('uses per-brand Fact Sheet enquiryKeywords & custom customer markers in scanner classification', async () => {
+  const db = makeMockDb();
+  const akrutiCfg = {
+    personalFilter: true,
+    businessMarkers: { enquiry: ['enq', 'order', 'bride'], student: ['customer', 'buyer', 'vip'] },
+    enquiryKeywords: ['banarasi', 'lehenga', 'blouse', 'silk'],
+    marketingKeywords: ['brochure', 'sponsorship'],
+  };
+  const buyerSaved = await persistScannedMessageToBrand({
+    db,
+    brandId: 'akruti-sarees',
+    phone: '919800005555',
+    savedName: 'Ritu VIP',
+    displayName: 'Ritu VIP',
+    chatJid: '919800005555@s.whatsapp.net',
+    msgId: 'm-ak-1',
+    text: 'Is my blouse stitching ready?',
+    fromMe: false,
+    tsIso: '2026-12-15T13:00:00.000Z',
+    isGroup: false,
+    filterCfg: akrutiCfg,
+  });
+  assert.equal(buyerSaved.stored, true);
+  assert.equal(buyerSaved.label, 'student');
+
+  const unsavedSareeEnq = await persistScannedMessageToBrand({
+    db,
+    brandId: 'akruti-sarees',
+    phone: '919800006666',
+    savedName: '',
+    displayName: 'Kavya',
+    chatJid: '919800006666@s.whatsapp.net',
+    msgId: 'm-ak-2',
+    text: 'Do you have royal blue Banarasi silk?',
+    fromMe: false,
+    tsIso: '2026-12-15T13:05:00.000Z',
+    isGroup: false,
+    filterCfg: akrutiCfg,
+  });
+  assert.equal(unsavedSareeEnq.stored, true);
+  assert.equal(unsavedSareeEnq.label, 'inquiry');
 });

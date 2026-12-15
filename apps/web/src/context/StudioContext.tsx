@@ -587,6 +587,9 @@ interface StudioContextValue {
       personalFilter?: boolean;
       enquiryMarkers?: string[] | string;
       studentMarkers?: string[] | string;
+      labelTitles?: Record<string, string>;
+      enquiryKeywords?: string[] | string;
+      marketingKeywords?: string[] | string;
       blockedPhones?: string[] | string;
       linkedScannerPhone?: string;
       phoneNumberId?: string;
@@ -3526,6 +3529,17 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           existing?.businessMarkers?.student ?? ['student', 'citylight', 'city light', 'vesu', 'pal'],
         ),
       },
+      ...(input.labelTitles ? { labelTitles: input.labelTitles } : existing?.labelTitles ? { labelTitles: existing.labelTitles } : {}),
+      ...(input.enquiryKeywords !== undefined
+        ? { enquiryKeywords: splitMarkers(input.enquiryKeywords, []) }
+        : existing?.enquiryKeywords
+          ? { enquiryKeywords: existing.enquiryKeywords }
+          : {}),
+      ...(input.marketingKeywords !== undefined
+        ? { marketingKeywords: splitMarkers(input.marketingKeywords, []) }
+        : existing?.marketingKeywords
+          ? { marketingKeywords: existing.marketingKeywords }
+          : {}),
       blockedPhones: splitMarkers(input.blockedPhones, existing?.blockedPhones ?? []),
       ...(input.linkedScannerPhone !== undefined ? { linkedScannerPhone: input.linkedScannerPhone } : {}),
       ...(input.phoneNumberId !== undefined ? { phoneNumberId: input.phoneNumberId } : {}),

@@ -6,8 +6,10 @@ import {
   classifyScannerContact,
   classifyUnsavedChatCategory,
   classifyConversationIntelligently,
+  deriveWhatsAppClassificationFromFactSheet,
   detectFollowUpStepFromText,
   evaluateChatbotReplyGuard,
+  getBrandSimpleLabelTitle,
   isPersonalContactNameHidden,
   maskPiiForLlm,
   normalizeDigitsForGuard,
@@ -112,7 +114,25 @@ describe('whatsapp shared helpers', () => {
     expect(canPerformAction(bm, 'wa_view', 'futurevision')).toBe(true);
     expect(canPerformAction(bm, 'wa_reply', 'futurevision')).toBe(true);
     expect(canPerformAction(bm, 'wa_manage', 'futurevision')).toBe(true);
+    expect(canPerformAction(bm, 'wa_unlock_personal', 'futurevision')).toBe(false);
     expect(canPerformAction(poster, 'wa_view', 'futurevision')).toBe(false);
+    const admin = { uid: 'u0', email: 'owner@brandstudio.local', displayName: 'Owner', globalRole: 'admin' as const, brandRoles: {}, status: 'active' as const, createdAt: '' };
+    expect(canPerformAction(admin, 'wa_unlock_personal', 'futurevision')).toBe(true);
+  });
+
+  it('derives brand-specific labels, markers, and Fact Sheet inquiry keywords for non-institute businesses', () => {
+    const akruti = deriveWhatsAppClassificationFromFactSheet({
+      brandId: 'akruti-sarees',
+      brandName: 'Akruti Sarees',
+      factSheet: 'Designer Banarasi silk sarees, bridal lehenga collection, Ghod Dod Road showroom.',
+      cities: ['Surat'],
+    });
+    expect(akruti.labelTitles.student).toBe('Customer / Buyer');
+    expect(akruti.labelTitles.inquiry).toBe('Product Inquiry');
+    expect(akruti.enquiryKeywords).toContain('saree');
+    expect(akruti.businessMarkers.student).toContain('customer');
+    expect(akruti.businessMarkers.student).not.toContain('vesu');
+    expect(getBrandSimpleLabelTitle('student', { labelTitles: akruti.labelTitles })).toBe('Customer / Buyer');
   });
 
   it('segregates unsaved numbers to brochure step 1 and saved ENQ threads into 4 follow-up steps', () => {
@@ -316,6 +336,9 @@ describe('whatsapp shared helpers', () => {
     ).toBe('personal');
     expect(resolveSimpleWhatsAppLabel({ label: 'personal' })).toBe('personal');
     expect(resolveSimpleWhatsAppLabel({ label: 'follow_up_2' })).toBe('follow_up_2');
+    // Manually changing a saved personal contact to 'other' must stick and unlock its chat
+    expect(isPersonalContactNameHidden({ customerName: 'Mom Home', label: 'other', manualCategory: true, isSavedContact: true })).toBe(false);
+    expect(resolveSimpleWhatsAppLabel({ customerName: 'Mom Home', label: 'other', manualCategory: true, isSavedContact: true })).toBe('other');
 
     expect(detectFollowUpStepFromText('Citylight Center https://maps.app.goo.gl/abc')).toBe(1);
     expect(

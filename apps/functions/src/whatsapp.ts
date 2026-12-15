@@ -7,6 +7,7 @@ import {
   classifyUnsavedChatCategory,
   detectLeadKeywords,
   evaluateChatbotReplyGuard,
+  isPersonalContactNameHidden,
   istDayAndTime,
   maskPiiForLlm,
   normalizePhoneDigits,
@@ -342,10 +343,22 @@ export async function rebuildAndSaveBrandWaReport(
   accountFilter = 'all',
   aiReport?: WhatsAppActionReport,
 ): Promise<WhatsAppAdvancedReport> {
-  const snap = await brandWaChatsCol(brand.id).orderBy('lastMessageAt', 'desc').limit(300).get();
-  const threads = snap.docs
-    .map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }) as Partial<WhatsAppThread>)
-    .filter((t) => matchesAccountFilter(t as unknown as Record<string, unknown>, accountFilter));
+  const [snap, personalSnap] = await Promise.all([
+    brandWaChatsCol(brand.id).orderBy('lastMessageAt', 'desc').limit(300).get(),
+    brandWaChatsCol(brand.id).where('label', '==', 'personal').limit(300).get(),
+  ]);
+  const byId = new Map<string, Partial<WhatsAppThread>>();
+  for (const d of snap.docs) {
+    byId.set(d.id, { id: d.id, ...(d.data() as Record<string, unknown>) } as Partial<WhatsAppThread>);
+  }
+  for (const d of personalSnap.docs) {
+    if (!byId.has(d.id)) {
+      byId.set(d.id, { id: d.id, ...(d.data() as Record<string, unknown>) } as Partial<WhatsAppThread>);
+    }
+  }
+  const threads = [...byId.values()].filter((t) =>
+    matchesAccountFilter(t as unknown as Record<string, unknown>, accountFilter),
+  );
 
   const adv = buildAdvancedWhatsAppReport({
     brandId: brand.id,
@@ -454,6 +467,7 @@ export async function loadPersistedBrandChatsAsInput(
   const rows: ScannerChatInput[] = [];
   for (const doc of snap.docs) {
     const d = doc.data() as Record<string, unknown>;
+    if (d.label === 'personal') continue;
     if (!matchesAccountFilter(d, accountFilter)) continue;
     const lastAt = String(d.lastMessageAt || d.updatedAt || '');
     if (lastAt && lastAt < cutoffIso) continue;
@@ -474,6 +488,7 @@ export async function loadPersistedBrandChatsAsInput(
       ...(typeof d.isSavedContact === 'boolean' ? { isSavedContact: d.isSavedContact } : {}),
       ...(typeof d.isSavedEnq === 'boolean' ? { isSavedEnq: d.isSavedEnq } : {}),
       ...(typeof d.label === 'string' && d.label ? { label: d.label } : {}),
+      ...(typeof d.manualCategory === 'boolean' ? { manualCategory: d.manualCategory } : {}),
       lastMessage: String(d.lastText || ''),
       lastMessageBy: lastBy,
       lastMessageAt: lastAt || new Date().toISOString(),
@@ -654,6 +669,19 @@ export async function handleWhatsAppBrandAction(
           : prevTpl.followUp4 || '',
     };
 
+    const parseLabelTitles = (raw: unknown, fallback?: BrandWhatsAppConfig['labelTitles']) => {
+      if (!raw || typeof raw !== 'object') return fallback;
+      const out: Record<string, string> = {};
+      for (const k of ['inquiry', 'follow_up_1', 'follow_up_2', 'follow_up_3', 'student', 'marketing', 'personal', 'other'] as const) {
+        const v = (raw as Record<string, unknown>)[k];
+        if (typeof v === 'string' && v.trim()) out[k] = v.trim().slice(0, 40);
+      }
+      return Object.keys(out).length > 0 ? out : fallback;
+    };
+    const nextLabelTitles = parseLabelTitles(body.labelTitles, prevCfg.labelTitles);
+    const nextEnquiryKeywords = parseMarkers(body.enquiryKeywords, prevCfg.enquiryKeywords ?? []);
+    const nextMarketingKeywords = parseMarkers(body.marketingKeywords, prevCfg.marketingKeywords ?? []);
+
     const nextCfg: BrandWhatsAppConfig = {
       mode,
       personalFilter: body.personalFilter !== undefined ? Boolean(body.personalFilter) : prevCfg.personalFilter !== false,
@@ -664,6 +692,9 @@ export async function handleWhatsAppBrandAction(
           prevCfg.businessMarkers?.student ?? ['student', 'citylight', 'city light', 'vesu', 'pal'],
         ),
       },
+      ...(nextLabelTitles ? { labelTitles: nextLabelTitles } : {}),
+      ...(nextEnquiryKeywords.length > 0 ? { enquiryKeywords: nextEnquiryKeywords } : {}),
+      ...(nextMarketingKeywords.length > 0 ? { marketingKeywords: nextMarketingKeywords } : {}),
       blockedPhones: parseMarkers(body.blockedPhones, prevCfg.blockedPhones ?? []),
       ...(typeof body.linkedScannerPhone === 'string'
         ? { linkedScannerPhone: body.linkedScannerPhone.trim() }
@@ -931,7 +962,26 @@ export async function handleWhatsAppBrandAction(
     const chatRef = brandWaChatRef(brandId, chatId);
     const snap = await chatRef.get();
     if (!snap.exists) throw new HttpError(404, 'Chat not found inside this brand.');
-    const patch: Record<string, unknown> = { updatedAt: new Date().toISOString() };
+    const prevData = snap.data() as Record<string, unknown> | undefined;
+    const requestedNewLabel =
+      typeof body.label === 'string'
+        ? body.label
+        : typeof body.isSavedEnq === 'boolean' && !body.isSavedEnq
+          ? 'other'
+          : '';
+    if (requestedNewLabel && requestedNewLabel !== 'personal') {
+      let prevWasPersonal = prevData?.label === 'personal';
+      if (!prevWasPersonal && !prevData?.manualCategory) {
+        const bSnap = await db().doc(`brands/${brandId}`).get();
+        const bMarkers = (bSnap.data() as { whatsapp?: BrandWhatsAppConfig } | undefined)?.whatsapp?.businessMarkers;
+        prevWasPersonal = isPersonalContactNameHidden(prevData as unknown as Partial<WhatsAppThread>, bMarkers);
+      }
+      if (prevWasPersonal) {
+        await requireAction(authHeader, 'wa_unlock_personal', brandId);
+      }
+    }
+    const nowIso = new Date().toISOString();
+    const patch: Record<string, unknown> = { updatedAt: nowIso };
     if (typeof body.stage === 'string' && body.stage) patch.stage = body.stage;
     if (typeof body.customerType === 'string' && body.customerType) patch.customerType = body.customerType;
     if (typeof body.nextFollowUpAt === 'string') patch.nextFollowUpAt = body.nextFollowUpAt.trim();
@@ -979,19 +1029,45 @@ export async function handleWhatsAppBrandAction(
         patch.followUpStep = 4;
         patch.matchedFollowUpStep = 4;
         if (!patch.stage) patch.stage = 'followup_4';
-      } else if (body.label === 'personal' || body.label === 'marketing' || body.label === 'other') {
+      } else if (body.label === 'personal') {
         patch.isSavedEnq = false;
+        patch.customerType = 'personal';
+        patch.lastText = FieldValue.delete();
+        patch.lastMessageAt = FieldValue.delete();
+        patch.lastCustomerAt = FieldValue.delete();
+        patch.lastStaffAt = FieldValue.delete();
+        patch.lastMessageBy = FieldValue.delete();
+        patch.followUpStep = FieldValue.delete();
+        patch.unread = FieldValue.delete();
+        patch.stage = FieldValue.delete();
+        patch.adTitle = FieldValue.delete();
+        patch.matchedKeywords = FieldValue.delete();
+      } else if (body.label === 'marketing' || body.label === 'other') {
+        patch.isSavedEnq = false;
+        if (prevData?.customerType === 'personal') patch.customerType = 'new_enquiry';
+      }
+      if (prevData?.label === 'personal' && body.label !== 'personal') {
+        if (!prevData.lastMessageAt) patch.lastMessageAt = nowIso;
+        if (!prevData.lastText) patch.lastText = 'Moved from Personal — next sync will fetch messages.';
       }
     }
     if (typeof body.manualCategory === 'boolean') {
       patch.manualCategory = body.manualCategory;
     }
     const rawStep = Number(body.followUpStep);
-    if ([1, 2, 3, 4].includes(rawStep)) {
+    if (body.label !== 'personal' && [1, 2, 3, 4].includes(rawStep)) {
       patch.followUpStep = rawStep as WhatsAppFollowUpStep;
       if (!patch.stage) patch.stage = `followup_${rawStep}`;
     }
     await chatRef.update(patch);
+    if (body.label === 'personal') {
+      const oldMsgs = await chatRef.collection('messages').limit(200).get().catch(() => null);
+      if (oldMsgs && !oldMsgs.empty) {
+        const b = db().batch();
+        for (const mDoc of oldMsgs.docs) b.delete(mDoc.ref);
+        await b.commit().catch(() => {});
+      }
+    }
     const brandSnap = await db().doc(`brands/${brandId}`).get();
     if (brandSnap.exists) {
       await rebuildBrandWaReportIfStale({ id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) }).catch(() => undefined);
