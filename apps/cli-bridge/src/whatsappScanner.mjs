@@ -11,12 +11,16 @@ function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function matchesMarkerWord(savedName, markers) {
+function matchesMarkerWord(savedName, markers, allowSubstring = false) {
   const clean = savedName.trim();
   if (!clean) return false;
+  const cleanLower = clean.toLowerCase();
   return markers.some((raw) => {
     const marker = String(raw || '').trim();
     if (!marker) return false;
+    if (allowSubstring && marker.length >= 3) {
+      return cleanLower.includes(marker.toLowerCase());
+    }
     const rx = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(marker)}(?:$|[^a-z])`, 'i');
     return rx.test(clean);
   });
@@ -43,10 +47,10 @@ function classifyScannerContact(input, cfg) {
   }
 
   const markers = cfg?.businessMarkers ?? DEFAULT_WA_BUSINESS_MARKERS;
-  if (matchesMarkerWord(name, markers.enquiry)) {
+  if (matchesMarkerWord(name, markers.enquiry, true)) {
     return { allowed: true, label: 'enquiry' };
   }
-  if (matchesMarkerWord(name, markers.student)) {
+  if (matchesMarkerWord(name, markers.student, false)) {
     return { allowed: true, label: 'student' };
   }
   if (cfg?.personalFilter !== false) {

@@ -20,15 +20,19 @@ import { clearFirestoreAuthState, useFirestoreAuthState } from './firestoreAuth.
 const skipJid = (jid) => !jid || isJidBroadcast(jid) || isJidStatusBroadcast(jid) || isJidNewsletter(jid);
 
 /**
- * Persists a filtered business message strictly inside `brands/{brandId}/waChats/{phoneDigits}`.
- * Exported directly for unit-testing strict per-brand isolation without requiring a live socket.
+ * Persists a filtered business message strictly inside `brands/{brandId}/waChats/{docId}`.
+ * Unknown numbers (`savedName` empty) and contacts containing `enq`/business markers pass;
+ * saved personal contacts without business markers stay out of Firestore.
  */
 export async function persistScannedMessageToBrand({
   db,
   brandId,
   phone,
+  savedName,
+  displayName,
   customerName,
   chatJid,
+  docId,
   msgId,
   text,
   adTitle,
@@ -38,21 +42,26 @@ export async function persistScannedMessageToBrand({
   filterCfg,
 }) {
   const digits = normalizePhoneDigits(phone);
-  if (!digits) return { stored: false, reason: 'invalid_phone' };
+  const stableId = String(docId || digits || '').trim();
+  if (!stableId) return { stored: false, reason: 'invalid_phone' };
 
-  const check = classifyScannerContact({ name: customerName, phone: digits, isGroup: Boolean(isGroup) }, filterCfg);
+  const effectiveSavedName = savedName !== undefined ? String(savedName || '') : String(customerName || '');
+  const check = classifyScannerContact(
+    { savedName: effectiveSavedName, phone: digits || stableId, isGroup: Boolean(isGroup) },
+    filterCfg,
+  );
   if (!check.allowed) {
     return { stored: false, reason: check.reason };
   }
 
-  const chatRef = db.doc(`brands/${brandId}/waChats/${digits}`);
+  const chatRef = db.doc(`brands/${brandId}/waChats/${stableId}`);
   const msgRef = chatRef.collection('messages').doc(String(msgId || `wa-${Date.now()}`));
   const by = fromMe ? 'staff_phone' : 'customer';
 
   await msgRef.set(
     {
       id: msgRef.id,
-      chatId: digits,
+      chatId: stableId,
       brandId,
       by,
       text: String(text || '').slice(0, 4000),
@@ -68,17 +77,25 @@ export async function persistScannedMessageToBrand({
   const prevLatest = prev?.lastMessageAt ? String(prev.lastMessageAt) : '';
   const isNewer = !prevLatest || tsIso >= prevLatest;
 
+  const formattedPhone = digits ? `+${digits}` : stableId;
+  const shownName =
+    String(effectiveSavedName || displayName || customerName || '').trim() ||
+    (prev?.customerName && prev.customerName !== formattedPhone ? prev.customerName : formattedPhone);
+
   const customerType =
     prev?.customerType ||
-    (check.label === 'student' ? 'student' : check.label === 'new' ? 'new_enquiry' : 'new_enquiry');
+    (check.label === 'student' ? 'student' : 'new_enquiry');
 
   const patch = {
-    id: digits,
+    id: stableId,
     brandId,
     source: 'scanner',
-    phone: `+${digits}`,
-    chatJid: chatJid || `${digits}@s.whatsapp.net`,
-    customerName: prev?.customerName && prev.customerName !== `+${digits}` ? prev.customerName : customerName || `+${digits}`,
+    phone: formattedPhone,
+    chatJid: chatJid || `${stableId}@s.whatsapp.net`,
+    customerName:
+      prev?.customerName && prev.customerName !== formattedPhone && shownName === formattedPhone
+        ? prev.customerName
+        : shownName,
     label: check.label,
     customerType,
     ...(adTitle && !prev?.adTitle ? { adTitle: String(adTitle).slice(0, 200) } : {}),
@@ -101,7 +118,7 @@ export async function persistScannedMessageToBrand({
   }
 
   await chatRef.set(patch, { merge: true });
-  return { stored: true, label: check.label, phone: digits };
+  return { stored: true, label: check.label, phone: digits || stableId };
 }
 
 class BrandScannerSession {
@@ -116,24 +133,73 @@ class BrandScannerSession {
     this.lastError = null;
     this.retries = 0;
     this.lidMap = new Map();
-    this.contactNames = new Map();
+    /** Phonebook-saved contact names ONLY (used to decide unknown vs saved personal contact). */
+    this.savedNames = new Map();
+    /** Public profile / push names (shown for readability, never treated as saved personal contacts). */
+    this.displayNames = new Map();
     this.filterCfg = undefined;
     this.syncedCount = 0;
+    this.syncedChatsSet = new Set();
     this.logger = pino({ level: process.env.LOG_LEVEL || 'warn' });
   }
 
-  canonicalChat(jid, alt) {
+  rememberLid(lid, pn) {
+    if (!lid || !pn) return;
+    if (isLidUser(lid) && isPnUser(pn)) {
+      this.lidMap.set(jidNormalizedUser(lid), jidNormalizedUser(pn));
+    }
+  }
+
+  async resolveCanonicalJid(jid, alt) {
     if (!jid) return '';
     if (isLidUser(jid)) {
+      const normLid = jidNormalizedUser(jid);
       if (alt && isPnUser(alt)) {
-        const lid = jidNormalizedUser(jid);
-        const pn = jidNormalizedUser(alt);
-        this.lidMap.set(lid, pn);
-        return pn;
+        const normPn = jidNormalizedUser(alt);
+        this.lidMap.set(normLid, normPn);
+        return normPn;
       }
-      return this.lidMap.get(jidNormalizedUser(jid)) || jidNormalizedUser(jid);
+      const mapped = this.lidMap.get(normLid);
+      if (mapped) return mapped;
+      const fromRepo = await this.sock?.signalRepository?.lidMapping?.getPNForLID?.(normLid).catch(() => null);
+      if (fromRepo && isPnUser(fromRepo)) {
+        const normPn = jidNormalizedUser(fromRepo);
+        this.lidMap.set(normLid, normPn);
+        return normPn;
+      }
+      return normLid;
     }
     return isJidGroup(jid) ? jid : jidNormalizedUser(jid);
+  }
+
+  absorbContact(c) {
+    if (!c?.id) return;
+    const lid = c.lid || (isLidUser(c.id) ? c.id : null);
+    const pn = c.phoneNumber || (isPnUser(c.id) ? c.id : null);
+    if (lid && pn) this.rememberLid(lid, pn);
+    const jid = pn ? jidNormalizedUser(pn) : jidNormalizedUser(c.id);
+    if (!jid) return;
+    if (c.name) this.savedNames.set(jid, String(c.name));
+    const pub = c.verifiedName || c.notify || '';
+    if (pub) this.displayNames.set(jid, String(pub));
+  }
+
+  absorbChat(c) {
+    if (!c?.id || skipJid(c.id)) return;
+    if (c.lidJid && isPnUser(c.id)) this.rememberLid(c.lidJid, c.id);
+    const jid = isLidUser(c.id)
+      ? (c.pnJid && isPnUser(c.pnJid) ? jidNormalizedUser(c.pnJid) : this.lidMap.get(jidNormalizedUser(c.id)) || jidNormalizedUser(c.id))
+      : jidNormalizedUser(c.id);
+    if (!jid) return;
+    if (c.name) {
+      // Only treat chat.name as a saved marker when it explicitly carries an enq/student tag;
+      // otherwise hold it as displayName so unknown numbers are not dropped as personal contacts.
+      if (/enq/i.test(String(c.name))) {
+        this.savedNames.set(jid, String(c.name));
+      } else {
+        this.displayNames.set(jid, String(c.name));
+      }
+    }
   }
 
   async refreshBrandFilter() {
@@ -157,7 +223,7 @@ class BrandScannerSession {
         linkedNumber: this.linkedNumber,
         qrDataUrl: this.state === 'waiting_for_qr' ? this.qrDataUrl : null,
         pairingCode: this.pairingCode,
-        syncedChats: this.syncedCount,
+        syncedChats: this.syncedChatsSet.size || this.syncedCount,
         lastSyncAt: now,
         lastError: this.lastError,
         updatedAt: now,
@@ -185,7 +251,7 @@ class BrandScannerSession {
       linkedNumber: this.linkedNumber,
       qrDataUrl: this.state === 'waiting_for_qr' ? this.qrDataUrl : null,
       pairingCode: this.pairingCode,
-      syncedChats: this.syncedCount,
+      syncedChats: this.syncedChatsSet.size || this.syncedCount,
       lastError: this.lastError,
       sendingEnabled: false,
     };
@@ -193,21 +259,32 @@ class BrandScannerSession {
 
   async ingestBaileysMessage(msg) {
     const key = msg?.key || {};
-    if (skipJid(key.remoteJid) || !msg?.message) return;
-    if (isJidGroup(key.remoteJid)) return;
+    if (skipJid(key.remoteJid) || !msg?.message) return { stored: false, reason: 'skip_jid' };
+    if (isJidGroup(key.remoteJid)) return { stored: false, reason: 'group' };
 
-    const chatJid = this.canonicalChat(key.remoteJid, key.remoteJidAlt);
-    if (!chatJid || isLidUser(chatJid)) return;
-    const phone = normalizePhoneDigits(chatJid.split('@')[0] || '');
-    if (!phone) return;
+    const chatJid = await this.resolveCanonicalJid(key.remoteJid, key.remoteJidAlt || key.senderPn);
+    if (!chatJid) return { stored: false, reason: 'no_jid' };
+
+    const isLid = isLidUser(chatJid);
+    const rawUser = chatJid.split('@')[0] || '';
+    const phoneDigits = normalizePhoneDigits(rawUser);
+    if (!phoneDigits) return { stored: false, reason: 'invalid_phone' };
+    const docId = isLid ? `lid_${phoneDigits}` : phoneDigits;
 
     const { text, adTitle } = extractBaileysMessageText(msg.message);
-    if (!text && !adTitle) return;
+    if (!text && !adTitle) return { stored: false, reason: 'empty_text' };
 
-    const contactName =
-      this.contactNames.get(chatJid) ||
+    const normLid = isLidUser(key.remoteJid) ? jidNormalizedUser(key.remoteJid) : '';
+    const savedName =
+      this.savedNames.get(chatJid) ??
+      (normLid ? this.savedNames.get(normLid) : undefined) ??
+      '';
+    const displayName =
+      this.displayNames.get(chatJid) ||
+      (normLid ? this.displayNames.get(normLid) : '') ||
       (!key.fromMe ? msg.pushName : '') ||
-      `+${phone}`;
+      (isLid ? `WhatsApp User ${phoneDigits.slice(-4)}` : `+${phoneDigits}`);
+
     const unixSec = Number(msg.messageTimestamp);
     const tsIso =
       Number.isFinite(unixSec) && unixSec > 0 ? new Date(unixSec * 1000).toISOString() : new Date().toISOString();
@@ -215,8 +292,10 @@ class BrandScannerSession {
     const res = await persistScannedMessageToBrand({
       db: this.db,
       brandId: this.brandId,
-      phone,
-      customerName: contactName,
+      phone: isLid ? '' : phoneDigits,
+      docId,
+      savedName,
+      displayName,
       chatJid,
       msgId: key.id || `scan-${Date.now().toString(36)}`,
       text: text || `[Ad enquiry] ${adTitle}`,
@@ -226,7 +305,22 @@ class BrandScannerSession {
       isGroup: false,
       filterCfg: this.filterCfg,
     });
-    if (res.stored) this.syncedCount += 1;
+    if (res.stored) {
+      this.syncedCount += 1;
+      this.syncedChatsSet.add(docId);
+    }
+    return res;
+  }
+
+  async syncNow() {
+    await this.refreshBrandFilter().catch(() => {});
+    if (this.sock && this.state === 'open') {
+      await this.sock
+        .resyncAppState(['critical_block', 'critical_unblock_low', 'regular_high', 'regular_low', 'regular'], false)
+        .catch(() => {});
+    }
+    await this.writeSessionDoc().catch(() => {});
+    return this.getPublicStatus();
   }
 
   async start(pairingPhone = '', isRetry = false) {
@@ -266,51 +360,74 @@ class BrandScannerSession {
 
     sock.ev.on('creds.update', saveCreds);
 
+    sock.ev.on('lid-mapping.update', (m) => {
+      if (m?.lid && m?.pn) this.rememberLid(m.lid, m.pn);
+    });
+
     sock.ev.on('contacts.upsert', (contacts) => {
-      for (const c of contacts || []) {
-        const lid = c.lid || (isLidUser(c.id) ? c.id : null);
-        const pn = c.phoneNumber || (isPnUser(c.id) ? c.id : null);
-        if (lid && pn) this.lidMap.set(jidNormalizedUser(lid), jidNormalizedUser(pn));
-        const jid = pn ? jidNormalizedUser(pn) : c.id ? jidNormalizedUser(c.id) : '';
-        const name = c.name || c.verifiedName || c.notify || '';
-        if (jid && name) this.contactNames.set(jid, name);
-      }
+      for (const c of contacts || []) this.absorbContact(c);
+    });
+
+    sock.ev.on('contacts.update', (contacts) => {
+      for (const c of contacts || []) this.absorbContact(c);
     });
 
     sock.ev.on('chats.upsert', (chats) => {
-      for (const c of chats || []) {
-        if (!c?.id || skipJid(c.id)) continue;
-        if (c.lidJid && isPnUser(c.id)) this.lidMap.set(jidNormalizedUser(c.lidJid), jidNormalizedUser(c.id));
-        const jid = this.canonicalChat(c.id, c.pnJid || null);
-        if (jid && c.name) this.contactNames.set(jid, c.name);
-      }
+      for (const c of chats || []) this.absorbChat(c);
     });
 
-    sock.ev.on('messaging-history.set', async ({ contacts, chats, messages }) => {
-      for (const c of contacts || []) {
-        const lid = c.lid || (isLidUser(c.id) ? c.id : null);
-        const pn = c.phoneNumber || (isPnUser(c.id) ? c.id : null);
-        if (lid && pn) this.lidMap.set(jidNormalizedUser(lid), jidNormalizedUser(pn));
-        const jid = pn ? jidNormalizedUser(pn) : c.id ? jidNormalizedUser(c.id) : '';
-        const name = c.name || c.verifiedName || c.notify || '';
-        if (jid && name) this.contactNames.set(jid, name);
+    sock.ev.on('messaging-history.set', async ({ contacts, chats, messages, lidPnMappings }) => {
+      for (const m of lidPnMappings || []) this.rememberLid(m?.lid, m?.pn);
+      for (const c of contacts || []) this.absorbContact(c);
+      for (const c of chats || []) this.absorbChat(c);
+      await this.refreshBrandFilter().catch(() => {});
+
+      const sortedMsgs = [...(messages || [])].sort(
+        (a, b) => Number(b?.messageTimestamp || 0) - Number(a?.messageTimestamp || 0),
+      );
+      const perChatCounts = new Map();
+      let stored = 0;
+      let filteredPersonal = 0;
+
+      for (const m of sortedMsgs) {
+        const rk = String(m?.key?.remoteJid || '');
+        const cCount = perChatCounts.get(rk) || 0;
+        if (cCount >= 10) continue;
+        perChatCounts.set(rk, cCount + 1);
+        if (stored >= 600) break;
+
+        const r = await this.ingestBaileysMessage(m).catch(() => ({ stored: false, reason: 'error' }));
+        if (r?.stored) stored += 1;
+        else if (r?.reason === 'personal' || r?.reason === 'blocked') filteredPersonal += 1;
       }
+
+      // Also save inline chat.messages from history chats list if not already seen
       for (const c of chats || []) {
-        if (c?.id && !skipJid(c.id) && c.name) {
-          this.contactNames.set(this.canonicalChat(c.id, c.pnJid || null), c.name);
+        if (!Array.isArray(c?.messages)) continue;
+        for (const entry of c.messages.slice(-5)) {
+          const inner = entry?.message || entry;
+          if (inner?.key) {
+            const r = await this.ingestBaileysMessage(inner).catch(() => ({ stored: false }));
+            if (r?.stored) stored += 1;
+          }
         }
       }
-      await this.refreshBrandFilter().catch(() => {});
-      for (const m of (messages || []).slice(-300)) {
-        await this.ingestBaileysMessage(m).catch(() => {});
-      }
+
+      console.log(
+        `[wa-cloud-scanner:${this.brandId}] history contacts=${contacts?.length || 0} chats=${chats?.length || 0} msgs=${messages?.length || 0} stored=${stored} filteredPersonal=${filteredPersonal}`,
+      );
       await this.writeSessionDoc().catch(() => {});
     });
 
     sock.ev.on('messages.upsert', async ({ messages }) => {
       await this.refreshBrandFilter().catch(() => {});
+      let stored = 0;
       for (const m of messages || []) {
-        await this.ingestBaileysMessage(m).catch(() => {});
+        const r = await this.ingestBaileysMessage(m).catch(() => ({ stored: false }));
+        if (r?.stored) stored += 1;
+      }
+      if (stored > 0) {
+        console.log(`[wa-cloud-scanner:${this.brandId}] live upsert stored=${stored}`);
       }
       await this.writeSessionDoc().catch(() => {});
     });
@@ -381,7 +498,6 @@ class BrandScannerSession {
       }
     });
 
-    // Briefly wait for initial QR or immediate open before returning response to Brand Studio
     for (let i = 0; i < 16; i += 1) {
       if (this.state === 'waiting_for_qr' || this.state === 'open' || this.state === 'logged_out') break;
       await new Promise((r) => setTimeout(r, 400));
@@ -393,7 +509,7 @@ class BrandScannerSession {
     try {
       await this.sock?.logout?.();
     } catch {
-      // ignore if socket already closed
+      // ignore
     }
     try {
       this.sock?.end?.(undefined);
@@ -406,6 +522,8 @@ class BrandScannerSession {
     this.pairingCode = null;
     this.linkedNumber = null;
     this.lastError = null;
+    this.syncedCount = 0;
+    this.syncedChatsSet.clear();
     await clearFirestoreAuthState(this.db, this.brandId);
     await this.writeSessionDoc();
     return this.getPublicStatus();

@@ -67,6 +67,16 @@ app.get('/scanner/:brandId/status', async (req, res) => {
   }
 });
 
+app.post('/scanner/:brandId/sync', async (req, res) => {
+  try {
+    const session = manager.sessionFor(req.params.brandId);
+    const status = await session.syncNow();
+    res.json({ ok: true, ...status });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to sync chats.' });
+  }
+});
+
 app.post('/scanner/:brandId/logout', async (req, res) => {
   try {
     const session = manager.sessionFor(req.params.brandId);

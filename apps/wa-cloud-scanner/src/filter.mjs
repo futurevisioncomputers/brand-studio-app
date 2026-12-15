@@ -9,12 +9,16 @@ function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function matchesMarkerWord(savedName, markers) {
+function matchesMarkerWord(savedName, markers, allowSubstring = false) {
   const clean = String(savedName || '').trim();
   if (!clean) return false;
+  const cleanLower = clean.toLowerCase();
   return markers.some((raw) => {
     const marker = String(raw || '').trim();
     if (!marker) return false;
+    if (allowSubstring && marker.length >= 3) {
+      return cleanLower.includes(marker.toLowerCase());
+    }
     const rx = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(marker)}(?:$|[^a-z])`, 'i');
     return rx.test(clean);
   });
@@ -26,6 +30,7 @@ export function normalizePhoneDigits(phone) {
 
 /**
  * Classifies a scanned WhatsApp contact per brand so personal/family/group chats never get stored in Firestore.
+ * IMPORTANT: `input.savedName` / `input.name` should ONLY be the phonebook saved contact name — never `pushName`!
  */
 export function classifyScannerContact(input, cfg) {
   if (input.isGroup) return { allowed: false, reason: 'group' };
@@ -36,17 +41,17 @@ export function classifyScannerContact(input, cfg) {
     return { allowed: false, reason: 'blocked' };
   }
 
-  const name = String(input.name || '').trim();
-  const isUnknownOrPhoneOnly = !name || /^\+?[\d\s\-()]+$/.test(name);
+  const savedName = String(input.savedName !== undefined ? input.savedName : input.name || '').trim();
+  const isUnknownOrPhoneOnly = !savedName || /^\+?[\d\s\-()]+$/.test(savedName);
   if (isUnknownOrPhoneOnly) {
     return { allowed: true, label: 'new' };
   }
 
   const markers = cfg?.businessMarkers ?? DEFAULT_WA_BUSINESS_MARKERS;
-  if (matchesMarkerWord(name, markers.enquiry ?? DEFAULT_WA_BUSINESS_MARKERS.enquiry)) {
+  if (matchesMarkerWord(savedName, markers.enquiry ?? DEFAULT_WA_BUSINESS_MARKERS.enquiry, true)) {
     return { allowed: true, label: 'enquiry' };
   }
-  if (matchesMarkerWord(name, markers.student ?? DEFAULT_WA_BUSINESS_MARKERS.student)) {
+  if (matchesMarkerWord(savedName, markers.student ?? DEFAULT_WA_BUSINESS_MARKERS.student, false)) {
     return { allowed: true, label: 'student' };
   }
   if (cfg?.personalFilter !== false) {

@@ -598,6 +598,10 @@ export async function handleWhatsAppBrandAction(
 
     if (incomingChats.length > 0) {
       await persistUploadedChatsToBrand(brand, incomingChats, cfg, sourceType);
+    } else if (brand.whatsapp?.mode === 'scanner_readonly') {
+      await callCloudScanner(`/scanner/${encodeURIComponent(brandId)}/sync`, { method: 'POST', body: {} }).catch(
+        () => undefined,
+      );
     }
 
     const chatsForReport =

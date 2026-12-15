@@ -50,6 +50,44 @@ test('drops personal saved contacts before writing to Firestore', async () => {
   assert.equal(db.store.size, 0);
 });
 
+test('allows unknown numbers with public pushName and contacts with enq in saved name', async () => {
+  const db = makeMockDb();
+  const unknownWithPush = await persistScannedMessageToBrand({
+    db,
+    brandId: 'futurevision',
+    phone: '919800007777',
+    savedName: '',
+    displayName: 'Rohan Patel',
+    chatJid: '919800007777@s.whatsapp.net',
+    msgId: 'm-u-1',
+    text: 'Python course details?',
+    adTitle: null,
+    fromMe: false,
+    tsIso: '2026-12-15T09:00:00.000Z',
+    isGroup: false,
+  });
+  assert.equal(unknownWithPush.stored, true);
+  assert.equal(unknownWithPush.label, 'new');
+  assert.equal(db.store.get('brands/futurevision/waChats/919800007777').customerName, 'Rohan Patel');
+
+  const compactEnq = await persistScannedMessageToBrand({
+    db,
+    brandId: 'futurevision',
+    phone: '919800008888',
+    savedName: 'PriyaEnq',
+    displayName: 'PriyaEnq',
+    chatJid: '919800008888@s.whatsapp.net',
+    msgId: 'm-e-1',
+    text: 'Timing for weekend batch?',
+    adTitle: null,
+    fromMe: false,
+    tsIso: '2026-12-15T09:05:00.000Z',
+    isGroup: false,
+  });
+  assert.equal(compactEnq.stored, true);
+  assert.equal(compactEnq.label, 'enquiry');
+});
+
 test('stores chats strictly under brands/{brandId}/waChats with zero cross-brand mix', async () => {
   const db = makeMockDb();
   const fv = await persistScannedMessageToBrand({

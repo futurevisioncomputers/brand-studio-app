@@ -12,6 +12,8 @@ describe('whatsapp shared helpers', () => {
   it('filters personal saved contacts cleanly while preserving unknown and marker contacts', () => {
     expect(classifyScannerContact({ name: '', phone: '919800001111' })).toEqual({ allowed: true, label: 'new' });
     expect(classifyScannerContact({ name: 'Riya Enq Python', phone: '919800002222' })).toEqual({ allowed: true, label: 'enquiry' });
+    expect(classifyScannerContact({ name: 'PriyaEnq', phone: '919800002223' })).toEqual({ allowed: true, label: 'enquiry' });
+    expect(classifyScannerContact({ name: 'EnqRahul', phone: '919800002224' })).toEqual({ allowed: true, label: 'enquiry' });
     expect(classifyScannerContact({ name: 'Amit Vesu', phone: '919800003333' })).toEqual({ allowed: true, label: 'student' });
     expect(classifyScannerContact({ name: 'Gopal Uncle', phone: '919800004444' })).toEqual({ allowed: false, reason: 'personal' });
     expect(classifyScannerContact({ name: 'Palak', phone: '919800005555' })).toEqual({ allowed: false, reason: 'personal' });
