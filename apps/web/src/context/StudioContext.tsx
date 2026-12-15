@@ -642,7 +642,7 @@ interface StudioContextValue {
       maxChatsPerSync?: number;
       includeMedia?: boolean;
     },
-  ) => Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }>;
+  ) => Promise<{ report: WhatsAppActionReport; syncedEnquiries: number; scannerLinked?: boolean }>;
   updateWhatsAppThread: (
     brandId: string,
     chatId: string,
@@ -3665,7 +3665,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       maxChatsPerSync?: number;
       includeMedia?: boolean;
     },
-  ): Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }> {
+  ): Promise<{ report: WhatsAppActionReport; syncedEnquiries: number; scannerLinked?: boolean }> {
     if (isFirebaseConfigured) {
       return cloudSyncWhatsAppScannerReport(brandId, input);
     }

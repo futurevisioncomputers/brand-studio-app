@@ -98,12 +98,14 @@ export default function WhatsAppPage() {
   const [messagesPerChatOpt, setMessagesPerChatOpt] = useState<1 | 5 | 10 | 20>(brand?.whatsapp?.messagesPerChat ?? 10);
   const [includeMediaOpt, setIncludeMediaOpt] = useState<boolean>(Boolean(brand?.whatsapp?.includeMedia));
   const [pairingPhoneInput, setPairingPhoneInput] = useState('');
+  const [mobileLabelInput, setMobileLabelInput] = useState('');
   const [scannerQr, setScannerQr] = useState<string | null>(null);
   const [scannerInfo, setScannerInfo] = useState<string>('');
   const [manualPasteOpen, setManualPasteOpen] = useState(false);
   const [manualJsonText, setManualJsonText] = useState('');
   const [busyAction, setBusyAction] = useState(false);
   const [lastFetchedAt, setLastFetchedAt] = useState<number | null>(null);
+  const [refreshSeq, setRefreshSeq] = useState(0);
   const chatViewerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -172,6 +174,7 @@ export default function WhatsAppPage() {
       setSession(data.session);
       setAccounts(data.accounts);
       setLastFetchedAt(data.fetchedAt);
+      setRefreshSeq((n) => n + 1);
       showToast({ message: `Refreshed ${brand.name} WhatsApp data (${data.threads.length} chats).` });
     } catch (err) {
       showToast({ message: err instanceof Error ? err.message : 'Failed to refresh WhatsApp data.' });
@@ -191,7 +194,42 @@ export default function WhatsAppPage() {
       setMessages,
       (err) => showToast({ message: err }),
     );
-  }, [brand?.id, selectedChatId]);
+  }, [brand?.id, selectedChatId, refreshSeq]);
+
+  const hasLinkedScanner =
+    mode === 'scanner_readonly' &&
+    (session?.state === 'open' || accounts.some((a) => a.state === 'open'));
+
+  // Auto-sync live messages & refresh report every 5 minutes ONLY while a WhatsApp scanner number is linked.
+  useEffect(() => {
+    if (!brand || !isFirebaseConfigured || !hasLinkedScanner) return;
+    const t = window.setInterval(() => {
+      void syncWhatsAppScannerReport(brand.id, {
+        sinceDays: 30,
+        syncEnquiries,
+        accountId: accountFilter,
+        force: true,
+        messagesPerChat: messagesPerChatOpt,
+        maxChatsPerSync: brand.whatsapp?.maxChatsPerSync ?? 250,
+        includeMedia: includeMediaOpt,
+      })
+        .then(async (saved) => {
+          if (accountFilter === 'all') setReport(saved.report);
+          const refreshed = await fetchWhatsAppBrandData(brand.id, { force: true }).catch(() => null);
+          if (refreshed) {
+            setThreads(refreshed.threads);
+            setOutbox(refreshed.outbox);
+            setReport(refreshed.report ?? saved.report);
+            setSession(refreshed.session);
+            setAccounts(refreshed.accounts);
+            setLastFetchedAt(refreshed.fetchedAt);
+          }
+          setRefreshSeq((n) => n + 1);
+        })
+        .catch(() => undefined);
+    }, 5 * 60_000);
+    return () => window.clearInterval(t);
+  }, [brand?.id, hasLinkedScanner, accountFilter, messagesPerChatOpt, includeMediaOpt, syncEnquiries]);
 
   const accountScopedThreads = useMemo(() => {
     if (accountFilter === 'all') return threads;
@@ -372,9 +410,11 @@ export default function WhatsAppPage() {
     setScannerInfo('');
     const targetAccountId = accountFilter === 'all' ? 'default' : accountFilter;
     const pairingPhone = usePairingPhone && pairingPhoneInput.trim() ? pairingPhoneInput.trim() : undefined;
+    const label = mobileLabelInput.trim() || undefined;
     try {
       const st = await startWhatsAppCloudScanner(brand.id, {
         accountId: targetAccountId,
+        ...(label ? { label } : {}),
         ...(pairingPhone ? { pairingPhone } : {}),
       });
       setSession(st);
@@ -423,10 +463,17 @@ export default function WhatsAppPage() {
           setAccounts(refreshed.accounts);
           setLastFetchedAt(refreshed.fetchedAt);
         }
+        setRefreshSeq((n) => n + 1);
       }
-      setScannerInfo(
-        `Built report from ${saved.report.totals.scannedChats} ${brand.name} chats (${saved.report.totals.pendingCount} unanswered, ${saved.report.totals.followUpDueCount ?? 0} follow-ups due).`,
-      );
+      if (saved.scannerLinked === false && mode === 'scanner_readonly') {
+        setScannerInfo(
+          `Report updated from ${saved.report.totals.scannedChats} stored DB chats, but no WhatsApp device is linked yet — click Link QR in Cloud (or 8-digit code) first to pull new live messages.`,
+        );
+      } else {
+        setScannerInfo(
+          `Built report from ${saved.report.totals.scannedChats} ${brand.name} chats (${saved.report.totals.pendingCount} unanswered, ${saved.report.totals.followUpDueCount ?? 0} follow-ups due).`,
+        );
+      }
       showToast({ message: `WhatsApp follow-up report updated (${saved.report.totals.pendingCount} pending replies).` });
     } catch (err) {
       setScannerInfo(err instanceof Error ? err.message : 'Failed to refresh Cloud report.');
@@ -583,10 +630,11 @@ export default function WhatsAppPage() {
                         {(t.accountPhone || t.accountLabel) && (
                           <span
                             className={`mt-0.5 inline-block rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
-                              active ? 'bg-white/20 text-white' : 'bg-stone-200 text-slate-700'
+                              active ? 'bg-white/20 text-white' : 'bg-sky-100 text-sky-900'
                             }`}
                           >
-                            via {t.accountPhone || t.accountLabel}
+                            {t.accountLabel || 'Mobile'}
+                            {t.accountPhone ? ` · ${t.accountPhone}` : ''}
                           </span>
                         )}
                       </div>
@@ -751,13 +799,23 @@ export default function WhatsAppPage() {
                                 : 'rounded-tr-none bg-[#d9fdd3] text-slate-900'
                           }`}
                         >
-                          <p className="text-[10px] font-bold text-slate-500">
-                            {isCust
-                              ? `${selectedThread.customerName} (${selectedThread.phone})`
-                              : m.by === 'ai'
-                                ? 'AI Chatbot'
-                                : 'Staff'}
-                          </p>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-bold text-slate-500">
+                            <span>
+                              {isCust
+                                ? `${selectedThread.customerName} (${selectedThread.phone})`
+                                : m.by === 'ai'
+                                  ? 'AI Chatbot'
+                                  : 'Staff'}
+                            </span>
+                            {(m.accountLabel || m.accountPhone || selectedThread.accountLabel || selectedThread.accountPhone) && (
+                              <span className="rounded-full bg-sky-100 px-1.5 py-0.5 text-[9px] font-extrabold text-sky-900">
+                                Mobile: {m.accountLabel || selectedThread.accountLabel || 'Main Number'}
+                                {(m.accountPhone || selectedThread.accountPhone)
+                                  ? ` (${m.accountPhone || selectedThread.accountPhone})`
+                                  : ''}
+                              </span>
+                            )}
+                          </div>
                           <p className="mt-0.5 whitespace-pre-wrap leading-relaxed text-[13px]">{m.text}</p>
                           {m.mediaUrl && m.mediaType === 'image' && (
                             <a href={m.mediaUrl} target="_blank" rel="noreferrer" className="mt-2 block">
@@ -1199,10 +1257,16 @@ export default function WhatsAppPage() {
                 {canManage && session?.state !== 'open' && (
                   <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-sky-200/70">
                     <input
+                      value={mobileLabelInput}
+                      onChange={(e) => setMobileLabelInput(e.target.value)}
+                      placeholder="Mobile Name (e.g. Vesu Mobile, Citylight)"
+                      className="w-52 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold"
+                    />
+                    <input
                       value={pairingPhoneInput}
                       onChange={(e) => setPairingPhoneInput(e.target.value)}
-                      placeholder="Alternative: enter phone with country code (e.g. 919825771678) for 8-digit code"
-                      className="flex-1 min-w-[220px] rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs"
+                      placeholder="Optional phone with country code (e.g. 919825771678) for 8-digit code"
+                      className="flex-1 min-w-[200px] rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs"
                     />
                     <button
                       type="button"

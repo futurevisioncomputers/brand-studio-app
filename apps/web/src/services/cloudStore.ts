@@ -1223,6 +1223,9 @@ const waMessagesCache = new Map<string, { fetchedAt: number; messages: WhatsAppM
 export function invalidateWhatsAppBrandCache(brandId: string): void {
   waBrandCache.delete(brandId);
   waAccountsCache.delete(brandId);
+  for (const key of waMessagesCache.keys()) {
+    if (key.startsWith(`${brandId}::`)) waMessagesCache.delete(key);
+  }
 }
 
 /**
@@ -1248,6 +1251,11 @@ export async function fetchWhatsAppBrandData(
   const existing = waBrandCache.get(brandId);
   if (!opts.force && existing && Date.now() - existing.fetchedAt < WA_REFRESH_INTERVAL_MS) {
     return existing;
+  }
+  if (opts.force) {
+    for (const key of waMessagesCache.keys()) {
+      if (key.startsWith(`${brandId}::`)) waMessagesCache.delete(key);
+    }
   }
 
   const { db } = clients;
@@ -1425,7 +1433,7 @@ export async function cloudGenerateWhatsAppScannerReport(
     linkedPhone?: string;
     syncEnquiries?: boolean;
   },
-): Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }> {
+): Promise<{ report: WhatsAppActionReport; syncedEnquiries: number; scannerLinked?: boolean }> {
   return callCloudFunction('brandApi', {
     action: 'wa-generate-scanner-report',
     brandId,
@@ -1517,7 +1525,7 @@ export async function cloudSyncWhatsAppScannerReport(
     maxChatsPerSync?: number;
     includeMedia?: boolean;
   },
-): Promise<{ report: WhatsAppActionReport; syncedEnquiries: number }> {
+): Promise<{ report: WhatsAppActionReport; syncedEnquiries: number; scannerLinked?: boolean }> {
   return callCloudFunction('brandApi', {
     action: 'wa-scanner-sync-report',
     brandId,

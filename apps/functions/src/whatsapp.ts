@@ -727,6 +727,7 @@ export async function handleWhatsAppBrandAction(
       }
     }
 
+    let scannerLinked = brand.whatsapp?.mode === 'cloud_api';
     if (incomingChats.length > 0) {
       await persistUploadedChatsToBrand(brand, incomingChats, cfg, sourceType);
     } else if (brand.whatsapp?.mode === 'scanner_readonly') {
@@ -744,7 +745,7 @@ export async function handleWhatsAppBrandAction(
       const reqMaxChats = Math.min(Math.max(Number(body.maxChatsPerSync ?? cfg.maxChatsPerSync ?? 250) || 250, 20), 500);
       const reqMedia = body.includeMedia !== undefined ? Boolean(body.includeMedia) : Boolean(cfg.includeMedia);
       for (const accId of targetIds) {
-        await callCloudScanner(`/scanner/${encodeURIComponent(brandId)}/${encodeURIComponent(accId)}/sync`, {
+        const syncOut = await callCloudScanner(`/scanner/${encodeURIComponent(brandId)}/${encodeURIComponent(accId)}/sync`, {
           method: 'POST',
           body: {
             messagesPerChat: reqMpc,
@@ -752,6 +753,7 @@ export async function handleWhatsAppBrandAction(
             includeMedia: reqMedia,
           },
         }).catch(() => undefined);
+        if (syncOut?.linked || syncOut?.state === 'open') scannerLinked = true;
       }
     }
 
@@ -786,7 +788,7 @@ export async function handleWhatsAppBrandAction(
         }
       }
     }
-    return { status: 200, json: { ok: true, report, syncedEnquiries } };
+    return { status: 200, json: { ok: true, report, syncedEnquiries, scannerLinked } };
   }
 
   if (action === 'wa-scanner-start') {

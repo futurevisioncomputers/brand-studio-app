@@ -150,6 +150,9 @@ export interface WhatsAppMessage {
   waMessageId?: string;
   sentByUid?: string;
   aiReason?: string;
+  accountId?: string;
+  accountLabel?: string;
+  accountPhone?: string;
   mediaUrl?: string;
   mediaType?: 'image' | 'video' | 'audio' | 'document';
   mediaMime?: string;

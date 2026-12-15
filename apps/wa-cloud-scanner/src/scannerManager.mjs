@@ -518,13 +518,17 @@ class BrandScannerSession {
       this.maxChatsPerSync = Math.min(Number(opts.maxChatsPerSync), 500);
     }
 
+    const beforeCount = this.syncedCount;
+    let isLinked = this.state === 'open';
     if (!this.sock && (this.state === 'idle' || this.state === 'disconnected')) {
       const registered = await isAuthRegistered(this.db, this.brandId, this.accountId);
       if (registered) {
         await this.start('', false, '', false).catch(() => {});
+        isLinked = this.state === 'open';
       }
     }
     if (this.sock && this.state === 'open') {
+      isLinked = true;
       await this.sock
         .resyncAppState(['critical_block', 'critical_unblock_low', 'regular_high', 'regular_low', 'regular'], false)
         .catch(() => {});
@@ -534,12 +538,17 @@ class BrandScannerSession {
           await this.sock.fetchMessageHistory(this.messagesPerChat, anchor.key, anchor.tsMs).catch(() => {});
         }
       }
+      // Give Baileys 4s to flush queued offline messages/history events into Firestore before building the report.
+      for (let i = 0; i < 8; i += 1) {
+        await new Promise((r) => setTimeout(r, 500));
+        if (i >= 3 && this.syncedCount === beforeCount) break;
+      }
     }
     await this.backfillChatNamesFromMap([...this.savedNames.keys(), ...this.displayNames.keys()].slice(0, 500)).catch(
       () => {},
     );
     await this.writeSessionDoc(true).catch(() => {});
-    return this.getPublicStatus();
+    return { ...this.getPublicStatus(), linked: isLinked, newSynced: this.syncedCount - beforeCount };
   }
 
   async start(pairingPhone = '', isRetry = false, customLabel = '', forceFreshUnlinked = false) {
