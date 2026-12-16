@@ -21,6 +21,7 @@ import {
   buildPluginPackJobPrompt,
   buildPostDraftPrompt,
   detectAvailableProviders,
+  ensurePackReelAudio,
   executeLocalCliPrompt,
   executeWorkspaceCliJob,
   parseCliJsonResponse,
@@ -560,6 +561,9 @@ export function createCliBridgeServer(deps = {}) {
             if (Array.isArray(canvaCheck.templateIds) && !deps.validateCanvaPackManifest) {
               recordUsedCanvaTemplates(canvaCheck.templateIds, packDir, usedTemplatesPath);
             }
+            await ensurePackReelAudio(manifest, packDir, brandSlug, {
+              ...(deps.muxReelAudio ? { mux: deps.muxReelAudio } : {}),
+            });
             const craftAudit = await auditCraft({ posts: Array.isArray(manifest.posts) ? manifest.posts : [] });
             saveJobRecord({
               ...jobRecord,

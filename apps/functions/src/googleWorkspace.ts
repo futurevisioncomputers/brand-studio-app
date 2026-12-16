@@ -1223,7 +1223,7 @@ export function pickNextDailyPostTopic(
 }
 
 const RESTRICTED_NEWS_RE =
-  /\b(movie|movies|film|cinema|bollywood|hollywood|tollywood|kollywood|box office|trailer|teaser|actor|actress|celebrity|bigg boss|web series|netflix|prime video|hotstar|album|singer|concert|cricket|ipl|wicket|election|vote|voter|bjp|congress|aap|parliament|senate|minister|chief minister|prime minister|president|governor|political|protest|rally|sanction|manifesto|murder|arrest|jail|court|rape|assault|riot|war|missile|bomb|shooting|killed|death|dead|suicide|scam|fraud|casino|betting|dream11|adult|nsfw|liquor|alcohol|drug|tobacco|vape)\b/i;
+  /\b(movie|movies|film|cinema|bollywood|hollywood|tollywood|kollywood|box office|trailer|teaser|actor|actress|celebrity|bigg boss|web series|netflix|prime video|hotstar|album|singer|concert|cricket|ipl|wicket|election|vote|voter|bjp|congress|aap|parliament|senate|minister|chief minister|prime minister|president|governor|political|protest|rally|sanction|manifesto|murder|arrest|jail|court|rape|assault|riot|war|missile|bomb|shooting|killed|death|dead|suicide|scam|fraud|casino|betting|dream11|adult|nsfw|liquor|alcohol|drug|tobacco|vape|shares?|stocks?|ipo|lockup|valuation|market cap|quarterly|earnings|investor|jitters|layoffs?|funding round|lawsuit|antitrust|acquisition)\b/i;
 
 const TECH_COURSE_NEWS_RE =
   /\b(ai|artificial intelligence|llm|gpt|openai|claude|anthropic|gemini|model|launch|launched|releases?|version|update|app|python|fastapi|flask|django|javascript|typescript|react|next\.js|data science|machine learning|power bi|excel|sql|etl|cloud|aws|docker|kubernetes|devops|cybersecurity|seo|digital marketing|figma|canva|coding|developer|software|framework|open[- ]source|sdk|api|edtech|course)\b/i;
@@ -1291,6 +1291,9 @@ export async function fetchLiveIndustryNewsHeadline(
   }
 }
 
+/** True when brand uses Reels-first rules (`futurevision`, `nerdit`, `shaurya-creation`). */
+const REELS_FIRST_BRANDS = new Set(['futurevision', 'nerdit', 'shaurya-creation']);
+
 /**
  * Builds either a `pending` SocialPost (when a valid publishable non-Drive mediaUrl is provided)
  * or a Path A `DesignRequest` (`waiting_for_pc`) so cloud auto-posts never reach approval without a Canva visual.
@@ -1312,15 +1315,28 @@ export async function buildDailyScheduledPost(
   const nowIso = options.nowIso ?? new Date().toISOString();
   const f = options.fetch ?? fetch;
   const existingReqs = options.existingDesignRequests ?? [];
-  const newsItem = await fetchLiveIndustryNewsHeadline(brand, existingPosts, f, existingReqs);
-  const topic = newsItem?.title || pickNextDailyPostTopic(brand, existingPosts, existingReqs);
+  // Prefer curated practical/tutorial topics first; only pull live RSS news if curated pool is exhausted or explicit AI-news day.
+  const curatedPool =
+    Array.isArray(brand.dailyPostTopics) && brand.dailyPostTopics.length > 0
+      ? brand.dailyPostTopics.map((t) => String(t || '').trim()).filter(Boolean)
+      : [];
+  const usedSlugs = new Set(
+    [
+      ...existingPosts.flatMap((p) => [toSlug(p.title), toSlug(p.searchKeyword || '')]),
+      ...existingReqs.flatMap((d) => [toSlug(d.topic.split('|')[0]), toSlug((d.targetKeyword || '').split('|')[0])]),
+    ].filter(Boolean),
+  );
+  const unusedCurated = curatedPool.find((t) => !usedSlugs.has(toSlug(t)));
+  const newsItem = unusedCurated ? null : await fetchLiveIndustryNewsHeadline(brand, existingPosts, f, existingReqs);
+  const topic = unusedCurated || newsItem?.title || pickNextDailyPostTopic(brand, existingPosts, existingReqs);
   const matchedCourse =
     newsItem?.matchedCourse || pickRelatedCoursesForArticle(brand.id, topic, 1)[0];
   const courseLink = matchedCourse?.url || brand.website || '';
   const courseBrief = matchedCourse
-    ? `Connect update cleanly to website course "${matchedCourse.title}" (${matchedCourse.url}); strictly educational/industry focus (no movies, politics, or restricted content).`
-    : `Strictly domain/craft focus for ${brand.name} (no movies, politics, or restricted content).`;
+    ? `Practical tutorial Reel connected to "${matchedCourse.title}" (${matchedCourse.url}); crisp English on-screen slide text + natural spoken Hindi (hi-IN) voiceover; strictly useful skill focus.`
+    : `Strictly practical domain/craft focus for ${brand.name}; crisp English slide text + natural spoken Hindi (hi-IN) voiceover.`;
   const enrichedPrompt = `${topic} | ${courseBrief}`;
+  const requestFormat: 'reel' | 'carousel' = REELS_FIRST_BRANDS.has(brand.id) ? 'reel' : 'carousel';
   const fallbackSlot = brand.creative.rulebook.schedule.exactTimes[0] || '09:30';
   const hhmm = /^\d{2}:\d{2}$/.test(brand.dailyPostTimeIst || '') ? brand.dailyPostTimeIst! : fallbackSlot;
   const istToday = options.istDateKey || istDayAndTime(nowIso)?.dateKey || nowIso.slice(0, 10);
@@ -1344,7 +1360,7 @@ export async function buildDailyScheduledPost(
         topic: sanitizeBannedText(topic, brand.creative.bannedPhrases),
         promptBrief: sanitizeBannedText(courseBrief, brand.creative.bannedPhrases),
         ...(newsItem?.link ? { newsSourceUrl: newsItem.link } : {}),
-        format: 'carousel',
+        format: requestFormat,
         targetKeyword: topic,
         status: 'waiting_for_pc',
         source: 'daily_post',

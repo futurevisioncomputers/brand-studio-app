@@ -8,7 +8,9 @@ import {
   buildArticleIllustratePrompt,
   buildPluginPackJobPrompt,
   buildPostDraftPrompt,
+  buildReelVoiceScript,
   ensureEmptyMcpConfigFile,
+  ensurePackReelAudio,
   findPreStagedCatalogTemplate,
   pathAClaudeArgs,
   pathACodexArgs,
@@ -1155,10 +1157,58 @@ describe('Token-saving optimizations (#1-#3)', () => {
       const port = (server.address() as AddressInfo).port;
       const autoRes = await fetch(`http://127.0.0.1:${port}/canva-status`);
       expect(await autoRes.json()).toMatchObject({ ok: true, canvaConnected: true, provider: 'codex' });
-      const gemRes = await fetch(`http://127.0.0.1:${port}/canva-status?provider=gemini`);
-      expect(await gemRes.json()).toMatchObject({ ok: true, canvaConnected: false, provider: 'gemini' });
+    const gemRes = await fetch(`http://127.0.0.1:${port}/canva-status?provider=gemini`);
+    expect(await gemRes.json()).toMatchObject({ ok: true, canvaConnected: false, provider: 'gemini' });
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('enforces Hindi voiceover + crisp English slides prompt rules and muxes audio onto exported Reels', async () => {
+    const prompt = buildPluginPackJobPrompt({
+      brandId: 'futurevision',
+      brandName: 'Future Vision',
+      postCount: 1,
+      format: 'reel',
+      topicPrompt: '3 Tally Prime GST Mistakes',
+    });
+    expect(prompt).toContain('Reels Audio Mode: voiceover');
+    expect(prompt).toContain('Hindi Voiceover + Crisp English Slides');
+    expect(prompt).toContain('voiceoverScript');
+
+    expect(buildReelVoiceScript({ hook: 'Stop failing GST', voiceoverScript: 'आज टैली की तीन गलतियाँ सीखते हैं।' })).toBe(
+      'आज टैली की तीन गलतियाँ सीखते हैं।',
+    );
+    expect(
+      buildReelVoiceScript({
+        hook: 'Clean Excel rows',
+        instagramCaption: 'Use XLOOKUP cleanly. https://futurevisioncomputers.com #Excel #Surat Link in bio.',
+      }),
+    ).toBe('Clean Excel rows. Use XLOOKUP cleanly.');
+
+    const packDir = mkdtempSync(join(tmpdir(), 'bs-vox-'));
+    try {
+      mkdirSync(join(packDir, 'media'), { recursive: true });
+      writeFileSync(join(packDir, 'media', 'reel-01.mp4'), 'dummy-mp4');
+      const manifest = {
+        posts: [
+          {
+            title: '3 Tally GST Mistakes',
+            format: 'reel',
+            mediaFiles: ['./media/reel-01.mp4'],
+            voiceoverScript: 'टैली प्राइम में तीन बड़ी जीएसटी गलतियाँ।',
+          },
+        ],
+      };
+      writeFileSync(join(packDir, 'social-pack.json'), JSON.stringify(manifest));
+      const mux = vi.fn(async () => ({ ok: true, voice: 'hi-IN-SwaraNeural', duration: 22, maxVolumeDb: -14.2 }));
+      const changed = await ensurePackReelAudio(manifest, packDir, 'futurevision', { mux });
+      expect(changed).toBe(true);
+      expect(mux).toHaveBeenCalledTimes(1);
+      const saved = JSON.parse(readFileSync(join(packDir, 'social-pack.json'), 'utf8'));
+      expect(saved.posts[0].audio).toMatchObject({ mode: 'voiceover', lang: 'hi-IN', voice: 'hi-IN-SwaraNeural', hasAudio: true });
+    } finally {
+      rmSync(packDir, { recursive: true, force: true });
     }
   });
 });

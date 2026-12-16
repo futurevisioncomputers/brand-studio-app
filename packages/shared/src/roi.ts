@@ -75,7 +75,7 @@ export function evaluateMediaPreflight(
     if (format === 'reel' && typeof meta.durationSec === 'number' && meta.durationSec > rb.reels.maxSeconds) {
       hardErrors.push(`Reel duration (${meta.durationSec}s) exceeds rulebook max (${rb.reels.maxSeconds}s).`);
     }
-    if (format === 'reel' && meta.hasAudio === false && rb.reels.audioMode === 'royalty_free_mux') {
+    if (format === 'reel' && meta.hasAudio === false && rb.reels.audioMode !== 'manual_instagram_music') {
       hardErrors.push('Reel has no audio track (rulebook forbids silent Reels).');
     }
   } else {
