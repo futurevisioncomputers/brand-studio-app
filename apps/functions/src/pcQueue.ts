@@ -18,6 +18,8 @@ export const PC_KEY_ACTIONS = [
   'bridge-upload-visual',
   'bridge-save-article',
   'bridge-attach-cover',
+  'bridge-record-pack',
+  'bridge-save-post',
   'bridge-heartbeat',
   'pc-jobs-next',
   'pc-job-done',
@@ -324,7 +326,17 @@ export function designJobFields(dr: Record<string, unknown> | undefined): Record
   if (!dr) return {};
   const str = (k: string, max = 500) => (typeof dr[k] === 'string' && dr[k] ? { [k]: String(dr[k]).slice(0, max) } : {});
   const files = Array.isArray(dr.packFiles) ? { packFiles: (dr.packFiles as unknown[]).map(String).slice(0, 40) } : {};
-  return { ...str('topic', 1000), ...str('format', 20), ...str('source', 40), ...str('postId', 120), ...str('packDir', 400), ...files };
+  const baseTopic = typeof dr.topic === 'string' ? dr.topic.trim() : '';
+  const brief = typeof dr.promptBrief === 'string' ? dr.promptBrief.trim() : '';
+  const combinedTopic = baseTopic && brief ? `${baseTopic} | ${brief}` : baseTopic || brief;
+  return {
+    ...(combinedTopic ? { topic: combinedTopic.slice(0, 1000) } : {}),
+    ...str('format', 20),
+    ...str('source', 40),
+    ...str('postId', 120),
+    ...str('packDir', 400),
+    ...files,
+  };
 }
 
 /** pc-job-done for a design_request: the same rules as covers, always Canva (posts never use the image AI). */
@@ -336,7 +348,15 @@ export function designDonePatch(
 ): { drPatch: Record<string, unknown>; mailOwner: boolean } | null {
   const after = coverRequestAfterDone(jobId, error, dr, 'canva');
   if (!after) return null;
-  return { mailOwner: after.mailOwner, drPatch: { status: after.status, updatedAt: nowIso } };
+  const exhausted = Boolean(error) && after.status === 'waiting_for_pc' && after.canvaFails >= 3;
+  return {
+    mailOwner: after.mailOwner || exhausted,
+    drPatch: {
+      status: exhausted ? 'failed' : after.status,
+      canvaFails: after.canvaFails,
+      updatedAt: nowIso,
+    },
+  };
 }
 
 /**

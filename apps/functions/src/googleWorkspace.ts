@@ -1197,6 +1197,7 @@ export function pickNextDailyArticleTopic(
 export function pickNextDailyPostTopic(
   brand: BrandProfile,
   existingPosts: readonly Pick<SocialPost, 'title' | 'searchKeyword' | 'createdAt'>[],
+  existingDesignRequests: readonly Pick<DesignRequest, 'topic' | 'targetKeyword'>[] = [],
 ): string {
   const pool =
     Array.isArray(brand.dailyPostTopics) && brand.dailyPostTopics.length > 0
@@ -1210,7 +1211,10 @@ export function pickNextDailyPostTopic(
           ];
 
   const usedSlugs = new Set(
-    existingPosts.flatMap((p) => [toSlug(p.title), toSlug(p.searchKeyword || '')]).filter(Boolean),
+    [
+      ...existingPosts.flatMap((p) => [toSlug(p.title), toSlug(p.searchKeyword || '')]),
+      ...existingDesignRequests.flatMap((d) => [toSlug(d.topic.split('|')[0]), toSlug((d.targetKeyword || '').split('|')[0])]),
+    ].filter(Boolean),
   );
   const unused = pool.find((topic) => !usedSlugs.has(toSlug(topic)));
   if (unused) return unused;
@@ -1240,6 +1244,7 @@ export async function fetchLiveIndustryNewsHeadline(
   brand: BrandProfile,
   existingPosts: readonly Pick<SocialPost, 'title' | 'searchKeyword' | 'newsSourceUrl' | 'createdAt'>[],
   f: FetchLike = fetch,
+  existingDesignRequests: readonly Pick<DesignRequest, 'topic' | 'targetKeyword' | 'newsSourceUrl'>[] = [],
 ): Promise<{ title: string; link: string; matchedCourse?: { title: string; url: string } } | null> {
   const isCourseTechBrand = brand.id === 'nerdit' || brand.id === 'futurevision';
   const queryTerms = isCourseTechBrand
@@ -1254,13 +1259,23 @@ export async function fetchLiveIndustryNewsHeadline(
     if (!res.ok) return null;
     const xml = await res.text();
     const items = [...xml.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>[\s\S]*?<link>([\s\S]*?)<\/link>[\s\S]*?<\/item>/gi)];
-    const usedSlugs = new Set(existingPosts.flatMap((p) => [toSlug(p.title), toSlug(p.searchKeyword || '')]).filter(Boolean));
-    const usedUrls = new Set(existingPosts.map((p) => p.newsSourceUrl).filter(Boolean));
+    const stripTopicMeta = (s: string) => s.split('|')[0].replace(/\s+[—-]\s+Learn via\s+.*$/i, '').trim();
+    const usedSlugs = new Set(
+      [
+        ...existingPosts.flatMap((p) => [toSlug(stripTopicMeta(p.title)), toSlug(stripTopicMeta(p.searchKeyword || ''))]),
+        ...existingDesignRequests.flatMap((d) => [toSlug(stripTopicMeta(d.topic)), toSlug(stripTopicMeta(d.targetKeyword || ''))]),
+      ].filter(Boolean),
+    );
+    const usedUrls = new Set([
+      ...existingPosts.map((p) => p.newsSourceUrl),
+      ...existingDesignRequests.map((d) => d.newsSourceUrl),
+    ].filter(Boolean));
     for (const match of items) {
       const rawTitle = String(match[1] || '').replace(/&amp;/g, '&').replace(/&apos;/g, "'").replace(/&quot;/g, '"').replace(/\s+-\s+[^-]+$/, '').trim();
       const link = String(match[2] || '').trim();
       if (!isSafeDomainNewsHeadline(brand, rawTitle)) continue;
-      if (usedUrls.has(link) || usedSlugs.has(toSlug(rawTitle))) continue;
+      const rawSlug = toSlug(rawTitle);
+      if (usedUrls.has(link) || usedSlugs.has(rawSlug) || [...usedSlugs].some((u) => u.startsWith(rawSlug.slice(0, 28)))) continue;
       const matchedCourse = isCourseTechBrand
         ? pickRelatedCoursesForArticle(brand.id, rawTitle, 1)[0]
         : undefined;
@@ -1291,18 +1306,21 @@ export async function buildDailyScheduledPost(
     nowIso?: string;
     mediaUrl?: string;
     fetch?: FetchLike;
+    existingDesignRequests?: readonly Pick<DesignRequest, 'topic' | 'targetKeyword' | 'newsSourceUrl'>[];
   } = {},
 ): Promise<{ post?: SocialPost; designRequest?: DesignRequest }> {
   const nowIso = options.nowIso ?? new Date().toISOString();
   const f = options.fetch ?? fetch;
-  const newsItem = await fetchLiveIndustryNewsHeadline(brand, existingPosts, f);
-  const topic = newsItem?.title || pickNextDailyPostTopic(brand, existingPosts);
+  const existingReqs = options.existingDesignRequests ?? [];
+  const newsItem = await fetchLiveIndustryNewsHeadline(brand, existingPosts, f, existingReqs);
+  const topic = newsItem?.title || pickNextDailyPostTopic(brand, existingPosts, existingReqs);
   const matchedCourse =
     newsItem?.matchedCourse || pickRelatedCoursesForArticle(brand.id, topic, 1)[0];
   const courseLink = matchedCourse?.url || brand.website || '';
-  const enrichedPrompt = matchedCourse
-    ? `${topic} | Connect update cleanly to website course "${matchedCourse.title}" (${matchedCourse.url}); strictly educational/industry focus (no movies, politics, or restricted content).`
-    : `${topic} | Strictly domain/craft focus for ${brand.name} (no movies, politics, or restricted content).`;
+  const courseBrief = matchedCourse
+    ? `Connect update cleanly to website course "${matchedCourse.title}" (${matchedCourse.url}); strictly educational/industry focus (no movies, politics, or restricted content).`
+    : `Strictly domain/craft focus for ${brand.name} (no movies, politics, or restricted content).`;
+  const enrichedPrompt = `${topic} | ${courseBrief}`;
   const fallbackSlot = brand.creative.rulebook.schedule.exactTimes[0] || '09:30';
   const hhmm = /^\d{2}:\d{2}$/.test(brand.dailyPostTimeIst || '') ? brand.dailyPostTimeIst! : fallbackSlot;
   const istToday = options.istDateKey || istDayAndTime(nowIso)?.dateKey || nowIso.slice(0, 10);
@@ -1323,7 +1341,9 @@ export async function buildDailyScheduledPost(
       designRequest: {
         id: `dreq-daily-${Date.now().toString(36)}`,
         brandId: brand.id,
-        topic: sanitizeBannedText(enrichedPrompt, brand.creative.bannedPhrases),
+        topic: sanitizeBannedText(topic, brand.creative.bannedPhrases),
+        promptBrief: sanitizeBannedText(courseBrief, brand.creative.bannedPhrases),
+        ...(newsItem?.link ? { newsSourceUrl: newsItem.link } : {}),
         format: 'carousel',
         targetKeyword: topic,
         status: 'waiting_for_pc',

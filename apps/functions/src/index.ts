@@ -1314,19 +1314,22 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
 
     if (req.body?.action === 'generate-daily-post') {
       const { user } = await requireAction(req.headers.authorization, 'propose_draft', brandId);
-      const [brandSnap, postsSnap, wsSecret, nvidiaApiKey] = await Promise.all([
+      const [brandSnap, postsSnap, dReqsSnap, wsSecret, nvidiaApiKey] = await Promise.all([
         db().doc(`brands/${brandId}`).get(),
         db().collection('socialPosts').where('brandId', '==', brandId).get(),
+        db().collection('designRequests').where('brandId', '==', brandId).get(),
         loadGoogleWorkspaceSecret(brandId),
         loadNvidiaApiKey(),
       ]);
       if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
       const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
       const existingPosts = postsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) }));
+      const existingDesignRequests = dReqsSnap.docs.map((d) => d.data() as Pick<DesignRequest, 'topic' | 'targetKeyword' | 'newsSourceUrl'>);
       const built = await buildDailyScheduledPost(brand, existingPosts, {
         geminiApiKey: wsSecret?.geminiApiKey,
         nvidiaApiKey: nvidiaApiKey ?? undefined,
         createdBy: user.uid,
+        existingDesignRequests,
       });
       if (built.post) {
         await db().doc(`socialPosts/${built.post.id}`).set(built.post);
@@ -1366,6 +1369,78 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
         });
       }
       res.status(testRes.ok ? 200 : 400).json(testRes);
+      return;
+    }
+
+    if (req.body?.action === 'approve-article') {
+      const { user } = await requireAction(req.headers.authorization, 'publish_article', brandId);
+      const articleId = String(req.body?.articleId || '').trim();
+      if (!articleId) throw new HttpError(400, 'articleId is required.');
+
+      const [brandSnap, articleSnap] = await Promise.all([
+        db().doc(`brands/${brandId}`).get(),
+        db().doc(`articles/${articleId}`).get(),
+      ]);
+      if (!brandSnap.exists || !articleSnap.exists) throw new HttpError(404, 'Brand or article not found.');
+
+      const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+      const existing = { id: articleSnap.id, ...(articleSnap.data() as Omit<BrandArticle, 'id'>) };
+      if (existing.brandId !== brandId) throw new HttpError(403, 'Article does not belong to this brand.');
+
+      const scheduledOverride = typeof req.body?.scheduledPublishAt === 'string' && req.body.scheduledPublishAt.trim()
+        ? req.body.scheduledPublishAt.trim()
+        : undefined;
+      const nextScheduled = scheduledOverride ?? existing.scheduledPublishAt;
+      const article: BrandArticle = { ...existing, ...(nextScheduled ? { scheduledPublishAt: nextScheduled } : {}) };
+
+      const noPictures = picturesRefusal(article);
+      if (noPictures) throw new HttpError(409, noPictures);
+      const validation = validateArticleAgainstRulebook(article, brand);
+      if (validation.hardErrors.length > 0) {
+        throw new HttpError(400, validation.hardErrors.join(' '));
+      }
+
+      const nowIso = new Date().toISOString();
+      let nerditSynced = false;
+      let canonicalUrl = article.canonicalUrl;
+      if (brand.websiteCms.type === 'nerdit_firestore' && nextScheduled) {
+        const secretSnap = await db().doc(`brands/${brand.id}/integrationSecrets/websiteCms`).get();
+        const secret = secretSnap.exists ? (secretSnap.data() as WebsiteCmsSecret) : null;
+        if (secret) {
+          const ownerCheck = await checkWebsiteOwner(websiteTargetStore, brand.id, websiteTargetKey(secret));
+          if (!ownerCheck.ok) {
+            throw new HttpError(
+              409,
+              `This website connection belongs to ${ownerCheck.ownerBrandIds.join(', ')}. ${brand.name} articles publish only to ${brand.name}'s own website: fix it in Settings, Website.`,
+            );
+          }
+          const syncRes = await publishArticleViaConnector(brand, article, secret, fetch, nowIso, {
+            publishNow: false,
+            preferredAt: nextScheduled,
+          });
+          nerditSynced = true;
+          canonicalUrl = syncRes.canonicalUrl;
+        }
+      }
+
+      await articleSnap.ref.update({
+        status: 'approved',
+        approvedBy: user.uid,
+        ...(nextScheduled ? { scheduledPublishAt: nextScheduled } : {}),
+        ...(canonicalUrl ? { canonicalUrl } : {}),
+        updatedAt: nowIso,
+      });
+
+      res.status(200).json({
+        ok: true,
+        status: 'approved',
+        nerditSynced,
+        ...(nextScheduled ? { scheduledPublishAt: nextScheduled } : {}),
+        ...(canonicalUrl ? { canonicalUrl } : {}),
+        message: nerditSynced
+          ? 'Approved and added to NERDIT Admin schedule with the same date.'
+          : `Approved "${article.title}".`,
+      });
       return;
     }
 
@@ -2010,10 +2085,12 @@ export const runScheduledSocialPosts = onSchedule(
                 loadGoogleWorkspaceSecret(b.id),
                 loadNvidiaApiKey(),
               ]);
+              const existingDesignRequests = dSnap.docs.map((d) => d.data() as Pick<DesignRequest, 'topic' | 'targetKeyword' | 'newsSourceUrl'>);
               const built = await buildDailyScheduledPost(b, existingPosts, {
                 geminiApiKey: wsSec?.geminiApiKey,
                 nvidiaApiKey: nvidiaApiKey ?? undefined,
                 istDateKey,
+                existingDesignRequests,
               });
               if (built.post) await db().doc(`socialPosts/${built.post.id}`).set(built.post);
               if (built.designRequest) await db().doc(`designRequests/${built.designRequest.id}`).set(built.designRequest);
@@ -3383,7 +3460,11 @@ async function executePublishArticle(
       );
     }
   }
-  const result = await publishArticleViaConnector(brand, article, secret);
+  const nowIso = new Date().toISOString();
+  const result = await publishArticleViaConnector(brand, article, secret, fetch, nowIso, {
+    publishNow: true,
+    preferredAt: article.scheduledPublishAt || nowIso,
+  });
 
   // Fix 43: nothing uses the URL until the page is live, so publishing ends in waiting_live.
   await articleSnap.ref.update({

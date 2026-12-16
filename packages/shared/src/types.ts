@@ -833,6 +833,8 @@ export interface DesignRequest {
   topic: string;
   format: SocialFormat;
   targetKeyword: string;
+  promptBrief?: string;
+  newsSourceUrl?: string;
   audioCue?: string;
   mediaUrl?: string;
   driveFileId?: string;

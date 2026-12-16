@@ -73,7 +73,7 @@ describe('PC job queue (fix 53 part 6)', () => {
   });
 
   it('the PC key is refused for any other action', () => {
-    for (const a of ['bridge-daily-plan', 'bridge-writer-failed', 'bridge-upload-visual', 'bridge-save-article', 'bridge-heartbeat', 'pc-jobs-next', 'pc-job-done', 'bridge-attach-cover']) {
+    for (const a of ['bridge-daily-plan', 'bridge-writer-failed', 'bridge-upload-visual', 'bridge-save-article', 'bridge-heartbeat', 'pc-jobs-next', 'pc-job-done', 'bridge-attach-cover', 'bridge-record-pack', 'bridge-save-post']) {
       expect(pcKeyAllowed(a)).toBe(true);
     }
     for (const a of ['publish-article', 'create-bridge-token', 'pc-job-create', 'syndicate-article', '']) {
@@ -242,5 +242,13 @@ describe('pickAutoDesign (daily posts, Canva only)', () => {
     expect(pickAutoDesign([d('dr-artcov-a1')], sig(true), now)).toBeNull();
     expect(pickAutoDesign([d('dr-s', { source: 'sheet_brief' })], sig(true), now)).toBeNull();
     expect(pickAutoDesign([d('dr-p', { source: 'post_picture' })], sig(true), now)?.id).toBe('dr-p');
+  });
+
+  it('caps repeated non-Canva-auth errors at 3 tries and keeps promptBrief in PC job input only', async () => {
+    const { designDonePatch, designJobFields } = await import('../src/pcQueue');
+    const fields = designJobFields({ topic: 'OpenAI Model Release — Learn via ML', promptBrief: 'Connect update cleanly to course' });
+    expect(fields.topic).toBe('OpenAI Model Release — Learn via ML | Connect update cleanly to course');
+    const thirdFail = designDonePatch('job-3', 'Some pack error', { jobId: 'job-3', canvaFails: 2 }, '2026-12-16T11:00:00Z');
+    expect(thirdFail).toMatchObject({ mailOwner: true, drPatch: { status: 'failed', canvaFails: 3 } });
   });
 });
