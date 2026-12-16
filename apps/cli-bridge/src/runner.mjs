@@ -44,8 +44,13 @@ export function ensureEmptyMcpConfigFile(configPath = EMPTY_MCP_CONFIG_PATH) {
 }
 
 /** The Path A Codex CLI arguments for unattended workspace + Canva MCP execution. */
-export function pathACodexArgs() {
-  return ['exec', '--dangerously-bypass-approvals-and-sandbox', '--ephemeral', '--skip-git-repo-check', '--json', '-'];
+export function pathACodexArgs(opts = {}) {
+  const args = ['exec'];
+  if (opts.allowBrowserUse === false) {
+    args.push('-c', 'mcp_servers.browser-use.enabled=false');
+  }
+  args.push('--dangerously-bypass-approvals-and-sandbox', '--ephemeral', '--skip-git-repo-check', '--json', '-');
+  return args;
 }
 /**
  * Finds an already-opened unused `DA...` design ID logged in `canva-template-catalog.md` (e.g. `reserved for the next ...`)
@@ -782,7 +787,7 @@ export function executeWorkspaceCliJob(
     } else if (provider === 'claude') {
       args = pathAClaudeArgs(isWin, opts);
     } else if (provider === 'codex') {
-      args = pathACodexArgs();
+      args = pathACodexArgs(opts);
     } else {
       rejectJob(new Error(`Path A design jobs support Gemini, Codex, or Claude CLI with Canva MCP connected (unsupported provider: ${provider}).`));
       return;
@@ -864,7 +869,20 @@ export function executeLocalCliPrompt(provider, prompt, timeoutMs = 120_000) {
     if (provider === 'codex') {
       workDir = mkdtempSync(join(tmpdir(), 'bs-codex-'));
       outputFile = join(workDir, 'last-message.txt');
-      args = ['exec', '-s', 'read-only', '--ephemeral', '--skip-git-repo-check', '-o', outputFile, '-'];
+      args = [
+        'exec',
+        '-c',
+        'mcp_servers.canva.enabled=false',
+        '-c',
+        'mcp_servers.browser-use.enabled=false',
+        '-s',
+        'read-only',
+        '--ephemeral',
+        '--skip-git-repo-check',
+        '-o',
+        outputFile,
+        '-',
+      ];
     } else if (provider === 'claude') {
       const emptyMcp = ensureEmptyMcpConfigFile();
       const draftModel = String(process.env.CLI_CLAUDE_DRAFT_MODEL || 'sonnet').trim() || 'sonnet';

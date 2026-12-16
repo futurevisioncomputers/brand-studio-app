@@ -531,13 +531,16 @@ export function createCliBridgeServer(deps = {}) {
           },
           { allowBrowserUse: !isSeriesOrStaged },
         )
-          .then(async () => {
+          .then(async (output) => {
             const manifestPath = resolve(packDir, 'social-pack.json');
             if (!existsSync(manifestPath)) {
+              const tail = String(output || '').replace(/\s+/g, ' ').trim().slice(-240);
               saveJobRecord({
                 ...jobRecord,
                 status: 'failed',
-                error: 'Plugin job finished without creating social-pack.json inside packDir.',
+                error: tail
+                  ? `Plugin job finished without creating social-pack.json inside packDir (${tail}).`
+                  : 'Plugin job finished without creating social-pack.json inside packDir.',
                 finishedAt: new Date().toISOString(),
               });
               return;

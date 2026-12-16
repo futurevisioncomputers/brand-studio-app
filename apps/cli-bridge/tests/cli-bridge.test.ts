@@ -11,6 +11,7 @@ import {
   ensureEmptyMcpConfigFile,
   findPreStagedCatalogTemplate,
   pathAClaudeArgs,
+  pathACodexArgs,
   PATH_A_ALLOWED_TOOLS,
   parseClaudeStreamLine,
   parseCliJsonResponse,
@@ -1077,6 +1078,8 @@ describe('Token-saving optimizations (#1-#3)', () => {
     const modelIdx = win.indexOf('--model');
     expect(modelIdx).toBeGreaterThan(-1);
     expect(win[modelIdx + 1]).toBe('sonnet');
+    expect(pathACodexArgs({ allowBrowserUse: false })).toContain('mcp_servers.browser-use.enabled=false');
+    expect(pathACodexArgs({ allowBrowserUse: true })).not.toContain('mcp_servers.browser-use.enabled=false');
   });
 
   it('creates an empty strict MCP config file for plain-text Claude prompts', () => {
