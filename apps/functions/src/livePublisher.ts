@@ -142,7 +142,13 @@ async function readJson(res: Response): Promise<Record<string, unknown>> {
 function apiError(platform: string, res: Response, body: Record<string, unknown>, secret: SecretPayload): Error {
   const err = body.error as { message?: string } | undefined;
   const msg = err?.message || (typeof body.error === 'string' ? body.error : undefined) || (body.message as string | undefined) || res.statusText;
-  return new Error(`${platform} ${res.status}: ${maskSecrets(String(msg || 'request failed'), secret)}`);
+  const cleanMsg = maskSecrets(String(msg || 'request failed'), secret);
+  if (platform === 'Pinterest' && res.status === 401 && /consumer type is not supported/i.test(cleanMsg)) {
+    return new Error(
+      `Pinterest 401: ${cleanMsg} — Open Social Accounts → Pinterest, verify your Pinterest account is a Business account, regenerate a Trial Sandbox token in developers.pinterest.com matching Trial Sandbox mode (or switch to Standard if Standard-approved).`,
+    );
+  }
+  return new Error(`${platform} ${res.status}: ${cleanMsg}`);
 }
 
 function isVideoUrl(url?: string, post?: SocialPost): boolean {

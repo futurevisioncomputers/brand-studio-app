@@ -43,6 +43,10 @@ export function ensureEmptyMcpConfigFile(configPath = EMPTY_MCP_CONFIG_PATH) {
   return configPath;
 }
 
+/** The Path A Codex CLI arguments for unattended workspace + Canva MCP execution. */
+export function pathACodexArgs() {
+  return ['exec', '--dangerously-bypass-approvals-and-sandbox', '--ephemeral', '--skip-git-repo-check', '--json', '-'];
+}
 /**
  * Finds an already-opened unused `DA...` design ID logged in `canva-template-catalog.md` (e.g. `reserved for the next ...`)
  * that has not been consumed in `used-canva-templates.json` so Canva jobs can skip expensive `browser-use` browsing.
@@ -127,15 +131,16 @@ export function resolveProvider(preferred = process.env.CLI_PROVIDER, available 
   return available[0] ?? null;
 }
 
-/** Path A design packs default to Gemini CLI first, with Claude CLI as fallback. */
+/** Path A design packs default to Gemini CLI first, then Claude/Codex (Canva fallback checks Gemini -> Codex -> Claude). */
 export function resolvePathAProvider(available = detectAvailableProviders(), preferred = process.env.CLI_PROVIDER) {
   if (preferred && preferred !== 'auto') {
-    if (preferred === 'gemini' || preferred === 'claude') {
+    if (preferred === 'gemini' || preferred === 'claude' || preferred === 'codex') {
       return available.includes(preferred) ? preferred : null;
     }
   }
   if (available.includes('gemini')) return 'gemini';
   if (available.includes('claude')) return 'claude';
+  if (available.includes('codex')) return 'codex';
   return null;
 }
 
@@ -733,9 +738,17 @@ export function parseClaudeStreamLine(rawLine) {
       texts.push(evt.result);
     } else if (evt.type === 'result' && typeof evt.response === 'string') {
       texts.push(evt.response);
+    } else if (evt.type === 'item.completed' && evt.item) {
+      if (evt.item.type === 'agent_message' && evt.item.text) texts.push(String(evt.item.text));
+      else if (evt.item.type === 'mcp_tool_call' && evt.item.tool) texts.push(`Running ${String(evt.item.tool)}...`);
+      else if (evt.item.type === 'command_execution' && evt.item.command) texts.push('Running command...');
     }
     const combined = texts.join('\n').trim();
     const designMatch = combined.match(/Design\s+\d+\s+of\s+\d+/i);
+    const codexResult =
+      evt.type === 'item.completed' && evt.item?.type === 'agent_message' && typeof evt.item.text === 'string'
+        ? evt.item.text
+        : '';
     return {
       text: combined,
       progressStep: designMatch ? designMatch[0] : combined.startsWith('Running ') ? combined.split('\n')[0] : null,
@@ -744,7 +757,7 @@ export function parseClaudeStreamLine(rawLine) {
           ? evt.result
           : evt.type === 'result' && typeof evt.response === 'string'
             ? evt.response
-            : '',
+            : codexResult,
     };
   } catch {
     const m = trimmed.match(/Design\s+\d+\s+of\s+\d+/i);
@@ -768,8 +781,10 @@ export function executeWorkspaceCliJob(
       args = pathAGeminiArgs(isWin);
     } else if (provider === 'claude') {
       args = pathAClaudeArgs(isWin, opts);
+    } else if (provider === 'codex') {
+      args = pathACodexArgs();
     } else {
-      rejectJob(new Error(`Path A design jobs support Gemini or Claude CLI with Canva MCP connected (unsupported provider: ${provider}).`));
+      rejectJob(new Error(`Path A design jobs support Gemini, Codex, or Claude CLI with Canva MCP connected (unsupported provider: ${provider}).`));
       return;
     }
 

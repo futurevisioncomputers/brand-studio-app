@@ -477,7 +477,7 @@ export function createCliBridgeServer(deps = {}) {
         if (!pickPathAProvider(availableProviders, requestedProvider)) {
           sendJson(res, 503, {
             ok: false,
-            error: 'Path A Canva jobs require Gemini CLI (`gemini`) or Claude CLI (`claude`) with Canva MCP connected.',
+            error: 'Path A Canva jobs require Gemini, Codex, or Claude CLI with Canva MCP connected.',
           });
           return;
         }
@@ -497,7 +497,7 @@ export function createCliBridgeServer(deps = {}) {
             ok: false,
             waitingForCanva: true,
             provider,
-            error: `Canva is not connected on the PC (${provider === 'gemini' ? 'Gemini CLI' : 'Claude CLI'}). The design waits and is made once Canva is signed in.`,
+            error: `Canva is not connected on the PC (${provider === 'gemini' ? 'Gemini CLI' : provider === 'codex' ? 'Codex CLI' : 'Claude CLI'}). The design waits and is made once Canva is signed in.`,
           });
           return;
         }
@@ -514,7 +514,7 @@ export function createCliBridgeServer(deps = {}) {
           provider,
           brandId: brandSlug,
           packDir,
-          step: `Starting Path A Canva + NERDIT Social Craft job via ${provider === 'gemini' ? 'Gemini' : 'Claude'}...`,
+          step: `Starting Path A Canva + NERDIT Social Craft job via ${provider === 'gemini' ? 'Gemini' : provider === 'codex' ? 'Codex' : 'Claude'}...`,
           createdAt: new Date().toISOString(),
         };
         saveJobRecord(jobRecord);

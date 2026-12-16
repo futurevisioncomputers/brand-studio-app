@@ -5,21 +5,40 @@ import { spawn } from 'node:child_process';
  * `claude mcp list` costs no model call: it only lists the connectors and their state.
  */
 
-/** True when a Canva connector line says "Connected" (supports both `gemini mcp list` and `claude mcp list`). */
+/** True when a Canva connector is enabled & authenticated (`gemini mcp list`, `claude mcp list`, or `codex mcp list --json`). */
 export function parseCanvaMcpStatus(output) {
-  return String(output || '')
+  const raw = String(output || '').trim();
+  if (raw.startsWith('[')) {
+    try {
+      const list = JSON.parse(raw);
+      if (Array.isArray(list)) {
+        return list.some(
+          (item) =>
+            item &&
+            /canva/i.test(String(item.name || '')) &&
+            item.enabled !== false &&
+            !item.disabled_reason &&
+            /o_auth|bearer/i.test(String(item.auth_status || '')),
+        );
+      }
+    } catch {
+      // fall through to line parser
+    }
+  }
+  return raw
     .split(/\r?\n/)
     .some(
       (line) =>
         /canva/i.test(line) &&
-        /\s-\s+(?:\S+\s+)?Connected\s*$/i.test(line) &&
-        !/needs authentication|failed|disconnected/i.test(line),
+        (/\s-\s+(?:\S+\s+)?Connected\s*$/i.test(line) || /\benabled\s+(?:OAuth|Bearer)\b/i.test(line)) &&
+        !/needs authentication|failed|disconnected|disabled|not logged in|unsupported/i.test(line),
     );
 }
 
-/** Runs `<provider> mcp list` (default `gemini`, 20 s max) and reads the Canva state. Any error counts as not connected. */
+/** Runs `<provider> mcp list` (`codex`, `gemini`, or `claude`, 20 s max) and reads the Canva state. Any error counts as not connected. */
 export function runCanvaMcpCheck(timeoutMs = 20_000, provider = 'gemini') {
-  const cmd = provider === 'claude' ? 'claude' : 'gemini';
+  const cmd = provider === 'claude' ? 'claude' : provider === 'codex' ? 'codex' : 'gemini';
+  const args = cmd === 'codex' ? ['mcp', 'list', '--json'] : ['mcp', 'list'];
   return new Promise((resolve) => {
     let out = '';
     let done = false;
@@ -31,7 +50,7 @@ export function runCanvaMcpCheck(timeoutMs = 20_000, provider = 'gemini') {
     };
     let child;
     try {
-      child = spawn(cmd, ['mcp', 'list'], { shell: process.platform === 'win32', windowsHide: true });
+      child = spawn(cmd, args, { shell: process.platform === 'win32', windowsHide: true });
     } catch {
       resolve(false);
       return;
@@ -51,6 +70,8 @@ export function runCanvaMcpCheck(timeoutMs = 20_000, provider = 'gemini') {
     child.on('close', () => finish(parseCanvaMcpStatus(out)));
   });
 }
+
+const CANVA_PROVIDER_FALLBACK_ORDER = ['gemini', 'codex', 'claude'];
 
 /** Keeps the last answer per provider for `maxAgeMs` so polling stays cheap; `force` re-checks now. */
 export function createCanvaChecker(check = runCanvaMcpCheck, maxAgeMs = 4 * 60 * 1000, now = () => Date.now()) {
@@ -76,12 +97,13 @@ export function createCanvaChecker(check = runCanvaMcpCheck, maxAgeMs = 4 * 60 *
     }
     return pendingByProvider.get(key);
   };
-  return async function canvaConnected({ force = false, provider, available = ['gemini', 'claude'] } = {}) {
+  return async function canvaConnected({ force = false, provider, available = CANVA_PROVIDER_FALLBACK_ORDER } = {}) {
     if (provider && provider !== 'any' && provider !== 'auto') {
-      return checkOne(provider === 'claude' ? 'claude' : 'gemini', force);
+      const norm = provider === 'claude' ? 'claude' : provider === 'codex' ? 'codex' : 'gemini';
+      return checkOne(norm, force);
     }
     const candidates = Array.from(
-      new Set(['gemini', 'claude'].filter((p) => !Array.isArray(available) || available.length === 0 || available.includes(p))),
+      new Set(CANVA_PROVIDER_FALLBACK_ORDER.filter((p) => !Array.isArray(available) || available.length === 0 || available.includes(p))),
     );
     for (const key of candidates) {
       if (await checkOne(key, force)) return true;
@@ -90,10 +112,10 @@ export function createCanvaChecker(check = runCanvaMcpCheck, maxAgeMs = 4 * 60 *
   };
 }
 
-/** Resolves the Path A provider (`gemini` preferred, falling back to `claude` in auto mode) that has Canva signed in. */
+/** Resolves the Path A provider (`gemini` preferred, falling back to `codex` then `claude` in auto mode) that has Canva signed in. */
 export async function resolveCanvaProvider({
   canvaConnected,
-  available = ['gemini', 'claude'],
+  available = CANVA_PROVIDER_FALLBACK_ORDER,
   preferred,
   pickPathAProvider,
   force = false,
@@ -106,7 +128,7 @@ export async function resolveCanvaProvider({
   }
   const primary = pickPathAProvider(available, preferred);
   const candidates = Array.from(
-    new Set([primary, ...['gemini', 'claude'].filter((p) => available.includes(p))].filter(Boolean)),
+    new Set([primary, ...CANVA_PROVIDER_FALLBACK_ORDER.filter((p) => available.includes(p))].filter(Boolean)),
   );
   for (const candidate of candidates) {
     if (await canvaConnected({ force, provider: candidate })) {

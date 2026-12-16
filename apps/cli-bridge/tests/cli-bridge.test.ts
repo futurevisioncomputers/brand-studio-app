@@ -289,7 +289,8 @@ describe('Local CLI Bridge', () => {
       expect(prompt).toContain('<brief>');
       expect(prompt).toContain('canva-template-catalog.md');
       expect(prompt).not.toContain('Canva CLI');
-      expect(resolvePathAProvider(['codex'])).toBeNull();
+      expect(resolvePathAProvider(['other'])).toBeNull();
+      expect(resolvePathAProvider(['codex'])).toBe('codex');
       expect(resolvePathAProvider(['codex', 'claude'])).toBe('claude');
 
       const jobsDir = join(tmpPacksRoot, '.jobs');
@@ -1132,7 +1133,11 @@ describe('Token-saving optimizations (#1-#3)', () => {
     expect(prompt).toContain('edit-design');
   });
 
-  it('detects Canva signed in on Claude when Gemini Canva MCP is disconnected (auto fallback)', async () => {
+  it('detects Canva signed in on Codex or Claude when Gemini Canva MCP is disconnected (auto fallback)', async () => {
+    expect(parseCanvaMcpStatus(JSON.stringify([{ name: 'canva', enabled: true, disabled_reason: null, auth_status: 'o_auth' }]))).toBe(true);
+    expect(parseCanvaMcpStatus(JSON.stringify([{ name: 'canva', enabled: true, disabled_reason: null, auth_status: 'unsupported' }]))).toBe(false);
+    expect(parseCanvaMcpStatus('canva  https://mcp.canva.com/mcp  -  enabled  OAuth')).toBe(true);
+
     const checker = createCanvaChecker(async (_ms, prov) => prov === 'claude');
     expect(await checker()).toBe(true);
     expect(await checker({ provider: 'gemini' })).toBe(false);
@@ -1140,13 +1145,13 @@ describe('Token-saving optimizations (#1-#3)', () => {
 
     const server = createCliBridgeServer({
       detectAvailableProviders: () => ['gemini', 'codex', 'claude'],
-      checkCanvaConnected: async (_ms, prov) => prov === 'claude',
+      checkCanvaConnected: async (_ms, prov) => prov === 'codex' || prov === 'claude',
     });
     try {
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
       const port = (server.address() as AddressInfo).port;
       const autoRes = await fetch(`http://127.0.0.1:${port}/canva-status`);
-      expect(await autoRes.json()).toMatchObject({ ok: true, canvaConnected: true, provider: 'claude' });
+      expect(await autoRes.json()).toMatchObject({ ok: true, canvaConnected: true, provider: 'codex' });
       const gemRes = await fetch(`http://127.0.0.1:${port}/canva-status?provider=gemini`);
       expect(await gemRes.json()).toMatchObject({ ok: true, canvaConnected: false, provider: 'gemini' });
     } finally {
