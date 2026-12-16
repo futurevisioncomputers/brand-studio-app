@@ -49,6 +49,19 @@ function escapeHtml(text: string): string {
   return escapeSyndicationHtml(text);
 }
 
+export interface NerditImportOptions {
+  publishNow?: boolean;
+  preferredAt?: string;
+}
+
+function buildNerditDescription(brandName: string, title: string, markdown: string): string {
+  const base = extractArticleSummary({ title, markdown }).replace(/\s+/g, ' ').trim();
+  const padded = base.length >= 50 ? base : `${base}${base ? ' — ' : ''}${title} (${brandName} practical guide)`.replace(/\s+/g, ' ').trim();
+  if (padded.length >= 50 && padded.length <= 165) return padded;
+  if (padded.length < 50) return `${padded} Step-by-step career and implementation guide.`.slice(0, 165).trim();
+  return `${padded.slice(0, 160).trim()}...`;
+}
+
 /**
  * Publishes NERDIT articles ONLY via NERDIT's drafts-only import endpoint (`X-Nerdit-Writer-Key`).
  * Brand Studio NEVER directly writes to NERDIT's Firestore database (§8.2 / §13).
@@ -58,6 +71,7 @@ export async function publishToNerditImport(
   article: BrandArticle,
   secret: WebsiteCmsSecret,
   f: FetchLike = fetch,
+  opts: NerditImportOptions = {},
 ): Promise<ArticlePublishResult> {
   const endpointUrl = (secret.endpointUrl || brand.websiteCms.endpointUrl || '').trim();
   const writerKey = (secret.apiKey || '').trim();
@@ -95,13 +109,15 @@ export async function publishToNerditImport(
       // Non-fatal: still import article draft cleanly even if cover fetch fails.
     }
   }
+  const preferredAt = (opts.preferredAt || article.scheduledPublishAt || new Date().toISOString()).trim();
   const payload = {
     action: 'import-pack',
+    publishNow: Boolean(opts.publishNow),
     ...(coverBase64 ? { coverBase64, coverType } : {}),
     article: {
       slug,
       title: article.title,
-      description: extractArticleSummary({ title: article.title, markdown: enrichedMarkdown }),
+      description: buildNerditDescription(brand.name, article.title, enrichedMarkdown),
       markdown: enrichedMarkdown,
       ...(article.coverImageUrl ? { coverImage: article.coverImageUrl } : {}),
       tags: [article.targetKeyword, ...article.secondaryKeywords].filter(Boolean).slice(0, 8),
@@ -111,6 +127,7 @@ export async function publishToNerditImport(
         kind: article.kind || 'career roadmap',
         courseId: courseCandidate,
         writer: 'claude',
+        preferredAt,
         sources: article.researchSources?.length
           ? article.researchSources
           : brand.website
@@ -136,10 +153,13 @@ export async function publishToNerditImport(
   }
 
   const baseSite = (brand.website || 'https://nerdit.in').replace(/\/$/, '');
+  const publishedNow = body.published === true || body.alreadyPublished === true;
   return {
     canonicalUrl: article.canonicalUrl || `${baseSite}/blog/${slug}`,
-    viaDraftImport: true,
-    message: 'Sent to NERDIT as a draft via X-Nerdit-Writer-Key (never direct Firestore write).',
+    viaDraftImport: !publishedNow,
+    message: publishedNow
+      ? 'Published live on NERDIT.'
+      : 'Scheduled as a draft in NERDIT Admin via X-Nerdit-Writer-Key.',
   };
 }
 
@@ -209,21 +229,21 @@ const FV_CATEGORY_MAP: {
   {
     match: /\b(excel|power\s?bi|sql|data analytics|data science|dashboard|tableau|analytics)\b/i,
     category: 'data-analytics',
-    courses: 'excel-powerbi, data-analytics, power-bi',
+    courses: 'excel-powerbi, data-analytics, business-analytics',
     ctaHref: '/data-analytics/',
     ctaCourseLabel: 'Excel, Power BI & Data Analytics Programs',
   },
   {
     match: /\b(tally|gst|accounting|zoho books|tax|finance|balance sheet)\b/i,
     category: 'accounting-tally',
-    courses: 'tally-prime-gst, advanced-computer-accounting',
-    ctaHref: '/tally-prime-gst/',
+    courses: 'advanced-computer-accounting, business-finance-accounting',
+    ctaHref: '/advanced-computer-accounting/',
     ctaCourseLabel: 'Tally Prime with GST & Practical Accounting',
   },
   {
     match: /\b(photoshop|illustrator|canva|coreldraw|graphic|ui|ux|design|logo|branding|video editing|reels)\b/i,
     category: 'graphic-design',
-    courses: 'graphic-designing, adobe-photoshop-course-surat, adobe-illustrator-course-surat, canva-course-surat',
+    courses: 'graphic-designing',
     ctaHref: '/graphic-designing/',
     ctaCourseLabel: 'Graphic Design, Photoshop, Illustrator & Canva Track',
   },
@@ -245,7 +265,7 @@ function resolveFutureVisionCategoryAndCourses(article: BrandArticle) {
   return (
     hit ?? {
       category: 'computer-basics',
-      courses: 'computer-basics-genai, advanced-excel',
+      courses: 'computer-basics-genai, professional-office-genai',
       ctaHref: '/computer-basics-genai/',
       ctaCourseLabel: 'Computer Basics & Office with GenAI',
     }
@@ -610,6 +630,7 @@ export async function publishArticleViaConnector(
   secret: WebsiteCmsSecret | null,
   f: FetchLike = fetch,
   nowIso: string = new Date().toISOString(),
+  nerditOpts: NerditImportOptions = {},
 ): Promise<ArticlePublishResult> {
   const cmsType = brand.websiteCms.type;
   if (cmsType === 'none') {
@@ -619,7 +640,7 @@ export async function publishArticleViaConnector(
     throw new Error(`Website CMS connector (${cmsType}) is not configured in Integration Secrets yet.`);
   }
   if (cmsType === 'nerdit_firestore') {
-    return publishToNerditImport(brand, article, secret, f);
+    return publishToNerditImport(brand, article, secret, f, nerditOpts);
   }
   if (cmsType === 'github_pages') {
     return publishToGitHubPages(brand, article, secret, f, nowIso);

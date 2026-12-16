@@ -3,7 +3,7 @@ import { getStorage } from 'firebase-admin/storage';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { onRequest } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { getApps, initializeApp } from 'firebase-admin/app';
+import { applicationDefault, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import {
@@ -46,7 +46,14 @@ import {
   findAskSignals,
   learnFromHistory,
   type HistoryPost,
+  cleanUsageAlertRecipients,
+  defaultUsageAlertRecipients,
+  usageAlertLines,
+  type UsageAlertRecipient,
+  type UsageAlertState,
+  type UsageMetricStatus,
 } from '@brand-studio/shared';
+import { runUsageCheck, usageCheckDue, type UsageReport } from './usageMonitor';
 import {
   backupPostsMediaToDrive,
   buildDailyScheduledPost,
@@ -221,7 +228,9 @@ if (!getApps().length) {
   initializeApp();
 }
 
-setGlobalOptions({ region: 'asia-south1' });
+// Free-plan guard (2026-12-15): at most 10 copies of any one function at once, so a loop or a flood of
+// requests can't scale the bill up (Google's default is 100). Raise one function's own maxInstances if it needs more.
+setGlobalOptions({ region: 'asia-south1', maxInstances: 10 });
 
 let firestoreSettingsApplied = false;
 const db = () => {
@@ -2264,6 +2273,24 @@ export const runScheduledSocialPosts = onSchedule(
       }
     }
 
+    // 3.5 Free-plan usage check (2026-12-15): at most every 6 hours, a few Monitoring reads, alerts admins
+    // in the app and by mail before a free limit is passed. Never stops the job if it fails.
+    if (Date.now() < startMs + SCHEDULER_BUDGET_MS - 60_000) {
+      try {
+        const usageMarker = db().doc('platformUsage/latest');
+        const claimed = await db().runTransaction(async (tx) => {
+          const snap = await tx.get(usageMarker);
+          const last = snap.exists ? String(snap.data()?.checkStartedAt || snap.data()?.checkedAt || '') : '';
+          if (!usageCheckDue(last || undefined, new Date())) return false;
+          tx.set(usageMarker, { checkStartedAt: new Date().toISOString() }, { merge: true });
+          return true;
+        });
+        if (claimed) await runLiveUsageCheck();
+      } catch (err) {
+        console.warn('Usage check failed:', err instanceof Error ? err.message : err);
+      }
+    }
+
     // 4. Post history (Part G, Task 17): every past post and its stats, one page per platform per brand per run,
     // inside the same job and budget. The backfill resumes from a saved cursor; afterwards the last 60 days refresh daily.
     if (Date.now() < startMs + SCHEDULER_BUDGET_MS - 30_000) {
@@ -2541,6 +2568,37 @@ export const teamApi = onRequest({ cors: true, invoker: 'public' }, async (req, 
   try {
     if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
     const action = String(req.body?.action || '');
+
+    // Free-plan usage report (2026-12-15): Admins only.
+    if (action === 'usage-report' || action === 'usage-check-now' || action === 'usage-alert-settings') {
+      await requireAction(req.headers.authorization, 'manage_users');
+      if (action === 'usage-check-now') {
+        const out = await runLiveUsageCheck();
+        res.status(200).json({ ok: true, report: out.report, alerted: out.alerted.map((s) => s.id), mailsSent: out.mailsSent });
+        return;
+      }
+      if (action === 'usage-alert-settings') {
+        const recipients = cleanUsageAlertRecipients(req.body?.recipients);
+        if (recipients.length === 0) throw new HttpError(400, 'Add at least one alert email and the brand whose mailbox sends it.');
+        await db().doc('platformUsage/settings').set({ recipients, updatedAt: new Date().toISOString() }, { merge: true });
+        res.status(200).json({ ok: true, recipients });
+        return;
+      }
+      const [latest, settings, brandsSnap] = await Promise.all([
+        db().doc('platformUsage/latest').get(),
+        db().doc('platformUsage/settings').get(),
+        db().collection('brands').select('name').get(),
+      ]);
+      const brands = brandsSnap.docs.map((d) => ({ id: d.id, name: String(d.data().name || d.id) }));
+      res.status(200).json({
+        ok: true,
+        report: latest.exists ? latest.data() : null,
+        recipients: await usageAlertRecipients(),
+        recipientsSaved: settings.exists && cleanUsageAlertRecipients(settings.data()?.recipients).length > 0,
+        brands,
+      });
+      return;
+    }
 
     if (action === 'bootstrap-first-admin') {
       const decoded = await verifyBearerToken(req.headers.authorization);
@@ -3563,6 +3621,87 @@ async function mailCanvaWaitingOnce(brandId: string): Promise<{ sent: boolean; w
   if (!sent) await markRef.set({ mailSentDay: due.prev ?? FieldValue.delete() }, { merge: true });
   return { sent, waiting: waitingSnap.size };
 }
+
+/** Saved alert mailboxes, or the owner's two defaults matched to brands by name (2026-12-15). */
+async function usageAlertRecipients(): Promise<UsageAlertRecipient[]> {
+  const snap = await db().doc('platformUsage/settings').get();
+  const saved = cleanUsageAlertRecipients(snap.exists ? snap.data()?.recipients : undefined);
+  if (saved.length > 0) return saved;
+  const brandsSnap = await db().collection('brands').select('name').get();
+  return defaultUsageAlertRecipients(brandsSnap.docs.map((d) => ({ id: d.id, name: String(d.data().name || '') })));
+}
+
+function usageProjectId(): string {
+  const fromEnv = String(process.env.GCLOUD_PROJECT || process.env.GCP_PROJECT || '').trim();
+  if (fromEnv) return fromEnv;
+  try {
+    return String(JSON.parse(process.env.FIREBASE_CONFIG || '{}').projectId || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+/** Free-plan usage check with live Google reads, saving to platformUsage/* (Admin SDK only). */
+async function runLiveUsageCheck() {
+  const projectId = usageProjectId();
+  if (!projectId) throw new HttpError(500, 'Project id is not known to the server.');
+  return runUsageCheck({
+    projectId,
+    getAccessToken: async () => {
+      const t = await applicationDefault().getAccessToken();
+      return t.access_token;
+    },
+    getBucketInfo: async () => {
+      const bucket = getStorage().bucket();
+      const [meta] = await bucket.getMetadata();
+      return { name: bucket.name, location: String((meta as { location?: string }).location || '') || undefined };
+    },
+    loadAlertState: async () => {
+      const snap = await db().doc('platformUsage/alertState').get();
+      return snap.exists ? ((snap.data()?.marks ?? {}) as UsageAlertState) : undefined;
+    },
+    saveReport: async (report: UsageReport, next: UsageAlertState, due: UsageMetricStatus[]) => {
+      const nowIso = report.checkedAt;
+      const batch = db().batch();
+      const notice =
+        due.length > 0
+          ? { lastAlert: { at: nowIso, levels: due.map((s) => ({ id: s.id, level: s.level })), lines: usageAlertLines(due, USAGE_APP_URL) } }
+          : {};
+      batch.set(db().doc('platformUsage/latest'), { ...report, checkStartedAt: FieldValue.delete(), ...notice }, { merge: true });
+      batch.set(db().doc('platformUsage/alertState'), { marks: next, updatedAt: nowIso });
+      batch.set(db().doc(`platformUsage/latest/days/${nowIso.slice(0, 10)}`), report);
+      await batch.commit();
+    },
+    sendAlerts: async (due: UsageMetricStatus[]) => {
+      const recipients = await usageAlertRecipients();
+      const over = due.some((s) => s.level === 'over');
+      const alert = {
+        subject: over
+          ? `Brand Studio: a free Google limit was passed (${due.length} item${due.length === 1 ? '' : 's'})`
+          : `Brand Studio: close to a free Google limit (${due.length} item${due.length === 1 ? '' : 's'})`,
+        lines: usageAlertLines(due, USAGE_APP_URL),
+      };
+      let sent = 0;
+      for (const r of recipients) {
+        try {
+          const brandSnap = await db().doc(`brands/${r.brandId}`).get();
+          if (!brandSnap.exists) continue;
+          const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+          const emailSnap = await db().doc(`brands/${brand.id}/integrationSecrets/reportEmail`).get();
+          const emailCfg = emailSnap.exists ? (emailSnap.data() as ReportEmailSecret) : null;
+          const delivery = await deliverOwnerAlertEmail(brand, [r.email], emailCfg, alert, brandMailQuota(brand));
+          if (delivery.status === 'sent') sent += 1;
+          else console.warn(`Usage alert mail to ${r.email} via ${brand.id}: ${delivery.status} ${delivery.error || ''}`);
+        } catch (err) {
+          console.warn(`Usage alert mail to ${r.email} failed:`, err instanceof Error ? err.message : err);
+        }
+      }
+      return sent;
+    },
+  });
+}
+
+const USAGE_APP_URL = 'https://fv-brand-studio.web.app';
 
 async function mailOwnerAlert(brand: BrandProfile, alert: { subject: string; lines: string[] }): Promise<boolean> {
   const emailSnap = await db().doc(`brands/${brand.id}/integrationSecrets/reportEmail`).get();

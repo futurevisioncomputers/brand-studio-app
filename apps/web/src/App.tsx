@@ -4,6 +4,7 @@ import LoginScreen from './components/LoginScreen';
 import MobileNavBar from './components/MobileNavBar';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
+import ServerUsageBanner from './components/ServerUsageBanner';
 import { ToastBanner } from './components/ui/StudioControls';
 import { StudioProvider, useStudio } from './context/StudioContext';
 import ArticlesPage from './pages/ArticlesPage';
@@ -67,6 +68,7 @@ function StudioShell() {
       <div className="mx-auto flex max-w-[1440px] flex-col lg:flex-row">
         <Sidebar />
         <main className="min-w-0 flex-1 p-4 pb-24 sm:p-6 sm:pb-24 lg:p-10 lg:pb-12 space-y-8">
+          <ServerUsageBanner />
           {cloudError && (
             <div className="flex items-center justify-between rounded-2xl border border-rose-200 bg-rose-50 px-5 py-3 text-sm font-semibold text-rose-800">
               <span>{cloudError}</span>

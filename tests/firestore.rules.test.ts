@@ -198,4 +198,22 @@ describe('Firestore security rules (per-brand RBAC + Phase 2 collections)', () =
     const poster = testEnv.authenticatedContext('u-mixed', { email_verified: true }).firestore();
     await assertFails(setDoc(doc(poster, 'festivals/fest-shaurya-new'), { brandId: 'shaurya-creation', name: 'Test', date: '2026-12-20' }));
   });
+
+  it('lets only Admins read the free-plan usage report, and nobody write it', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'platformUsage/latest'), { worstLevel: 'ok', statuses: [] });
+      await setDoc(doc(db, 'platformUsage/settings'), { recipients: [{ email: 'a@example.com', brandId: 'nerdit' }] });
+      await setDoc(doc(db, 'platformUsage/latest/days/2026-12-15'), { worstLevel: 'ok' });
+    });
+    const admin = testEnv.authenticatedContext('u-admin', { email_verified: true }).firestore();
+    const manager = testEnv.authenticatedContext('u-manager', { email_verified: true }).firestore();
+    const mixed = testEnv.authenticatedContext('u-mixed', { email_verified: true }).firestore();
+    await assertSucceeds(getDoc(doc(admin, 'platformUsage/latest')));
+    await assertSucceeds(getDoc(doc(admin, 'platformUsage/latest/days/2026-12-15')));
+    await assertFails(setDoc(doc(admin, 'platformUsage/settings'), { recipients: [] }));
+    await assertFails(getDoc(doc(manager, 'platformUsage/latest')));
+    await assertFails(getDoc(doc(manager, 'platformUsage/settings')));
+    await assertFails(getDoc(doc(mixed, 'platformUsage/latest')));
+  });
 });

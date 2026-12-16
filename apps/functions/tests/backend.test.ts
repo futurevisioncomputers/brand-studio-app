@@ -972,7 +972,7 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
 
     const nerditRes = await publishArticleViaConnector(
       nerdit,
-      sampleArt,
+      { ...sampleArt, scheduledPublishAt: '2026-12-18T11:30:00.000Z' },
       {
         type: 'nerdit_firestore',
         endpointUrl: 'https://nerdit.test/articleAction',
@@ -984,8 +984,11 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     expect(nerditRes.viaDraftImport).toBe(true);
     expect(requests[0].headers['X-Nerdit-Writer-Key']).toBe('nerdit_draft_key_123456');
     expect(requests[0].body.action).toBe('import-pack');
+    expect(requests[0].body.publishNow).toBe(false);
     // Fix 47: NERDIT learns the article is Brand Studio's, so its Publish posts no copies and Brand Studio posts them.
-    expect(((requests[0].body.article as Record<string, unknown>).schedule as Record<string, unknown>).source).toBe('brand_studio');
+    const nerditSched = (requests[0].body.article as Record<string, unknown>).schedule as Record<string, unknown>;
+    expect(nerditSched.source).toBe('brand_studio');
+    expect(nerditSched.preferredAt).toBe('2026-12-18T11:30:00.000Z');
 
     const fvRes = await publishArticleViaConnector(
       fv,
@@ -1059,7 +1062,7 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     expect(postPut).toBeDefined();
     const decodedHtml = Buffer.from(String(postPut?.body.content || ''), 'base64').toString('utf8');
     expect(decodedHtml).toContain('category: data-analytics');
-    expect(decodedHtml).toContain('courses: excel-powerbi, data-analytics, power-bi');
+    expect(decodedHtml).toContain('courses: excel-powerbi, data-analytics, business-analytics');
     expect(decodedHtml).toContain('image: /assets/blog/excel-vs-power-bi-surat-cover.png');
     expect(decodedHtml).toContain('<div class="fv-answer" id="answer">');
 

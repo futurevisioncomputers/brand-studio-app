@@ -1634,3 +1634,48 @@ export async function cloudRotateWhatsAppMcpToken(
 ): Promise<{ mcpToken: string; mcpTokenLastFour: string }> {
   return callCloudFunction('brandApi', { action: 'wa-rotate-mcp-token', brandId });
 }
+
+/* ---------- Free-plan usage report (owner 2026-12-15, Admins only) ---------- */
+
+export interface ServerUsageReport {
+  checkedAt: string;
+  projectId: string;
+  storageBucket?: string;
+  storageLocation?: string;
+  storageBucketFree?: boolean;
+  statuses: import('@brand-studio/shared').UsageMetricStatus[];
+  worstLevel: import('@brand-studio/shared').UsageLevel;
+  lastAlert?: { at: string; lines: string[]; levels: Array<{ id: string; level: string }> };
+}
+
+export interface ServerUsageResponse {
+  report: ServerUsageReport | null;
+  recipients: import('@brand-studio/shared').UsageAlertRecipient[];
+  recipientsSaved: boolean;
+  brands: Array<{ id: string; name: string }>;
+}
+
+export async function loadServerUsage(): Promise<ServerUsageResponse> {
+  return callCloudFunction<ServerUsageResponse>('teamApi', { action: 'usage-report' });
+}
+
+export async function checkServerUsageNow(): Promise<{ report: ServerUsageReport; alerted: string[]; mailsSent: number }> {
+  return callCloudFunction('teamApi', { action: 'usage-check-now' });
+}
+
+export async function saveServerUsageRecipients(
+  recipients: import('@brand-studio/shared').UsageAlertRecipient[],
+): Promise<{ recipients: import('@brand-studio/shared').UsageAlertRecipient[] }> {
+  return callCloudFunction('teamApi', { action: 'usage-alert-settings', recipients });
+}
+
+/** One read per session for the Admin banner (no live listener). */
+export async function readServerUsageBanner(): Promise<Pick<ServerUsageReport, 'worstLevel' | 'checkedAt' | 'statuses'> | null> {
+  const clients = getFirebaseClients();
+  if (!clients) return null;
+  const snap = await getDoc(doc(clients.db, 'platformUsage/latest'));
+  if (!snap.exists()) return null;
+  const d = snap.data() as Partial<ServerUsageReport>;
+  if (!d.worstLevel || !Array.isArray(d.statuses)) return null;
+  return { worstLevel: d.worstLevel, checkedAt: String(d.checkedAt || ''), statuses: d.statuses };
+}

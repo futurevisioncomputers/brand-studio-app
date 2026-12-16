@@ -256,5 +256,11 @@ service cloud.firestore {
         && roleForBrand(brandId) in ['admin', 'manager', 'brand_manager'];
       allow write: if false;
     }
+
+    // Free-plan usage report, alert marks and alert mailboxes (2026-12-15): Admins read, only the server writes.
+    match /platformUsage/{docPath=**} {
+      allow read: if isGlobalAdmin();
+      allow write: if false;
+    }
   }
 }

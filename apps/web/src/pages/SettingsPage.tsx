@@ -16,6 +16,7 @@ import {
   Cloud,
   Copy,
   Database,
+  Gauge,
   ExternalLink,
   FolderUp,
   Globe,
@@ -35,6 +36,7 @@ import {
 } from 'lucide-react';
 import AutoGenerateModal from '../components/AutoGenerateModal';
 import WhatsAppSettingsPanel from '../components/WhatsAppSettingsPanel';
+import ServerUsagePanel from '../components/ServerUsagePanel';
 import { BrandAvatar } from '../components/ui/BrandAvatar';
 import { InfoTip } from '../components/ui/InfoTip';
 import { Field } from '../components/ui/StudioControls';
@@ -306,7 +308,7 @@ export default function SettingsPage() {
     setSettingsErr('');
   }, [brand?.id]);
 
-  const [openAdvancedCard, setOpenAdvancedCard] = useState<'google' | 'analytics' | 'shopify' | 'system' | null>(null);
+  const [openAdvancedCard, setOpenAdvancedCard] = useState<'google' | 'analytics' | 'shopify' | 'system' | 'usage' | null>(null);
 
   type TopSettingsTab = 'accounts' | 'rules' | 'emails' | 'advanced';
   const topTabFromSection = (sec: SettingsSection): TopSettingsTab => {
@@ -366,7 +368,7 @@ export default function SettingsPage() {
     : allowedTopTabs[0]?.id ?? 'accounts';
 
   const currentSection: SettingsSection =
-    settingsSection === 'google' || settingsSection === 'analytics' || settingsSection === 'shopify' || settingsSection === 'system'
+    settingsSection === 'google' || settingsSection === 'analytics' || settingsSection === 'shopify' || settingsSection === 'system' || settingsSection === 'usage'
       ? settingsSection
       : resolvedTopTab === 'accounts'
         ? settingsSection === 'website' || settingsSection === 'whatsapp'
@@ -381,7 +383,7 @@ export default function SettingsPage() {
               : 'advanced';
 
   const activeIntegrationCard =
-    settingsSection === 'google' || settingsSection === 'analytics' || settingsSection === 'shopify' || settingsSection === 'system'
+    settingsSection === 'google' || settingsSection === 'analytics' || settingsSection === 'shopify' || settingsSection === 'system' || settingsSection === 'usage'
       ? settingsSection
       : openAdvancedCard;
 
@@ -690,6 +692,13 @@ export default function SettingsPage() {
                   desc: brand?.shopifyIntegration?.connected ? 'Connected ✓' : 'Auto product drafts',
                   icon: ShoppingBag,
                   visible: canManageConns && hasShopify,
+                },
+                {
+                  id: 'usage' as const,
+                  label: 'Server usage',
+                  desc: 'Free limits & alerts',
+                  icon: Gauge,
+                  visible: canManageUsers,
                 },
                 {
                   id: 'system' as const,
@@ -2119,6 +2128,9 @@ export default function SettingsPage() {
           </button>
         </form>
       )}
+
+      {/* Server usage & free limits (inside Tab 4, Admins only) */}
+      {resolvedTopTab === 'advanced' && activeIntegrationCard === 'usage' && canManageUsers && <ServerUsagePanel />}
 
       {/* System (inside Tab 4 Optional Integrations) */}
       {resolvedTopTab === 'advanced' && activeIntegrationCard === 'system' && (

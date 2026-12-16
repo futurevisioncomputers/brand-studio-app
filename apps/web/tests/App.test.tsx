@@ -195,7 +195,7 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getByText(/npm run cli-bridge/i)).toBeInTheDocument();
     const providerSelect = screen.getByLabelText(/^Local AI CLI Provider$/i) as HTMLSelectElement;
     const values = Array.from(providerSelect.options).map((o) => o.value);
-    expect(values).toEqual(['auto', 'codex', 'claude', 'gemini']);
+    expect(values).toEqual(['auto', 'gemini', 'codex', 'claude']);
     fireEvent.change(providerSelect, { target: { value: 'claude' } });
     expect(providerSelect.value).toBe('claude');
     expect(screen.getByRole('button', { name: /Save & test bridge/i })).toBeInTheDocument();
@@ -773,7 +773,7 @@ describe('Brand Studio Graphical App', () => {
     expect(screen.getAllByText(/Waiting for pictures/i).length).toBeGreaterThan(0);
     fireEvent.click(screen.getAllByRole('button', { name: /^Approve$/i })[0]);
     expect(await screen.findByText('Add the cover and at least 2 pictures first')).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole('button', { name: /Send draft to NERDIT/i })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: /Publish to website/i })[0]);
     await waitFor(() => expect(screen.queryByText(/Sent to NERDIT as a draft/i)).not.toBeInTheDocument());
     // "Make cover" queues the cover-only Canva job; a second press does not queue another.
     fireEvent.click(screen.getAllByRole('button', { name: /^Make cover$/i })[0]);
@@ -785,7 +785,7 @@ describe('Brand Studio Graphical App', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /Save article changes/i }));
     expect(screen.queryByText(/Waiting for pictures/i)).not.toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole('button', { name: /Send draft to NERDIT/i })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: /Publish to website/i })[0]);
     expect(await screen.findByText(/Sent to NERDIT as a draft/i)).toBeInTheDocument();
     // Publishing moves it to Already posted (Live); click that tab to view live copies & preview
     fireEvent.click(screen.getByRole('tab', { name: /Already posted \(Live\)/i }));

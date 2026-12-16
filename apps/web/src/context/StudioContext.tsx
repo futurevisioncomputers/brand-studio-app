@@ -196,6 +196,7 @@ export type SettingsSection =
   | 'whatsapp'
   | 'team'
   | 'system'
+  | 'usage'
   | 'advanced';
 
 export interface ToastMessage {

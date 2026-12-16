@@ -403,6 +403,7 @@ export default function ArticlesPage() {
     const cleanCover = coverImageUrl.trim();
     const scheduledPublishAt = scheduledPublishAtLocal ? toIstIsoString(scheduledPublishAtLocal) : undefined;
     if (editingArticleId) {
+      const existingArt = articles.find((a) => a.id === editingArticleId);
       updateArticle(editingArticleId, {
         title: title.trim(),
         slug: toSlug(title),
@@ -413,6 +414,11 @@ export default function ArticlesPage() {
         markdown: markdown.trim() || `# ${title.trim()}\n\nUpdated guide for ${brand.name}.`,
         motionVisuals: motionVisuals.filter((v) => markdown.includes(v.gif)),
       });
+      if (existingArt?.status === 'approved' && brand.websiteCms.type === 'nerdit_firestore' && scheduledPublishAt) {
+        void approveArticle(editingArticleId, scheduledPublishAt).catch((err) => {
+          setPubErr(err instanceof Error ? err.message : 'Failed to sync scheduled date to NERDIT Admin.');
+        });
+      }
       showToast({ message: `Updated article "${title.trim()}" & visuals.` });
       setEditingArticleId(null);
       setEditorOpen(false);
@@ -444,11 +450,11 @@ export default function ArticlesPage() {
   }
 
   // Fix 53: Approve refuses an article without its cover and 2 pictures; show why instead of a success toast.
-  function handleApproveArticle(art: BrandArticle) {
+  async function handleApproveArticle(art: BrandArticle) {
     setPubErr(null);
     try {
-      approveArticle(art.id);
-      showToast({ message: `Approved article "${art.title}".` });
+      const res = await approveArticle(art.id, art.scheduledPublishAt);
+      showToast({ message: res.message || `Approved article "${art.title}".` });
     } catch (err) {
       setPubErr(err instanceof Error ? err.message : 'Failed to approve article.');
     }
@@ -1132,11 +1138,7 @@ export default function ArticlesPage() {
                         className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-sm font-bold text-white hover:bg-teal-800 disabled:opacity-50"
                       >
                         <Globe className="h-4 w-4" />
-                        {publishingArticleId === art.id
-                          ? 'Publishing…'
-                          : artBrand?.websiteCms.type === 'nerdit_firestore'
-                            ? 'Send draft to NERDIT'
-                            : 'Publish to website'}
+                        {publishingArticleId === art.id ? 'Publishing…' : 'Publish to website'}
                       </button>
                     )}
                   {can('publish_article', art.brandId) && art.status === 'waiting_live' && (
