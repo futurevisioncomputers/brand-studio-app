@@ -2174,9 +2174,9 @@ export default function SettingsPage() {
                 className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5"
               >
                 <option value="auto">
-                  Auto {cliBridgeProvider ? `(default: ${cliBridgeProvider})` : '(codex -> claude -> gemini)'}
+                  Auto {cliBridgeProvider ? `(default: ${cliBridgeProvider})` : '(gemini -> codex -> claude)'}
                 </option>
-                {(['codex', 'claude', 'gemini'] as const).map((p) => {
+                {(['gemini', 'codex', 'claude'] as const).map((p) => {
                   const detected = cliBridgeAvailableProviders.includes(p);
                   return (
                     <option key={p} value={p}>

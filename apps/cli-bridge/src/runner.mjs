@@ -50,9 +50,20 @@ export function pathAClaudeArgs(isWin = process.platform === 'win32') {
   ];
 }
 
+export function pathAGeminiArgs(isWin = process.platform === 'win32') {
+  const promptFlag = 'Follow instructions provided on stdin.';
+  return [
+    '--output-format',
+    'stream-json',
+    '--yolo',
+    '-p',
+    isWin ? `"${promptFlag}"` : promptFlag,
+  ];
+}
+
 export const PATH_A_DEFAULT_TIMEOUT_MS = 45 * 60 * 1000;
 
-export const SUPPORTED_PROVIDERS = ['codex', 'claude', 'gemini'];
+export const SUPPORTED_PROVIDERS = ['gemini', 'codex', 'claude'];
 
 /** Checks which local AI CLIs exist on PATH (zero paid API keys required). */
 export function detectAvailableProviders() {
@@ -63,7 +74,7 @@ export function detectAvailableProviders() {
   });
 }
 
-/** Resolves the active local CLI provider from env override or PATH order (`codex` -> `claude` -> `gemini`). */
+/** Resolves the active local CLI provider from env override or PATH order (`gemini` -> `codex` -> `claude`). */
 export function resolveProvider(preferred = process.env.CLI_PROVIDER, available = detectAvailableProviders()) {
   if (preferred && preferred !== 'auto') {
     return available.includes(preferred) ? preferred : null;
@@ -71,9 +82,16 @@ export function resolveProvider(preferred = process.env.CLI_PROVIDER, available 
   return available[0] ?? null;
 }
 
-/** Path A design packs use Canva MCP tools directly (no browser required). */
-export function resolvePathAProvider(available = detectAvailableProviders()) {
-  return available.includes('claude') ? 'claude' : null;
+/** Path A design packs default to Gemini CLI first, with Claude CLI as fallback. */
+export function resolvePathAProvider(available = detectAvailableProviders(), preferred = process.env.CLI_PROVIDER) {
+  if (preferred && preferred !== 'auto') {
+    if (preferred === 'gemini' || preferred === 'claude') {
+      return available.includes(preferred) ? preferred : null;
+    }
+  }
+  if (available.includes('gemini')) return 'gemini';
+  if (available.includes('claude')) return 'claude';
+  return null;
 }
 
 export const CANVA_USED_TEMPLATES_PATH = resolve(APP_ROOT, 'apps', 'cli-bridge', '.jobs', 'used-canva-templates.json');
@@ -652,15 +670,28 @@ export function parseClaudeStreamLine(rawLine) {
       }
     } else if (evt.type === 'content_block_delta' && evt.delta?.text) {
       texts.push(String(evt.delta.text));
+    } else if (evt.type === 'message' && evt.content) {
+      texts.push(String(evt.content));
+    } else if (evt.type === 'tool_use' && (evt.tool_name || evt.name)) {
+      texts.push(`Running ${String(evt.tool_name || evt.name)}...`);
+    } else if (evt.type === 'error' && evt.message) {
+      texts.push(String(evt.message));
     } else if (evt.type === 'result' && typeof evt.result === 'string') {
       texts.push(evt.result);
+    } else if (evt.type === 'result' && typeof evt.response === 'string') {
+      texts.push(evt.response);
     }
     const combined = texts.join('\n').trim();
     const designMatch = combined.match(/Design\s+\d+\s+of\s+\d+/i);
     return {
       text: combined,
       progressStep: designMatch ? designMatch[0] : combined.startsWith('Running ') ? combined.split('\n')[0] : null,
-      resultText: evt.type === 'result' && typeof evt.result === 'string' ? evt.result : '',
+      resultText:
+        evt.type === 'result' && typeof evt.result === 'string'
+          ? evt.result
+          : evt.type === 'result' && typeof evt.response === 'string'
+            ? evt.response
+            : '',
     };
   } catch {
     const m = trimmed.match(/Design\s+\d+\s+of\s+\d+/i);
@@ -679,10 +710,12 @@ export function executeWorkspaceCliJob(
     const isWin = process.platform === 'win32';
     let args = [];
 
-    if (provider === 'claude') {
+    if (provider === 'gemini') {
+      args = pathAGeminiArgs(isWin);
+    } else if (provider === 'claude') {
       args = pathAClaudeArgs(isWin);
     } else {
-      rejectJob(new Error(`Path A design jobs require Claude CLI with Canva MCP plugin connected (unsupported provider: ${provider}).`));
+      rejectJob(new Error(`Path A design jobs support Gemini or Claude CLI with Canva MCP connected (unsupported provider: ${provider}).`));
       return;
     }
 
@@ -696,6 +729,7 @@ export function executeWorkspaceCliJob(
     let lineBuffer = '';
     let collectedResult = '';
     let fallbackText = '';
+    let rawStdoutTail = '';
     let stderr = '';
     const timer = setTimeout(() => {
       child.kill();
@@ -703,7 +737,9 @@ export function executeWorkspaceCliJob(
     }, timeoutMs);
 
     function handleChunkText(chunk) {
-      lineBuffer += String(chunk || '');
+      const s = String(chunk || '');
+      rawStdoutTail = (rawStdoutTail + s).slice(-1500);
+      lineBuffer += s;
       let nl = lineBuffer.indexOf('\n');
       while (nl !== -1) {
         const line = lineBuffer.slice(0, nl);
@@ -735,7 +771,8 @@ export function executeWorkspaceCliJob(
       clearTimeout(timer);
       if (lineBuffer.trim()) handleChunkText('\n');
       if (code !== 0) {
-        rejectJob(new Error(stderr.trim() || `${provider} exited with status ${code}`));
+        const hint = (stderr.trim() || fallbackText.trim() || rawStdoutTail.trim()).replace(/\s+/g, ' ').slice(0, 320);
+        rejectJob(new Error(hint ? `${provider} exited with status ${code}: ${hint}` : `${provider} exited with status ${code}`));
         return;
       }
       resolveJob((collectedResult || fallbackText).trim());

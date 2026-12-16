@@ -206,6 +206,7 @@ export function makeDesignRoutine({
   fetch: f = fetch,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   maxWaitMs = 45 * 60 * 1000,
+  defaultProvider = 'gemini',
 }) {
   return async ({ brandId, input, jobId }) => {
     const requestId = String(input.requestId || '');
@@ -255,7 +256,7 @@ export function makeDesignRoutine({
         facebookText: String(post.facebookText || ''),
         linkedinText: String(post.linkedinText || ''),
       },
-      provider: 'claude',
+      provider: defaultProvider || 'gemini',
     });
     if (!saved.res.ok || !saved.json.postId) throw new Error(saved.json.error || 'The post could not be saved.');
     return { postId: saved.json.postId };

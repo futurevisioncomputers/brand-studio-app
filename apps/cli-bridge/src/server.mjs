@@ -217,8 +217,8 @@ export function createCliBridgeServer(deps = {}) {
     }
 
     if (req.method === 'GET' && url.pathname === '/canva-status') {
-      // Fix 53 part 5: the app asks this while designs wait for Canva (answer kept for 4 minutes).
-      sendJson(res, 200, { ok: true, canvaConnected: await canvaConnected() });
+      const defProv = pickPathAProvider(getProviders()) || 'gemini';
+      sendJson(res, 200, { ok: true, canvaConnected: await canvaConnected({ provider: defProv }), provider: defProv });
       return;
     }
 
@@ -467,11 +467,12 @@ export function createCliBridgeServer(deps = {}) {
       try {
         const body = await readJsonBody(req);
         const availableProviders = getProviders();
-        const provider = pickPathAProvider(availableProviders);
+        const requestedProvider = typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : process.env.CLI_PROVIDER;
+        const provider = pickPathAProvider(availableProviders, requestedProvider);
         if (!provider) {
           sendJson(res, 503, {
             ok: false,
-            error: 'Path A Canva jobs require Claude CLI (`claude`) with Canva + Chrome connectors.',
+            error: 'Path A Canva jobs require Gemini CLI (`gemini`) or Claude CLI (`claude`) with Canva MCP connected.',
           });
           return;
         }
@@ -479,11 +480,12 @@ export function createCliBridgeServer(deps = {}) {
         if (body.seriesId && !body.coverOnly) seriesPromptBlock(loadSeriesKit(body.brandId), body.seriesId);
         // Fix 53 part 5: check Canva first (fresh, no cache). Not connected: no job, no folder, no work; the
         // design waits for Canva. It never falls back to another maker and does not use fix 40's 45 minutes.
-        if (!(await canvaConnected({ force: true }))) {
+        if (!(await canvaConnected({ force: true, provider }))) {
           sendJson(res, 409, {
             ok: false,
             waitingForCanva: true,
-            error: 'Canva is not connected on the PC. The design waits and is made once Canva is signed in.',
+            provider,
+            error: `Canva is not connected on the PC (${provider === 'gemini' ? 'Gemini CLI' : 'Claude CLI'}). The design waits and is made once Canva is signed in.`,
           });
           return;
         }
@@ -500,7 +502,7 @@ export function createCliBridgeServer(deps = {}) {
           provider,
           brandId: brandSlug,
           packDir,
-          step: 'Starting Path A Canva + NERDIT Social Craft job via Claude...',
+          step: `Starting Path A Canva + NERDIT Social Craft job via ${provider === 'gemini' ? 'Gemini' : 'Claude'}...`,
           createdAt: new Date().toISOString(),
         };
         saveJobRecord(jobRecord);
@@ -803,7 +805,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           return { saved: (r.saved ?? []).join(',') || 'none', failed: (r.failed ?? []).length, note: r.skipped || '' };
         },
         cover: makeCoverRoutine({ call, localBase }),
-        design_request: makeDesignRoutine({ call, localBase }),
+        design_request: makeDesignRoutine({ call, localBase, defaultProvider: resolvePathAProvider(available) || 'gemini' }),
       },
     });
   });

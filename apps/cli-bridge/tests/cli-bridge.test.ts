@@ -998,7 +998,7 @@ describe('daily post design routine (owner 2026-12-14)', () => {
         jobId: 'pcj-1',
         mediaUrls: ['https://x/m1', 'https://x/m2'],
         captions: { instagramCaption: 'IG', facebookText: 'FB', linkedinText: 'LI' },
-        provider: 'claude',
+        provider: 'gemini',
       });
       expect(out).toEqual({ postId: 'post-9' });
     } finally {
@@ -1058,5 +1058,9 @@ describe('Canva check in the background helper (owner 2026-12-14)', () => {
     expect(parseCanvaMcpStatus('claude.ai Canva: https://mcp.canva.com/mcp - ✗ Failed to connect')).toBe(false);
     expect(parseCanvaMcpStatus('plugin:canva:canva: https://mcp.canva.com/mcp (HTTP) - ! Needs authentication')).toBe(false);
     expect(parseCanvaMcpStatus('claude.ai Gmail: https://gmailmcp.googleapis.com/mcp/v1 - √ Connected')).toBe(false);
+    expect(parseCanvaMcpStatus('✓ canva: https://mcp.canva.com/mcp (http) - Connected')).toBe(true);
+    expect(parseCanvaMcpStatus('✗ canva: https://mcp.canva.com/mcp (http) - Disconnected')).toBe(false);
+    expect(resolvePathAProvider(['codex', 'claude', 'gemini'])).toBe('gemini');
+    expect(resolvePathAProvider(['codex', 'claude', 'gemini'], 'claude')).toBe('claude');
   });
 });
