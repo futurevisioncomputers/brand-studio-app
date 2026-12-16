@@ -8,6 +8,8 @@ import {
   buildArticleIllustratePrompt,
   buildPluginPackJobPrompt,
   buildPostDraftPrompt,
+  ensureEmptyMcpConfigFile,
+  findPreStagedCatalogTemplate,
   pathAClaudeArgs,
   PATH_A_ALLOWED_TOOLS,
   parseClaudeStreamLine,
@@ -1062,5 +1064,71 @@ describe('Canva check in the background helper (owner 2026-12-14)', () => {
     expect(parseCanvaMcpStatus('✗ canva: https://mcp.canva.com/mcp (http) - Disconnected')).toBe(false);
     expect(resolvePathAProvider(['codex', 'claude', 'gemini'])).toBe('gemini');
     expect(resolvePathAProvider(['codex', 'claude', 'gemini'], 'claude')).toBe('claude');
+  });
+});
+
+describe('Token-saving optimizations (#1-#3)', () => {
+  it('omits browser-use from allowedTools and defaults model to sonnet when allowBrowserUse is false', () => {
+    const win = pathAClaudeArgs(true, { allowBrowserUse: false });
+    const toolsIdx = win.indexOf('--allowedTools');
+    expect(win[toolsIdx + 1]).not.toContain('browser-use');
+    expect(win[toolsIdx + 1]).toContain('mcp__claude_ai_Canva__*');
+    const modelIdx = win.indexOf('--model');
+    expect(modelIdx).toBeGreaterThan(-1);
+    expect(win[modelIdx + 1]).toBe('sonnet');
+  });
+
+  it('creates an empty strict MCP config file for plain-text Claude prompts', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'empty-mcp-'));
+    try {
+      const cfgPath = join(dir, 'nested', 'empty-mcp.json');
+      const written = ensureEmptyMcpConfigFile(cfgPath);
+      expect(written).toBe(cfgPath);
+      expect(JSON.parse(readFileSync(cfgPath, 'utf8'))).toEqual({ mcpServers: {} });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('finds an unused pre-staged DA... template in catalog and skips already-used IDs', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'canva-cat-'));
+    try {
+      const cat = join(dir, 'catalog.md');
+      const used = join(dir, 'used.json');
+      writeFileSync(
+        cat,
+        [
+          '- `DAHdHistoric00` — Older completed campaign design',
+          '- `DAHdUnused11` — Story template **9:16** (reserved for the next post)',
+          '- `DAHdUnused22` — Feed poster **4:5** (opened and not used)',
+        ].join('\n'),
+      );
+      writeFileSync(used, JSON.stringify({ DAHdUnused11: { usedAt: '2026-12-15T10:00:00Z' } }));
+      expect(findPreStagedCatalogTemplate('4:5', cat, used)).toBe('DAHdUnused22');
+      expect(findPreStagedCatalogTemplate('9:16', cat, used)).toBeNull();
+      writeFileSync(
+        used,
+        JSON.stringify({
+          DAHdUnused11: { usedAt: '2026-12-15T10:00:00Z' },
+          DAHdUnused22: { usedAt: '2026-12-15T10:05:00Z' },
+        }),
+      );
+      expect(findPreStagedCatalogTemplate('4:5', cat, used)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('embeds low-token Canva MCP rules (limit: 5, single edit-design) into plugin pack prompts', () => {
+    const prompt = buildPluginPackJobPrompt({
+      brandId: 'futurevision',
+      brandName: 'Future Vision',
+      postCount: 1,
+      format: 'reel',
+      topicPrompt: 'AI shortcut tip',
+    });
+    expect(prompt).toContain('limit: 5');
+    expect(prompt).toContain('read-design');
+    expect(prompt).toContain('edit-design');
   });
 });

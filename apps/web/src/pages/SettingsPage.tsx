@@ -88,6 +88,8 @@ export default function SettingsPage() {
     setCliBridgePreferredProvider,
     checkCliBridge,
     connectPcWriter,
+    pcStatus: studioPcStatus,
+    savePcQueueConfig,
     firebaseReady,
     resetLocalDemo,
     updateBrand,
@@ -95,7 +97,13 @@ export default function SettingsPage() {
   } = useStudio();
 
   // The PC's own signal (every 5 min while the helper runs), re-read every minute while Settings is open.
-  const [pcSignal, setPcSignal] = useState<{ online: boolean; seenAt: string | null; canvaConnected: boolean } | null>(null);
+  const [pcSignal, setPcSignal] = useState<{
+    online: boolean;
+    seenAt: string | null;
+    canvaConnected: boolean;
+    autoQueuePaused?: boolean;
+    pausedBrands?: string[];
+  } | null>(null);
   const brand = activeBrand ?? visibleBrands[0];
   const pcStatusBrandId = brand?.id;
   useEffect(() => {
@@ -204,6 +212,7 @@ export default function SettingsPage() {
   const [checkingBridge, setCheckingBridge] = useState(false);
   const [pcWriterBusy, setPcWriterBusy] = useState(false);
   const [pcWriterToken, setPcWriterToken] = useState('');
+  const [queueCfgBusy, setQueueCfgBusy] = useState(false);
   const [settingsErr, setSettingsErr] = useState('');
 
   // Google Drive & Sheets automation state
@@ -2264,6 +2273,81 @@ export default function SettingsPage() {
                     Shown once. On the PC, set BRAND_STUDIO_BRIDGE_TOKEN={pcWriterToken}
                   </p>
                 )}
+
+                <div className="mt-3 space-y-2.5 rounded-xl border border-stone-200 bg-stone-50 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-extrabold text-slate-900">Auto Background Jobs (Token Saver)</p>
+                      <p className="text-[11px] text-slate-500">
+                        Pause unattended auto-pickups by the PC helper to save Claude/Gemini/Canva quota. Manual Run buttons still work.
+                      </p>
+                    </div>
+                  </div>
+                  {(() => {
+                    const globalPaused = Boolean(pcSignal?.autoQueuePaused ?? studioPcStatus.autoQueuePaused);
+                    const pausedList = pcSignal?.pausedBrands ?? studioPcStatus.pausedBrands ?? [];
+                    const applyQueueCfg = async (nextGlobal: boolean, nextBrands: string[]) => {
+                      setQueueCfgBusy(true);
+                      try {
+                        const saved = await savePcQueueConfig({ autoQueuePaused: nextGlobal, pausedBrands: nextBrands });
+                        setPcSignal((prev) =>
+                          prev
+                            ? { ...prev, autoQueuePaused: saved.autoQueuePaused, pausedBrands: saved.pausedBrands }
+                            : { online: studioPcStatus.online, seenAt: studioPcStatus.seenAt, canvaConnected: studioPcStatus.canvaConnected, autoQueuePaused: saved.autoQueuePaused, pausedBrands: saved.pausedBrands },
+                        );
+                        showToast({
+                          message: saved.autoQueuePaused
+                            ? 'Unattended auto-queue paused globally (manual Run only).'
+                            : saved.pausedBrands.length > 0
+                              ? `Auto-queue paused for ${saved.pausedBrands.length} brand(s).`
+                              : 'Unattended auto-queue active for all brands.',
+                        });
+                      } catch (err) {
+                        showToast({ message: err instanceof Error ? err.message : 'Failed to save auto-queue setting.' });
+                      } finally {
+                        setQueueCfgBusy(false);
+                      }
+                    };
+                    return (
+                      <div className="space-y-2">
+                        <label className="flex cursor-pointer items-center gap-2.5 text-xs font-bold text-slate-800">
+                          <input
+                            type="checkbox"
+                            disabled={queueCfgBusy}
+                            checked={globalPaused}
+                            onChange={(e) => void applyQueueCfg(e.target.checked, pausedList)}
+                            className="h-4 w-4 rounded border-stone-300 text-slate-900"
+                          />
+                          <span>Pause all unattended background jobs (Manual Run only)</span>
+                        </label>
+                        {!globalPaused && visibleBrands.length > 0 && (
+                          <div className="flex flex-wrap gap-3 pt-1">
+                            {visibleBrands.map((b) => {
+                              const isPaused = pausedList.includes(b.id);
+                              return (
+                                <label key={b.id} className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-slate-700">
+                                  <input
+                                    type="checkbox"
+                                    disabled={queueCfgBusy}
+                                    checked={isPaused}
+                                    onChange={(e) => {
+                                      const nextBrands = e.target.checked
+                                        ? Array.from(new Set([...pausedList, b.id]))
+                                        : pausedList.filter((id) => id !== b.id);
+                                      void applyQueueCfg(globalPaused, nextBrands);
+                                    }}
+                                    className="h-3.5 w-3.5 rounded border-stone-300 text-slate-900"
+                                  />
+                                  <span>Pause {b.name}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
               </div>
             )}
           </div>

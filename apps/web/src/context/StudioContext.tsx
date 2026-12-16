@@ -84,6 +84,7 @@ import {
   cloudBridgeOfflineAlert,
   cloudCanvaWaitingAlert,
   cloudPcBridgeStatus,
+  cloudSavePcQueueConfig,
   cloudQueuePcJob,
   cloudCreateBridgeToken,
   cloudBackupMediaToDrive,
@@ -108,6 +109,7 @@ import {
   cloudMarkManualPosted,
   cloudProvisionGoogleSheet,
   cloudGetPaidAnalyticsReports,
+  cloudApproveArticle,
   cloudPublishArticleToSite,
   cloudPublishPostNow,
   cloudResolveStartedPlatform,
@@ -324,6 +326,8 @@ interface StudioContextValue {
   pcOnline: boolean;
   /** Owner 2026-12-14: the PC helper's state for the header pill. */
   pcStatus: PcStatus;
+  /** Optimization #4: pause/unpause unattended background auto-queue globally or per brand. */
+  savePcQueueConfig: (input: { autoQueuePaused: boolean; pausedBrands: string[] }) => Promise<{ autoQueuePaused: boolean; pausedBrands: string[] }>;
   queuePcJob: (brandId: string, type: 'write_article' | 'cover', input: Record<string, string>) => Promise<{ message: string }>;
   cliBridgeUrl: string;
   cliBridgeProvider: string | null;
@@ -388,7 +392,7 @@ interface StudioContextValue {
   recycleWinnerPost: (postId: string) => void;
   createArticle: (draft: Omit<BrandArticle, 'id' | 'createdBy' | 'createdAt' | 'updatedAt' | 'syndicationLinks'>) => void;
   updateArticle: (articleId: string, patch: Partial<BrandArticle>) => void;
-  approveArticle: (articleId: string) => void;
+  approveArticle: (articleId: string, scheduledPublishAt?: string) => Promise<{ message?: string }>;
   deleteArticle: (articleId: string) => void;
   publishArticleToSite: (articleId: string) => Promise<{ canonicalUrl?: string; message?: string }>;
   syncArticleStats: (brandId: string, articleId?: string) => Promise<{ updatedArticles: number }>;
@@ -1557,13 +1561,32 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     runCloud(() => cloudUpdateArticle(articleId, nextPatch));
   }
 
-  function approveArticle(articleId: string) {
+  async function approveArticle(articleId: string, scheduledPublishAt?: string): Promise<{ message?: string }> {
     const target = articles.find((a) => a.id === articleId);
+    if (!target) return {};
     // Fix 53: no article is approved without its cover and at least 2 pictures.
-    if (target && !articlePicturesReady(target)) throw new Error(ARTICLE_PICTURES_REFUSAL);
-    const patch = { status: 'approved' as const, approvedBy: currentUser.uid, updatedAt: new Date().toISOString() };
+    if (!articlePicturesReady(target)) throw new Error(ARTICLE_PICTURES_REFUSAL);
+    const nowIso = new Date().toISOString();
+    if (isFirebaseConfigured) {
+      const res = await cloudApproveArticle(target.brandId, articleId, scheduledPublishAt);
+      const patch: Partial<BrandArticle> = {
+        status: 'approved',
+        approvedBy: currentUser.uid,
+        ...(res.scheduledPublishAt ? { scheduledPublishAt: res.scheduledPublishAt } : scheduledPublishAt ? { scheduledPublishAt } : {}),
+        ...(res.canonicalUrl ? { canonicalUrl: res.canonicalUrl } : {}),
+        updatedAt: nowIso,
+      };
+      setArticles((prev) => prev.map((a) => (a.id === articleId ? { ...a, ...patch } : a)));
+      return { message: res.message };
+    }
+    const patch = {
+      status: 'approved' as const,
+      approvedBy: currentUser.uid,
+      ...(scheduledPublishAt ? { scheduledPublishAt } : {}),
+      updatedAt: nowIso,
+    };
     setArticles((prev) => prev.map((a) => (a.id === articleId ? { ...a, ...patch } : a)));
-    runCloud(() => cloudUpdateArticle(articleId, patch));
+    return { message: `Approved "${target.title}".` };
   }
 
   function deleteArticle(articleId: string) {
@@ -1799,7 +1822,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       cloudPcBridgeStatus(signalBrandId)
         .then((s) => {
           if (stopped) return;
-          const next: PcStatus = { checked: true, online: Boolean(s.online), seenAt: s.seenAt ?? null, canvaConnected: Boolean(s.canvaConnected) };
+          const next: PcStatus = {
+            checked: true,
+            online: Boolean(s.online),
+            seenAt: s.seenAt ?? null,
+            canvaConnected: Boolean(s.canvaConnected),
+            autoQueuePaused: Boolean(s.autoQueuePaused),
+            pausedBrands: Array.isArray(s.pausedBrands) ? s.pausedBrands : [],
+          };
           const change = pcStatusChangeToast(pcStatusRef.current, next);
           pcStatusRef.current = next;
           setPcStatus(next);
@@ -2378,6 +2408,23 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       },
       errors: [],
     };
+  }
+
+  async function savePcQueueConfig(input: { autoQueuePaused: boolean; pausedBrands: string[] }): Promise<{ autoQueuePaused: boolean; pausedBrands: string[] }> {
+    const brandId = (activeBrand ?? brands[0])?.id || 'futurevision';
+    const nextCfg = isFirebaseConfigured
+      ? await cloudSavePcQueueConfig(brandId, input)
+      : { autoQueuePaused: Boolean(input.autoQueuePaused), pausedBrands: [...input.pausedBrands] };
+    setPcStatus((prev) => {
+      const updated: PcStatus = {
+        ...prev,
+        autoQueuePaused: nextCfg.autoQueuePaused,
+        pausedBrands: nextCfg.pausedBrands,
+      };
+      pcStatusRef.current = updated;
+      return updated;
+    });
+    return { autoQueuePaused: nextCfg.autoQueuePaused, pausedBrands: nextCfg.pausedBrands };
   }
 
   async function savePaidAnalyticsConfig(brandId: string, input: PaidAnalyticsSaveInput): Promise<PaidAnalyticsConfig> {
@@ -2966,7 +3013,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }, [cliBridgeOnline, cliBridgeUrl, hasCanvaWaiting]);
   useEffect(() => {
     if (!canvaConnected || !inPcHours || !cliBridgeOnline || !cliBridgeUrl || activeDesignJobsRef.current.size > 0) return;
-    const next = nextCanvaWaitingJob(designRequests);
+    if (pcStatus.autoQueuePaused) return;
+    const pausedSet = new Set(pcStatus.pausedBrands ?? []);
+    const eligibleRequests =
+      pausedSet.size > 0
+        ? designRequests.filter((r) => r.status === 'in_progress' || !pausedSet.has(r.brandId))
+        : designRequests;
+    const next = nextCanvaWaitingJob(eligibleRequests);
     if (!next) return;
     void processDesignRequestWithPc(next.id)
       .then((r) => showToast({ message: `Canva is connected: made "${r.title}".` }))
@@ -2974,7 +3027,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         if (!(err instanceof CanvaWaitError)) showToast({ message: err instanceof Error ? err.message : 'The Canva PC job failed.' });
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canvaConnected, inPcHours, designRequests, cliBridgeOnline, cliBridgeUrl]);
+  }, [canvaConnected, inPcHours, designRequests, cliBridgeOnline, cliBridgeUrl, pcStatus.autoQueuePaused, pcStatus.pausedBrands]);
   useEffect(() => {
     if (!cliBridgeOnline || !cliBridgeUrl) return;
     for (const dr of designRequests) {
@@ -3809,6 +3862,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         cliBridgeOnline,
         pcOnline,
         pcStatus,
+        savePcQueueConfig,
         queuePcJob,
         cliBridgeUrl,
         cliBridgeProvider,

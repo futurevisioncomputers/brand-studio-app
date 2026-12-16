@@ -399,6 +399,37 @@ export function pcOfflineMailDue(
   return { send, dayKey };
 }
 
+export interface PcQueueConfig {
+  autoQueuePaused?: boolean;
+  pausedBrands?: string[];
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+/** Normalize raw Firestore `system/pcQueueConfig` fields into deterministic boolean + deduplicated brand IDs. */
+export function normalizePcQueueConfig(raw: unknown): { autoQueuePaused: boolean; pausedBrands: string[] } {
+  const rec = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const pausedBrands = Array.isArray(rec.pausedBrands)
+    ? Array.from(new Set(rec.pausedBrands.map((b) => String(b || '').trim()).filter(Boolean)))
+    : [];
+  return {
+    autoQueuePaused: rec.autoQueuePaused === true,
+    pausedBrands,
+  };
+}
+
+/** Exclude waiting auto-queue items when global pause or per-brand pause is enabled. */
+export function filterWaitingAutoRequests<T extends { brandId: string }>(
+  requests: readonly T[],
+  cfg?: PcQueueConfig | null,
+): T[] {
+  const norm = normalizePcQueueConfig(cfg);
+  if (norm.autoQueuePaused) return [];
+  if (norm.pausedBrands.length === 0) return [...requests];
+  const paused = new Set(norm.pausedBrands);
+  return requests.filter((r) => !paused.has(String(r.brandId || '')));
+}
+
 export function pcOfflineMail(seenAt: string | undefined): { subject: string; lines: string[] } {
   const last = Number.isFinite(Date.parse(String(seenAt || ''))) ? `Last seen ${madeOnLabel(seenAt)}.` : 'Last seen: never.';
   return {

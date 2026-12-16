@@ -251,4 +251,20 @@ describe('pickAutoDesign (daily posts, Canva only)', () => {
     const thirdFail = designDonePatch('job-3', 'Some pack error', { jobId: 'job-3', canvaFails: 2 }, '2026-12-16T11:00:00Z');
     expect(thirdFail).toMatchObject({ mailOwner: true, drPatch: { status: 'failed', canvaFails: 3 } });
   });
+
+  it('filters waiting auto-requests when autoQueuePaused or pausedBrands is configured', async () => {
+    const { filterWaitingAutoRequests, normalizePcQueueConfig } = await import('../src/pcQueue');
+    const items = [
+      { id: 'r1', brandId: 'futurevision' },
+      { id: 'r2', brandId: 'nerdit' },
+      { id: 'r3', brandId: 'akruti' },
+    ];
+    expect(filterWaitingAutoRequests(items, undefined).map((x) => x.id)).toEqual(['r1', 'r2', 'r3']);
+    expect(filterWaitingAutoRequests(items, { autoQueuePaused: true, pausedBrands: [] })).toEqual([]);
+    expect(filterWaitingAutoRequests(items, { autoQueuePaused: false, pausedBrands: ['futurevision', 'akruti'] }).map((x) => x.id)).toEqual(['r2']);
+    expect(normalizePcQueueConfig({ autoQueuePaused: 'yes', pausedBrands: ['nerdit', 'nerdit', ''] })).toEqual({
+      autoQueuePaused: false,
+      pausedBrands: ['nerdit'],
+    });
+  });
 });

@@ -692,6 +692,25 @@ export async function cloudSaveCmsConfig(
   return res.websiteCms;
 }
 
+export async function cloudApproveArticle(
+  brandId: string,
+  articleId: string,
+  scheduledPublishAt?: string,
+): Promise<{
+  status: ArticleStatus;
+  nerditSynced?: boolean;
+  scheduledPublishAt?: string;
+  canonicalUrl?: string;
+  message: string;
+}> {
+  return callCloudFunction('brandApi', {
+    action: 'approve-article',
+    brandId,
+    articleId,
+    ...(scheduledPublishAt ? { scheduledPublishAt } : {}),
+  });
+}
+
 export async function cloudPublishArticleToSite(
   brandId: string,
   articleId: string,
@@ -1133,8 +1152,23 @@ export async function cloudBackupMediaToDrive(brandId: string): Promise<{
 /** Fix 53 part 6: the PC's own on-signal (fresh = seen in the last 10 minutes). */
 export async function cloudPcBridgeStatus(
   brandId: string,
-): Promise<{ online: boolean; seenAt: string | null; canvaConnected: boolean; providers: string[] }> {
+): Promise<{
+  online: boolean;
+  seenAt: string | null;
+  canvaConnected: boolean;
+  providers: string[];
+  autoQueuePaused?: boolean;
+  pausedBrands?: string[];
+}> {
   return callCloudFunction('brandApi', { action: 'pc-bridge-status', brandId });
+}
+
+/** Save unattended auto-queue pause settings (`system/pcQueueConfig`). */
+export async function cloudSavePcQueueConfig(
+  brandId: string,
+  input: { autoQueuePaused: boolean; pausedBrands: string[] },
+): Promise<{ autoQueuePaused: boolean; pausedBrands: string[]; updatedAt: string }> {
+  return callCloudFunction('brandApi', { action: 'pc-queue-config', brandId, ...input });
 }
 
 /** Fix 53 part 6: queues a job for the PC (it claims it within a minute while on). */

@@ -7,6 +7,10 @@ export interface PcStatus {
   online: boolean;
   seenAt: string | null;
   canvaConnected: boolean;
+  /** Optimization #4: when true, unattended auto-pickups pause globally (manual Run still works). */
+  autoQueuePaused?: boolean;
+  /** Optimization #4: brand IDs whose unattended auto-pickups are paused. */
+  pausedBrands?: string[];
 }
 
 export function pcStatusBadge(s: PcStatus): { tone: 'ok' | 'warn' | 'off' | 'unknown'; text: string; detail: string } {

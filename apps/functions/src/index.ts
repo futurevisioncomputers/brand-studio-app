@@ -117,7 +117,10 @@ import {
   pcOfflineMail,
   pcOfflineMailDue,
   pickAutoCover,
+  filterWaitingAutoRequests,
+  normalizePcQueueConfig,
   type PcBridgeSignal,
+  type PcQueueConfig,
   type PcJob,
   type WaitingCover,
   type DesignRequestState,
@@ -432,8 +435,16 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
             return { ...pick, input: { ...pick.input, title }, status: 'running' as const, claimedAt: nowIso };
           }
           // Nothing queued: the oldest waiting article cover becomes a job by itself (Canva on, PC hours, hourly retry).
-          const [sigSnap, waitSnap] = await Promise.all([tx.get(db().doc('system/pcBridge')), tx.get(waitingQ)]);
-          const waiting = waitSnap.docs.map((d) => ({ ...(d.data() as Omit<WaitingCover, 'id'>), id: d.id }));
+          const [sigSnap, waitSnap, cfgSnap] = await Promise.all([
+            tx.get(db().doc('system/pcBridge')),
+            tx.get(waitingQ),
+            tx.get(db().doc('system/pcQueueConfig')),
+          ]);
+          const queueCfg = cfgSnap.data() as PcQueueConfig | undefined;
+          const waiting = filterWaitingAutoRequests(
+            waitSnap.docs.map((d) => ({ ...(d.data() as Omit<WaitingCover, 'id'>), id: d.id })),
+            queueCfg,
+          );
           const signal = sigSnap.data() as PcBridgeSignal | undefined;
           const auto = pickAutoCover(waiting, signal, Date.parse(nowIso));
           if (!auto) {
@@ -1018,14 +1029,37 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
     if (req.body?.action === 'pc-bridge-status') {
       // Fix 53 part 6: the app reads the PC's own signal, not whether this browser can reach 127.0.0.1.
       await requireAction(req.headers.authorization, 'view_reports', brandId);
-      const sig = (await db().doc('system/pcBridge').get()).data() as PcBridgeSignal | undefined;
+      const [sigSnap, cfgSnap] = await Promise.all([
+        db().doc('system/pcBridge').get(),
+        db().doc('system/pcQueueConfig').get(),
+      ]);
+      const sig = sigSnap.data() as PcBridgeSignal | undefined;
+      const queueCfg = normalizePcQueueConfig(cfgSnap.data());
       res.status(200).json({
         ok: true,
         online: pcSignalFresh(sig?.seenAt),
         seenAt: sig?.seenAt ?? null,
         canvaConnected: sig?.canvaConnected === true,
         providers: sig?.providers ?? [],
+        autoQueuePaused: queueCfg.autoQueuePaused,
+        pausedBrands: queueCfg.pausedBrands,
       });
+      return;
+    }
+
+    if (req.body?.action === 'pc-queue-config') {
+      const { user } = await requireAction(req.headers.authorization, 'manage_users');
+      const queueCfg = normalizePcQueueConfig({
+        autoQueuePaused: req.body?.autoQueuePaused === true,
+        pausedBrands: req.body?.pausedBrands,
+      });
+      const updatedAt = new Date().toISOString();
+      await db().doc('system/pcQueueConfig').set({
+        ...queueCfg,
+        updatedAt,
+        updatedBy: user.email,
+      });
+      res.status(200).json({ ok: true, ...queueCfg, updatedAt });
       return;
     }
 

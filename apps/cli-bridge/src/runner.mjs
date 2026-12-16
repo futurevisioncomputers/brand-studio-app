@@ -32,17 +32,62 @@ export const PATH_A_ALLOWED_TOOLS = [
   'mcp__plugin_browser-use_browser-use__*',
 ];
 
+export const EMPTY_MCP_CONFIG_PATH = resolve(APP_ROOT, 'apps', 'cli-bridge', '.jobs', 'empty-mcp.json');
+
+/** Ensures an empty MCP config JSON exists so plain text CLI prompts load 0 MCP schemas (~20k tokens saved/turn). */
+export function ensureEmptyMcpConfigFile(configPath = EMPTY_MCP_CONFIG_PATH) {
+  if (!existsSync(configPath)) {
+    mkdirSync(dirname(configPath), { recursive: true });
+    writeFileSync(configPath, '{"mcpServers":{}}\n');
+  }
+  return configPath;
+}
+
+/**
+ * Finds an already-opened unused `DA...` design ID logged in `canva-template-catalog.md` (e.g. `reserved for the next ...`)
+ * that has not been consumed in `used-canva-templates.json` so Canva jobs can skip expensive `browser-use` browsing.
+ */
+export function findPreStagedCatalogTemplate(
+  aspectHint = '',
+  catalogPath = CANVA_CATALOG_PATH,
+  usedPath = CANVA_USED_TEMPLATES_PATH,
+) {
+  if (!existsSync(catalogPath)) return null;
+  try {
+    const used = loadUsedCanvaTemplates(usedPath);
+    const lines = readFileSync(catalogPath, 'utf8').split(/\r?\n/);
+    for (const line of lines) {
+      if (!/reserved for the next|and not used/i.test(line)) continue;
+      if (/unsupported/i.test(line)) continue;
+      if (aspectHint && /\*\*?\d+:\d+\*?\*/.test(line) && !line.includes(aspectHint)) continue;
+      const matches = line.match(/\bDA[A-Za-z0-9_-]{6,}\b/g) || [];
+      const candidate = matches[matches.length - 1];
+      if (candidate && !used[candidate]) return candidate;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 /**
  * The Path A claude arguments. On Windows the CLI is started through the shell (shell: true), which joins the
  * arguments with spaces and splits them again: the tool list has spaces ("Bash(python *)"), so it is quoted there.
  */
-export function pathAClaudeArgs(isWin = process.platform === 'win32') {
-  const tools = PATH_A_ALLOWED_TOOLS.join(',');
+export function pathAClaudeArgs(isWin = process.platform === 'win32', opts = {}) {
+  const allowBrowserUse = opts.allowBrowserUse !== false;
+  const model = String(opts.model || process.env.CLI_CLAUDE_MODEL || 'sonnet').trim() || 'sonnet';
+  const toolList = allowBrowserUse
+    ? PATH_A_ALLOWED_TOOLS
+    : PATH_A_ALLOWED_TOOLS.filter((t) => !t.includes('browser-use'));
+  const tools = toolList.join(',');
   return [
     '-p',
     '--output-format',
     'stream-json',
     '--verbose',
+    '--model',
+    model,
     '--permission-mode',
     'acceptEdits',
     '--allowedTools',
@@ -555,9 +600,15 @@ export function buildPluginPackJobPrompt(input) {
   const kit = input.coverOnly ? null : (input.seriesKit ?? loadSeriesKit(brandId));
   const seriesBlock = input.seriesId && !input.coverOnly ? seriesPromptBlock(kit, input.seriesId, packHistory(brandId, input.packDir)) : '';
   const mix = kit?.reelsFirst ? 'every one a 9:16 Reel with its own cover, 15-45 s; no carousel and no feed poster' : 'mix carousel, reel, feed';
+  const aspectHint = input.coverOnly ? '16:9' : kit?.reelsFirst || input.format === 'reel' || input.format === 'story' ? '9:16' : '4:5';
+  const stagedId = seriesBlock ? null : findPreStagedCatalogTemplate(aspectHint);
   const templateRule = seriesBlock
-    ? '2. This is a weekly series post: use the Canva MCP connector `create-design-from-brand-template` with the series template named below (or `copy-design` when its ID starts with DA), then edit and `export-design`. Do not open the template gallery, and never draw visuals with Python/PIL or `create-design`.'
-    : '2. For EACH design open `canva.com/templates` in Chrome (claude-in-chrome), pick a fresh gallery template that fits, and press "Customize this template" (one fresh gallery template per design), so it opens in the owner\'s Canva account; then use the Canva MCP connector: `edit-design` -> `export-design`. Never `copy-design` one of the owner\'s own designs (they are earlier batches, which AGENTS.md forbids), and never draw visuals with Python/PIL or `create-design`.';
+    ? '2. This is a weekly series post: use the Canva MCP connector `create-design-from-brand-template` with the series template named below (or `copy-design` when its ID starts with DA), then edit and `export-design`. Do not open Chrome/browser-use, and never draw visuals with Python/PIL or `create-design`.'
+    : stagedId
+      ? `2. Pre-staged unused fresh design ready: copy/use \`${stagedId}\` via Canva MCP (\`copy-design\` -> \`edit-design\` -> \`export-design\`) with ZERO browser opening. Only open Chrome (\`canva.com/templates\`) if you need another fresh gallery template.`
+      : '2. For EACH design open `canva.com/templates` once in Chrome -> choose one fresh gallery template per design matching the ratio -> click "Customize this template", capture the new `DA...` design ID from the tab URL, and close the browser immediately (never run screenshot/scroll loops inside browser-use); then use the Canva MCP connector: `edit-design` -> `export-design`. Never `copy-design` one of the owner\'s own designs, and never draw visuals with Python/PIL or `create-design`.';
+  const lowTokenCanvaRules =
+    'Low-Token Canva MCP Rules: Skip broad `search-designs` (if ever needed pass `limit: 5`). Call `read-design` at most ONCE per design to map element IDs, batch ALL text/color/image replacements into ONE `edit-design` transaction per design, and call `export-design` once cleanly without re-reading.';
 
   if (input.coverOnly) {
     // Fix 42: an article cover is a cover-only job: one 16:9 export, no social post.
@@ -577,6 +628,7 @@ export function buildPluginPackJobPrompt(input) {
       templateRule,
       '3. If the Canva connector or Chrome is unavailable, FAIL with a clear error.',
       '4. Log the Canva template ID (`DA...`) in `canva-template-catalog.md`.',
+      lowTokenCanvaRules,
       '5. Write `social-pack.json` in Target Output Directory as {"templateSource":"canva:DA...","posts":[],"cover":{"file":"./media/article-cover.png","width":1600,"height":900,"templateId":"DA..."}}.',
       'Return JSON summary: {"ok":true,"packDir":"' + String(input.packDir || '').replace(/\\/g, '\\\\') + '","postsCount":0}',
     ].join('\n');
@@ -608,6 +660,7 @@ export function buildPluginPackJobPrompt(input) {
     seriesBlock
       ? '4. Do not log the series template in `canva-template-catalog.md` and leave out "templateSource": series templates are used every week.'
       : '4. Log every Canva template ID (`DA...`) into `canva-template-catalog.md`, and set `"templateSource": "canva:<primaryId>"` plus each post\'s `"templateId"` in `social-pack.json`.',
+    lowTokenCanvaRules,
     kit?.reelsFirst
       ? `5. Follow \`brand-studio-plugin/skills/brand-playbook/rule-book.md\` and \`brand-studio-plugin/brands/${brandId}/rule-book.md\`: one logo per frame, the brand\'s own colours, the address or website on the last frame only and never on a cover, zero "ENROL AT" or "FREE", all Reel text inside y 270-1250 and x 65-1015.`
       : '5. Keep single brand logo per frame, stacked footer with branches + website (`futurevisioncomputers.com` or `nerdit.in`, zero "ENROL AT" or "FREE", globe icon on website bar), light pages, and >= 22px sublines. In a Reel or Story the logo and website stay inside the safe zone, above the bottom 280 px.',
@@ -705,6 +758,7 @@ export function executeWorkspaceCliJob(
   prompt,
   timeoutMs = PATH_A_DEFAULT_TIMEOUT_MS,
   onProgress,
+  opts = {},
 ) {
   return new Promise((resolveJob, rejectJob) => {
     const isWin = process.platform === 'win32';
@@ -713,7 +767,7 @@ export function executeWorkspaceCliJob(
     if (provider === 'gemini') {
       args = pathAGeminiArgs(isWin);
     } else if (provider === 'claude') {
-      args = pathAClaudeArgs(isWin);
+      args = pathAClaudeArgs(isWin, opts);
     } else {
       rejectJob(new Error(`Path A design jobs support Gemini or Claude CLI with Canva MCP connected (unsupported provider: ${provider}).`));
       return;
@@ -797,7 +851,19 @@ export function executeLocalCliPrompt(provider, prompt, timeoutMs = 120_000) {
       outputFile = join(workDir, 'last-message.txt');
       args = ['exec', '-s', 'read-only', '--ephemeral', '--skip-git-repo-check', '-o', outputFile, '-'];
     } else if (provider === 'claude') {
-      args = ['-p', '--output-format', 'text'];
+      const emptyMcp = ensureEmptyMcpConfigFile();
+      const draftModel = String(process.env.CLI_CLAUDE_DRAFT_MODEL || 'sonnet').trim() || 'sonnet';
+      args = [
+        '-p',
+        '--output-format',
+        'text',
+        '--strict-mcp-config',
+        '--mcp-config',
+        isWin ? `"${emptyMcp}"` : emptyMcp,
+        '--disable-slash-commands',
+        '--model',
+        draftModel,
+      ];
     } else if (provider === 'gemini') {
       args = ['-p', 'Follow_stdin', '-o', 'text'];
     } else {

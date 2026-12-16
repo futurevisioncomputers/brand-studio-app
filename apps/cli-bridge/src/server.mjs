@@ -508,10 +508,17 @@ export function createCliBridgeServer(deps = {}) {
         saveJobRecord(jobRecord);
 
         const prompt = buildPluginPackJobPrompt({ ...body, packDir, seriesKit: undefined });
-        void runWorkspaceJob(provider, prompt, PATH_A_DEFAULT_TIMEOUT_MS, (progressStep) => {
-          jobRecord = { ...jobRecord, step: progressStep, updatedAt: new Date().toISOString() };
-          saveJobRecord(jobRecord);
-        })
+        const isSeriesOrStaged = Boolean(body.seriesId && !body.coverOnly) || prompt.includes('Pre-staged unused fresh design ready:');
+        void runWorkspaceJob(
+          provider,
+          prompt,
+          PATH_A_DEFAULT_TIMEOUT_MS,
+          (progressStep) => {
+            jobRecord = { ...jobRecord, step: progressStep, updatedAt: new Date().toISOString() };
+            saveJobRecord(jobRecord);
+          },
+          { allowBrowserUse: !isSeriesOrStaged },
+        )
           .then(async () => {
             const manifestPath = resolve(packDir, 'social-pack.json');
             if (!existsSync(manifestPath)) {
