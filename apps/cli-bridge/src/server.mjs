@@ -7,7 +7,7 @@ import { DEFAULT_BRAND_API, WRITER_TOKEN_PATH, readWriterToken, runAllEnabledFro
 import { loadSeriesKit, reelsFirstError, seriesPromptBlock } from './seriesKit.mjs';
 import { makeCoverRoutine, makeDesignRoutine, makePcCall, startPcLink } from './pcLink.mjs';
 import { PC_HOURS_NOTE, insidePcHours, nextPcWindowStart } from './pcHours.mjs';
-import { createCanvaChecker, runCanvaMcpCheck } from './canvaCheck.mjs';
+import { createCanvaChecker, resolveCanvaProvider, runCanvaMcpCheck } from './canvaCheck.mjs';
 import { getScannerStatus, readScannerConfig, saveScannerConfig, scanReadOnlyChats } from './whatsappScanner.mjs';
 import {
   APP_ROOT,
@@ -217,8 +217,14 @@ export function createCliBridgeServer(deps = {}) {
     }
 
     if (req.method === 'GET' && url.pathname === '/canva-status') {
-      const defProv = pickPathAProvider(getProviders()) || 'gemini';
-      sendJson(res, 200, { ok: true, canvaConnected: await canvaConnected({ provider: defProv }), provider: defProv });
+      const requested = url.searchParams.get('provider') || process.env.CLI_PROVIDER;
+      const resolved = await resolveCanvaProvider({
+        canvaConnected,
+        available: getProviders(),
+        preferred: requested,
+        pickPathAProvider,
+      });
+      sendJson(res, 200, { ok: true, canvaConnected: resolved.canvaConnected, provider: resolved.provider || 'gemini' });
       return;
     }
 
@@ -468,8 +474,7 @@ export function createCliBridgeServer(deps = {}) {
         const body = await readJsonBody(req);
         const availableProviders = getProviders();
         const requestedProvider = typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : process.env.CLI_PROVIDER;
-        const provider = pickPathAProvider(availableProviders, requestedProvider);
-        if (!provider) {
+        if (!pickPathAProvider(availableProviders, requestedProvider)) {
           sendJson(res, 503, {
             ok: false,
             error: 'Path A Canva jobs require Gemini CLI (`gemini`) or Claude CLI (`claude`) with Canva MCP connected.',
@@ -478,9 +483,16 @@ export function createCliBridgeServer(deps = {}) {
         }
         // Owner 2026-12-15: an unknown series, or one with no approved template, is refused before any job starts.
         if (body.seriesId && !body.coverOnly) seriesPromptBlock(loadSeriesKit(body.brandId), body.seriesId);
-        // Fix 53 part 5: check Canva first (fresh, no cache). Not connected: no job, no folder, no work; the
-        // design waits for Canva. It never falls back to another maker and does not use fix 40's 45 minutes.
-        if (!(await canvaConnected({ force: true, provider }))) {
+        // Fix 53 part 5: check Canva first (fresh, no cache). In auto mode, fall back from Gemini to Claude if Claude holds Canva auth.
+        const canvaPick = await resolveCanvaProvider({
+          canvaConnected,
+          available: availableProviders,
+          preferred: requestedProvider,
+          pickPathAProvider,
+          force: true,
+        });
+        const provider = canvaPick.provider || pickPathAProvider(availableProviders, requestedProvider);
+        if (!canvaPick.canvaConnected) {
           sendJson(res, 409, {
             ok: false,
             waitingForCanva: true,
@@ -801,11 +813,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // The key file is read on every call: a new key saved from Settings works without a restart.
     const call = makePcCall({ apiUrl: String(process.env.BRAND_STUDIO_API_URL || DEFAULT_BRAND_API), token: () => readWriterToken() || token });
     const localBase = `http://127.0.0.1:${DEFAULT_PORT}`;
+    const checker = createCanvaChecker();
     startPcLink({
       call,
       version: BRIDGE_VERSION,
       providers: () => detectAvailableProviders(),
-      canvaConnected: createCanvaChecker(),
+      canvaConnected: () => checker({ available: detectAvailableProviders() }),
       routines: {
         write_article: async () => {
           const r = await runAllEnabledFromCli({ manual: true });

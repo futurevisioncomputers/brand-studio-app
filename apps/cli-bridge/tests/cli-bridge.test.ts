@@ -20,7 +20,7 @@ import {
   validateCanvaPackManifest,
 } from '../src/runner.mjs';
 import { createCliBridgeServer, isAllowedBridgeOrigin, resolveSafePackPath } from '../src/server.mjs';
-import { parseCanvaMcpStatus } from '../src/canvaCheck.mjs';
+import { createCanvaChecker, parseCanvaMcpStatus } from '../src/canvaCheck.mjs';
 import { makeCoverRoutine, makeDesignRoutine, makePcCall, runPcJobOnce, sendHeartbeat } from '../src/pcLink.mjs';
 import { runAllEnabledBrands } from '../src/nightly-articles.mjs';
 import { insidePcHours, nextPcWindowStart } from '../src/pcHours.mjs';
@@ -1130,5 +1130,27 @@ describe('Token-saving optimizations (#1-#3)', () => {
     expect(prompt).toContain('limit: 5');
     expect(prompt).toContain('read-design');
     expect(prompt).toContain('edit-design');
+  });
+
+  it('detects Canva signed in on Claude when Gemini Canva MCP is disconnected (auto fallback)', async () => {
+    const checker = createCanvaChecker(async (_ms, prov) => prov === 'claude');
+    expect(await checker()).toBe(true);
+    expect(await checker({ provider: 'gemini' })).toBe(false);
+    expect(await checker({ provider: 'claude' })).toBe(true);
+
+    const server = createCliBridgeServer({
+      detectAvailableProviders: () => ['gemini', 'codex', 'claude'],
+      checkCanvaConnected: async (_ms, prov) => prov === 'claude',
+    });
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = (server.address() as AddressInfo).port;
+      const autoRes = await fetch(`http://127.0.0.1:${port}/canva-status`);
+      expect(await autoRes.json()).toMatchObject({ ok: true, canvaConnected: true, provider: 'claude' });
+      const gemRes = await fetch(`http://127.0.0.1:${port}/canva-status?provider=gemini`);
+      expect(await gemRes.json()).toMatchObject({ ok: true, canvaConnected: false, provider: 'gemini' });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
