@@ -46,6 +46,29 @@ function parseCliArgs(argv) {
   return args;
 }
 
+/** Terminal noise the AI tools print before the real error (Gemini CLI's 256-colour warning, colour codes). */
+const TERMINAL_NOISE_RE = [
+  /warning:\s*256-colou?r support not detected\.?/gi,
+  /using a terminal with at least 256-colou?r support is recommended for a better visual experience\.?/gi,
+  /warning:\s*true ?colou?r support not detected\.?/gi,
+];
+
+/**
+ * A failure as Brand Studio's mail should quote it: noise removed, one line, cut at a word (the Dec 17 mail quoted the
+ * colour warning and ended mid-word).
+ */
+export function cleanWriterErrorText(raw, max = 600) {
+  let text = String(raw ?? '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
+  for (const re of TERMINAL_NOISE_RE) text = text.replace(re, ' ');
+  text = text.replace(/\s+/g, ' ').trim() || 'no error text';
+  if (text.length <= max) return text;
+  const head = text.slice(0, max - 1);
+  const space = head.lastIndexOf(' ');
+  return `${(space > max / 2 ? head.slice(0, space) : head).replace(/[\s.,:;-]+$/, '')}…`;
+}
+
 export const DEFAULT_BRAND_API = 'https://asia-south1-fv-brand-studio.cloudfunctions.net/brandApi';
 /** The PC writer token, saved by the CLI Bridge's /writer-token (git-ignored). */
 export const WRITER_TOKEN_PATH = resolve(HERE, '..', '.writer-token');
@@ -129,7 +152,14 @@ export async function runAllEnabledBrands({ apiUrl, token, fetch: f = fetch, wri
       try {
         written = await writeArticle(brief);
       } catch (err) {
-        await activity(brief.brandId, { step: 'fail', ms: Date.now() - t0, error: String(err instanceof Error ? err.message : err).slice(0, 300) });
+        await activity(brief.brandId, { step: 'fail', ms: Date.now() - t0, error: cleanWriterErrorText(err instanceof Error ? err.message : err, 300) });
+        if (err && typeof err === 'object' && !err.stage) {
+          try {
+            err.stage = 'write';
+          } catch {
+            // keep the message only
+          }
+        }
         throw err;
       }
       await activity(brief.brandId, { step: 'return', ms: Date.now() - t0 });
@@ -148,14 +178,25 @@ export async function runAllEnabledBrands({ apiUrl, token, fetch: f = fetch, wri
         ...(placed.motionVisuals.length ? { motionVisuals: placed.motionVisuals } : {}),
       });
       if (r.res.ok && r.json.ok !== false) saved.push(brief.brandId);
-      else failed.push({ brandId: brief.brandId, error: String(r.json.error || `HTTP ${r.res.status}`) });
+      else failed.push({ brandId: brief.brandId, error: String(r.json.error || `HTTP ${r.res.status}`), stage: 'save', tool: written.provider });
     } catch (err) {
-      failed.push({ brandId: brief.brandId, error: err instanceof Error ? err.message : String(err) });
+      failed.push({
+        brandId: brief.brandId,
+        error: err instanceof Error ? err.message : String(err),
+        ...(err?.stage ? { stage: err.stage } : {}),
+        ...(err?.provider ? { tool: String(err.provider) } : {}),
+      });
     }
   }
   // Fix 53: each failure is reported, so the owner's 13:00 IST mail counts it.
   for (const item of failed) {
-    await call({ action: 'bridge-writer-failed', brandId: item.brandId, error: item.error.slice(0, 200) }).catch(() => undefined);
+    await call({
+      action: 'bridge-writer-failed',
+      brandId: item.brandId,
+      error: cleanWriterErrorText(item.error),
+      ...(item.stage ? { stage: item.stage } : {}),
+      ...(item.tool ? { tool: item.tool } : {}),
+    }).catch(() => undefined);
   }
   return { istDate: plan.json.istDate, saved, failed };
 }
