@@ -21,12 +21,16 @@ function fakeMonitoring(values: Record<string, number | 'forbidden'>) {
 
 describe('Free-plan usage check (owner 2026-12-15)', () => {
   it('reads each limit from Cloud Monitoring for this project and today\'s Pacific day', async () => {
-    const { f, calls } = fakeMonitoring({ 'firestore.googleapis.com/document/read_count': 1234 });
+    const { f, calls } = fakeMonitoring({
+      'firestore.googleapis.com/document/read_count': 1234,
+      'firebasehosting.googleapis.com/network/sent_bytes_count': 2048,
+    });
     const readings = await fetchUsageReadings('fv-brand-studio', 'tok', NOW, f);
     expect(calls).toHaveLength(USAGE_QUERIES.length);
     expect(calls[0]).toContain('/projects/fv-brand-studio/timeSeries?');
     expect(new URL(calls[0]).searchParams.get('interval.startTime')).toBe('2026-12-15T08:00:00.000Z');
     expect(readings.find((r) => r.id === 'firestore_reads')?.used).toBe(1234);
+    expect(readings.find((r) => r.id === 'hosting_bytes_sent')?.used).toBe(2048);
     // No series yet means nothing used, not "no data".
     expect(readings.find((r) => r.id === 'firestore_writes')?.used).toBe(0);
   });

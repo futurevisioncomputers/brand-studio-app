@@ -1183,6 +1183,32 @@ describe('Phase 2 Security & Cost Guards (HMAC, Spam/Rate Limit, Preview Bots)',
     expect(postCalls).toHaveLength(2);
     expect(postCalls[0].auth).toBe('Bearer GBP_FRESH_TOKEN');
     expect(postCalls[0].body?.media).toEqual([{ mediaFormat: 'PHOTO', sourceUrl: 'https://cdn.test/fv-pilot.png' }]);
+
+    // 404 fallback resolves a Location ID pasted as accounts/{locId} via mybusinessaccountmanagement/v1/accounts
+    const fallbackFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('v1/accounts/555/locations')) {
+        return new Response(JSON.stringify({ error: { message: 'Requested entity was not found.' } }), { status: 404 });
+      }
+      if (url.includes('mybusinessaccountmanagement.googleapis.com/v1/accounts')) {
+        return new Response(JSON.stringify({ accounts: [{ name: 'accounts/999', accountName: 'Future Vision' }] }), { status: 200 });
+      }
+      if (url.includes('v1/accounts/999/locations')) {
+        return new Response(JSON.stringify({ locations: [{ name: 'locations/555', title: 'Vesu' }] }), { status: 200 });
+      }
+      if (url === 'https://mybusiness.googleapis.com/v4/accounts/999/locations/555/localPosts') {
+        return new Response(JSON.stringify({ name: 'accounts/999/locations/555/localPosts/lp-555' }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+    const fallbackAdapter = createLivePublishAdapter({ fetch: fallbackFetch, signMediaUrl: async (u) => u });
+    const resolvedOut = await fallbackAdapter.publish(
+      fv,
+      { ...SEED_POSTS[0], id: 'post-gbp-2', brandId: fv.id, format: 'feed', platforms: ['google_business'], mediaUrls: [] },
+      'google_business',
+      { accessToken: 'GBP_VALID_TOKEN', accountId: 'accounts/555', updatedAt: '2026-12-17T00:00:00Z' },
+    );
+    expect(resolvedOut.postId).toBe('accounts/999/locations/555/localPosts/lp-555');
   });
 
   it('captures Instagram permalink best-effort and persists postUrl through processDuePosts', async () => {

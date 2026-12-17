@@ -15,10 +15,12 @@ import { fileURLToPath } from 'node:url';
 import { PC_HOURS_NOTE, insidePcHours } from './pcHours.mjs';
 import {
   buildArticleDraftPrompt,
+  createProviderLimiter,
   detectAvailableProviders,
   executeLocalCliPrompt,
   parseCliJsonResponse,
   resolveProvider,
+  runCliWithLimitFallback,
   runNerditCraftAudit,
   makeArticleVisuals,
   placeArticleVisualMd,
@@ -113,9 +115,23 @@ export async function runAllEnabledBrands({ apiUrl, token, fetch: f = fetch, wri
   }
   const saved = [];
   const failed = [];
+  // Activity log (owner ask, 2026-12-17): when the AI writer is called and how it ended. Best effort, no text sent.
+  const activity = (brandId, item) =>
+    call({ action: 'bridge-activity', brandId, items: [{ tool: 'ai_writer', purpose: 'article', at: new Date().toISOString(), ...item }] }).catch(
+      () => undefined,
+    );
   for (const brief of plan.json.briefs ?? []) {
     try {
-      const written = await writeArticle(brief);
+      const t0 = Date.now();
+      await activity(brief.brandId, { step: 'call' });
+      let written;
+      try {
+        written = await writeArticle(brief);
+      } catch (err) {
+        await activity(brief.brandId, { step: 'fail', ms: Date.now() - t0, error: String(err instanceof Error ? err.message : err).slice(0, 300) });
+        throw err;
+      }
+      await activity(brief.brandId, { step: 'return', ms: Date.now() - t0 });
       saveFiles(brief, written);
       const placed = await uploadAndPlaceVisuals(call, brief.brandId, plan.json.istDate || 'daily', written);
       const r = await call({
@@ -188,11 +204,21 @@ export async function runNightlyArticlesJob(options = {}) {
   const dateStamp = new Date().toISOString().slice(0, 10);
   const writtenFiles = [];
 
+  const limiter = createProviderLimiter();
+  const allowFallback = !options.provider && (!process.env.CLI_PROVIDER || process.env.CLI_PROVIDER === 'auto');
   for (let i = 0; i < briefs.length; i += 1) {
     const brief = briefs[i];
     const prompt = buildArticleDraftPrompt(brief);
-    const raw = await executeLocalCliPrompt(provider, prompt, 180_000);
-    const parsed = parseCliJsonResponse(raw);
+    const ran = await runCliWithLimitFallback({
+      provider,
+      availableProviders: available,
+      prompt,
+      timeoutMs: 180_000,
+      runCli: executeLocalCliPrompt,
+      limiter,
+      allowFallback,
+    });
+    const parsed = parseCliJsonResponse(ran.output);
     const markdown = String(parsed.markdown || '');
     const craft = await runNerditCraftAudit({ articleMarkdown: markdown });
 
@@ -204,7 +230,7 @@ export async function runNightlyArticlesJob(options = {}) {
 
     const record = {
       generatedAt: new Date().toISOString(),
-      provider,
+      provider: ran.provider,
       brandId: brief.brandId,
       title: brief.title,
       kind: brief.kind || 'buying guide',
@@ -231,23 +257,50 @@ export async function runAllEnabledFromCli(args) {
   const outDir = resolve(APP_ROOT, args.out || 'packs/nightly-articles');
   mkdirSync(outDir, { recursive: true });
   const dateStamp = new Date().toISOString().slice(0, 10);
+  const limiter = createProviderLimiter();
+  const allowFallback = !args.provider && (!process.env.CLI_PROVIDER || process.env.CLI_PROVIDER === 'auto');
   return runAllEnabledBrands({
     apiUrl: String(args['api-url'] || process.env.BRAND_STUDIO_API_URL || DEFAULT_BRAND_API),
     token: readWriterToken(),
     manual: Boolean(args.manual),
     writeArticle: async (brief) => {
-      const raw = await executeLocalCliPrompt(provider, buildArticleDraftPrompt(brief), 180_000);
-      const parsed = parseCliJsonResponse(raw);
+      const ran = await runCliWithLimitFallback({
+        provider,
+        availableProviders: available,
+        prompt: buildArticleDraftPrompt(brief),
+        timeoutMs: 180_000,
+        runCli: executeLocalCliPrompt,
+        limiter,
+        allowFallback,
+      });
+      const activeProvider = ran.provider;
+      const parsed = parseCliJsonResponse(ran.output);
       const markdown = String(parsed.markdown || '');
       const craft = await runNerditCraftAudit({ articleMarkdown: markdown });
       // Fix 53: the animated visuals, recorded on this PC (one retry through the illustrate prompt).
       const packDir = resolve(outDir, `${dateStamp}-${String(brief.brandId).replace(/[^a-z0-9-]+/gi, '-')}-visuals`);
-      const visuals = await makeArticleVisuals({ provider, body: brief, markdown, motions: parsed.motions, packDir });
+      const visuals = await makeArticleVisuals({
+        provider: activeProvider,
+        body: brief,
+        markdown,
+        motions: parsed.motions,
+        packDir,
+        runCli: (p, pr, t) =>
+          runCliWithLimitFallback({
+            provider: p,
+            availableProviders: available,
+            prompt: pr,
+            timeoutMs: t,
+            runCli: executeLocalCliPrompt,
+            limiter,
+            allowFallback,
+          }).then((r) => r.output),
+      });
       if (visuals.visualFiles.length < 2) {
         console.warn(`${brief.brandId}: ${visuals.visualFiles.length} animated visuals passed; "Make pictures" in the app adds them.`);
       }
       return {
-        provider,
+        provider: activeProvider,
         markdown,
         secondaryKeywords: Array.isArray(parsed.secondaryKeywords) ? parsed.secondaryKeywords : [],
         craft,

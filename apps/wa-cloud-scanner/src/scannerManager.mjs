@@ -11,6 +11,7 @@ import {
   isPnUser,
   jidNormalizedUser,
   makeWASocket,
+  proto,
 } from '@whiskeysockets/baileys';
 import { FieldValue } from 'firebase-admin/firestore';
 import { getDownloadURL, getStorage } from 'firebase-admin/storage';
@@ -327,47 +328,73 @@ export async function persistScannedMessageToBrand({
 
   // NEVER fetch/store messages, timestamps, or media for Personal contacts — store only number + name + label.
   if (effectiveLabel === 'personal') {
-    const personalStub = {
-      id: storedDocId,
-      brandId,
-      accountId: cleanAcc,
-      ...(accountLabel ? { accountLabel } : {}),
-      ...(accountPhone ? { accountPhone } : {}),
-      source: 'scanner',
-      phone: formattedPhone,
-      chatJid: chatJid || `${customerKey}@s.whatsapp.net`,
-      customerName: resolvedName,
-      ...(cleanPush && cleanPush !== formattedPhone && !cleanPush.startsWith('WhatsApp User ')
-        ? { pushName: cleanPush.slice(0, 100) }
-        : {}),
-      label: 'personal',
-      isSavedContact: Boolean(effectiveSavedName) || prev?.isSavedContact === true,
-      isSavedEnq: false,
-      customerType: 'personal',
-      updatedAt: new Date().toISOString(),
-    };
-    if (prev) {
-      if (prev.lastText !== undefined) personalStub.lastText = FieldValue.delete();
-      if (prev.lastMessageAt !== undefined) personalStub.lastMessageAt = FieldValue.delete();
-      if (prev.lastCustomerAt !== undefined) personalStub.lastCustomerAt = FieldValue.delete();
-      if (prev.lastStaffAt !== undefined) personalStub.lastStaffAt = FieldValue.delete();
-      if (prev.lastMessageBy !== undefined) personalStub.lastMessageBy = FieldValue.delete();
-      if (prev.followUpStep !== undefined) personalStub.followUpStep = FieldValue.delete();
-      if (prev.unread !== undefined) personalStub.unread = FieldValue.delete();
-      if (prev.stage !== undefined) personalStub.stage = FieldValue.delete();
-      if (prev.adTitle !== undefined) personalStub.adTitle = FieldValue.delete();
-      if (prev.matchedKeywords !== undefined) personalStub.matchedKeywords = FieldValue.delete();
+    const hasStaleFields = Boolean(
+      prev &&
+        (prev.lastText !== undefined ||
+          prev.lastMessageAt !== undefined ||
+          prev.lastCustomerAt !== undefined ||
+          prev.lastStaffAt !== undefined ||
+          prev.lastMessageBy !== undefined ||
+          prev.followUpStep !== undefined ||
+          prev.unread !== undefined ||
+          prev.stage !== undefined ||
+          prev.adTitle !== undefined ||
+          prev.matchedKeywords !== undefined),
+    );
+    const prevUpdatedMs = prev?.updatedAt ? Date.parse(String(prev.updatedAt)) : 0;
+    const recentlySyncedStub =
+      prev?.label === 'personal' &&
+      !hasStaleFields &&
+      prev.customerName === resolvedName &&
+      Number.isFinite(prevUpdatedMs) &&
+      Date.now() - prevUpdatedMs < 6 * 3600_000;
+    if (!recentlySyncedStub) {
+      const personalStub = {
+        id: storedDocId,
+        brandId,
+        accountId: cleanAcc,
+        ...(accountLabel ? { accountLabel } : {}),
+        ...(accountPhone ? { accountPhone } : {}),
+        source: 'scanner',
+        phone: formattedPhone,
+        chatJid: chatJid || `${customerKey}@s.whatsapp.net`,
+        customerName: resolvedName,
+        ...(cleanPush && cleanPush !== formattedPhone && !cleanPush.startsWith('WhatsApp User ')
+          ? { pushName: cleanPush.slice(0, 100) }
+          : {}),
+        label: 'personal',
+        isSavedContact: Boolean(effectiveSavedName) || prev?.isSavedContact === true,
+        isSavedEnq: false,
+        customerType: 'personal',
+        updatedAt: new Date().toISOString(),
+      };
+      if (prev) {
+        if (prev.lastText !== undefined) personalStub.lastText = FieldValue.delete();
+        if (prev.lastMessageAt !== undefined) personalStub.lastMessageAt = FieldValue.delete();
+        if (prev.lastCustomerAt !== undefined) personalStub.lastCustomerAt = FieldValue.delete();
+        if (prev.lastStaffAt !== undefined) personalStub.lastStaffAt = FieldValue.delete();
+        if (prev.lastMessageBy !== undefined) personalStub.lastMessageBy = FieldValue.delete();
+        if (prev.followUpStep !== undefined) personalStub.followUpStep = FieldValue.delete();
+        if (prev.unread !== undefined) personalStub.unread = FieldValue.delete();
+        if (prev.stage !== undefined) personalStub.stage = FieldValue.delete();
+        if (prev.adTitle !== undefined) personalStub.adTitle = FieldValue.delete();
+        if (prev.matchedKeywords !== undefined) personalStub.matchedKeywords = FieldValue.delete();
+      }
+      await chatRef.set(personalStub, { merge: true });
     }
-    await chatRef.set(personalStub, { merge: true });
     return { stored: false, storedContactOnly: true, reason: 'personal', label: 'personal', phone: digits || customerKey, docId: storedDocId };
   }
 
   const msgRef = chatRef.collection('messages').doc(String(msgId || `wa-${Date.now()}`));
-  const existingMsgSnap = await msgRef.get();
-  const msgExists = existingMsgSnap.exists;
+  // Skip message read when the chat doc itself is brand-new (saves 1 Firestore read per new chat).
+  const existingMsgSnap = prev ? await msgRef.get() : null;
+  const msgExists = Boolean(existingMsgSnap?.exists);
   const existingMediaUrl = msgExists ? String(existingMsgSnap.data()?.mediaUrl || '') : '';
   const prevLatest = prev?.lastMessageAt ? String(prev.lastMessageAt) : '';
   const isNewer = !prevLatest || tsIso >= prevLatest;
+  if (msgExists && prevLatest && tsIso < prevLatest && (!mediaUrl || existingMediaUrl)) {
+    return { stored: false, reason: 'duplicate', label: effectiveLabel, phone: digits || customerKey, docId: storedDocId };
+  }
 
   const isSavedEnq = check.label === 'student' ? false : check.label === 'enquiry' || Boolean(prev?.isSavedEnq);
   const curStaffReplies = Number(prev?.staffReplyCount || 0) + (!msgExists && fromMe ? 1 : 0);
@@ -519,11 +546,14 @@ class BrandScannerSession {
     this.chatAnchors = new Map();
     this.filterCfg = undefined;
     this.messagesPerChat = 10;
-    this.maxChatsPerSync = 250;
+    this.maxChatsPerSync = 150;
     this.includeMedia = false;
     this.syncedCount = 0;
     this.syncedChatsSet = new Set();
+    this.personalJidsSeen = new Set();
     this.lastFilterRefreshAt = 0;
+    this.lastFullBackfillAt = 0;
+    this.backfillTimer = null;
     this.lastSessionWriteAt = 0;
     this.lastEventAt = 0;
     this.credsSaveQueue = Promise.resolve();
@@ -609,6 +639,9 @@ class BrandScannerSession {
   }
 
   async backfillChatNamesFromMap(jids = null) {
+    if (!jids) {
+      this.lastFullBackfillAt = Date.now();
+    }
     return backfillBrandChatNames({
       db: this.db,
       brandId: this.brandId,
@@ -619,6 +652,17 @@ class BrandScannerSession {
       filterCfg: this.filterCfg,
       targetJids: jids,
     });
+  }
+
+  /** Debounces full-collection backfills across rapid contact/chat burst events (free-tier read guard). */
+  scheduleFullBackfill() {
+    if (Date.now() - this.lastFullBackfillAt < 60_000) return;
+    if (this.backfillTimer) return;
+    this.backfillTimer = setTimeout(() => {
+      this.backfillTimer = null;
+      if (Date.now() - this.lastFullBackfillAt < 60_000) return;
+      void this.backfillChatNamesFromMap(null).catch(() => {});
+    }, 4000);
   }
 
   async refreshBrandFilter(force = false) {
@@ -1012,11 +1056,20 @@ class BrandScannerSession {
       auth: state,
       logger: this.logger,
       browser: Browsers.ubuntu('Chrome'),
-      syncFullHistory: true,
+      syncFullHistory: false,
       markOnlineOnConnect: false,
       connectTimeoutMs: 60_000,
       defaultQueryTimeoutMs: 60_000,
-      shouldSyncHistoryMessage: () => true,
+      shouldSyncHistoryMessage: (msg) => {
+        const t = msg?.syncType;
+        return (
+          t === proto.HistorySync.HistorySyncType.INITIAL_BOOTSTRAP ||
+          t === proto.HistorySync.HistorySyncType.RECENT ||
+          t === proto.HistorySync.HistorySyncType.PUSH_NAME ||
+          t === proto.HistorySync.HistorySyncType.ON_DEMAND ||
+          t === proto.HistorySync.HistorySyncType.RECENT_CONVERSATIONS_ON_DEMAND
+        );
+      },
       getMessage: async () => undefined,
     });
     this.sock = sock;
@@ -1041,8 +1094,10 @@ class BrandScannerSession {
         this.absorbContact(c);
         if (c?.id) updated.push(c.id);
       }
-      if (updated.length > 0) {
-        void this.backfillChatNamesFromMap(updated.length <= 40 ? updated : null).catch(() => {});
+      if (updated.length > 0 && updated.length <= 40) {
+        void this.backfillChatNamesFromMap(updated).catch(() => {});
+      } else if (updated.length > 40) {
+        this.scheduleFullBackfill();
       }
     });
 
@@ -1053,8 +1108,10 @@ class BrandScannerSession {
         this.absorbContact(c);
         if (c?.id) updated.push(c.id);
       }
-      if (updated.length > 0) {
-        void this.backfillChatNamesFromMap(updated.length <= 40 ? updated : null).catch(() => {});
+      if (updated.length > 0 && updated.length <= 40) {
+        void this.backfillChatNamesFromMap(updated).catch(() => {});
+      } else if (updated.length > 40) {
+        this.scheduleFullBackfill();
       }
     });
 
@@ -1065,8 +1122,10 @@ class BrandScannerSession {
         this.absorbChat(c);
         if (c?.id) updated.push(c.id);
       }
-      if (updated.length > 0) {
-        void this.backfillChatNamesFromMap(updated.length <= 40 ? updated : null).catch(() => {});
+      if (updated.length > 0 && updated.length <= 40) {
+        void this.backfillChatNamesFromMap(updated).catch(() => {});
+      } else if (updated.length > 40) {
+        this.scheduleFullBackfill();
       }
     });
 
@@ -1093,9 +1152,9 @@ class BrandScannerSession {
       }
       await this.refreshBrandFilter().catch(() => {});
 
-      // Respect brand config `messagesPerChat` (1 | 5 | 10 | 20) & `maxChatsPerSync` safely in 1Gi RAM.
+      // Respect brand config `messagesPerChat` (1 | 5 | 10 | 20) & `maxChatsPerSync` safely within Firestore free tier.
       const perChatLimit = [1, 5, 10, 20].includes(Number(this.messagesPerChat)) ? Number(this.messagesPerChat) : 10;
-      const totalBatchLimit = Math.min(5000, Math.max(250, (this.maxChatsPerSync || 250) * perChatLimit));
+      const totalBatchLimit = Math.min(1000, Math.max(100, (this.maxChatsPerSync || 150) * perChatLimit));
       const sortedMsgs = [...(messages || [])].sort(
         (a, b) => Number(b?.messageTimestamp || 0) - Number(a?.messageTimestamp || 0),
       );
@@ -1105,7 +1164,7 @@ class BrandScannerSession {
 
       for (const m of sortedMsgs) {
         const rk = String(m?.key?.remoteJid || '');
-        if (!rk || skipJid(rk) || isJidGroup(rk)) continue;
+        if (!rk || skipJid(rk) || isJidGroup(rk) || this.personalJidsSeen.has(rk)) continue;
         const cCount = perChatCounts.get(rk) || 0;
         if (cCount >= perChatLimit) continue;
         if (stored >= totalBatchLimit) break;
@@ -1115,23 +1174,35 @@ class BrandScannerSession {
           perChatCounts.set(rk, cCount + 1);
           stored += 1;
         } else if (r?.reason === 'personal' || r?.reason === 'blocked') {
+          this.personalJidsSeen.add(rk);
           perChatCounts.set(rk, perChatLimit);
           filteredPersonal += 1;
         }
       }
 
-      for (const c of (chats || []).slice(0, this.maxChatsPerSync || 250)) {
+      for (const c of (chats || []).slice(0, this.maxChatsPerSync || 150)) {
         if (!Array.isArray(c?.messages)) continue;
         for (const entry of c.messages.slice(-perChatLimit)) {
+          if (stored >= totalBatchLimit) break;
           const inner = entry?.message || entry;
-          if (inner?.key) {
-            const r = await this.ingestBaileysMessage(inner).catch(() => ({ stored: false }));
-            if (r?.stored) stored += 1;
+          const rk = String(inner?.key?.remoteJid || '');
+          if (!rk || skipJid(rk) || isJidGroup(rk) || this.personalJidsSeen.has(rk)) continue;
+          const cCount = perChatCounts.get(rk) || 0;
+          if (cCount >= perChatLimit) continue;
+          const r = await this.ingestBaileysMessage(inner).catch(() => ({ stored: false }));
+          if (r?.stored) {
+            perChatCounts.set(rk, cCount + 1);
+            stored += 1;
+          } else if (r?.reason === 'personal' || r?.reason === 'blocked') {
+            this.personalJidsSeen.add(rk);
+            perChatCounts.set(rk, perChatLimit);
           }
         }
       }
 
-      const backfilled = await this.backfillChatNamesFromMap().catch(() => 0);
+      const backfilled = Date.now() - this.lastFullBackfillAt >= 60_000
+        ? await this.backfillChatNamesFromMap().catch(() => 0)
+        : 0;
       console.log(
         `[wa-cloud-scanner:${this.brandId}:${this.accountId}] history contacts=${contacts?.length || 0} saved=${this.savedNames.size} display=${this.displayNames.size} chats=${chats?.length || 0} msgs=${messages?.length || 0} perChat=${perChatLimit} stored=${stored} filtered=${filteredPersonal} backfilled=${backfilled}`,
       );

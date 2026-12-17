@@ -26,6 +26,7 @@ import {
   MessageCircle,
   RefreshCw,
   RotateCcw,
+  ScrollText,
   ShoppingBag,
   Sparkles,
   Table2,
@@ -37,6 +38,7 @@ import {
 import AutoGenerateModal from '../components/AutoGenerateModal';
 import WhatsAppSettingsPanel from '../components/WhatsAppSettingsPanel';
 import ServerUsagePanel from '../components/ServerUsagePanel';
+import ActivityLogPanel from '../components/ActivityLogPanel';
 import { BrandAvatar } from '../components/ui/BrandAvatar';
 import { InfoTip } from '../components/ui/InfoTip';
 import { Field } from '../components/ui/StudioControls';
@@ -308,7 +310,7 @@ export default function SettingsPage() {
     setSettingsErr('');
   }, [brand?.id]);
 
-  const [openAdvancedCard, setOpenAdvancedCard] = useState<'google' | 'analytics' | 'shopify' | 'system' | 'usage' | null>(null);
+  const [openAdvancedCard, setOpenAdvancedCard] = useState<'google' | 'analytics' | 'shopify' | 'system' | 'usage' | 'activity' | null>(null);
 
   type TopSettingsTab = 'accounts' | 'rules' | 'emails' | 'advanced';
   const topTabFromSection = (sec: SettingsSection): TopSettingsTab => {
@@ -368,7 +370,7 @@ export default function SettingsPage() {
     : allowedTopTabs[0]?.id ?? 'accounts';
 
   const currentSection: SettingsSection =
-    settingsSection === 'google' || settingsSection === 'analytics' || settingsSection === 'shopify' || settingsSection === 'system' || settingsSection === 'usage'
+    settingsSection === 'google' || settingsSection === 'analytics' || settingsSection === 'shopify' || settingsSection === 'system' || settingsSection === 'usage' || settingsSection === 'activity'
       ? settingsSection
       : resolvedTopTab === 'accounts'
         ? settingsSection === 'website' || settingsSection === 'whatsapp'
@@ -383,7 +385,7 @@ export default function SettingsPage() {
               : 'advanced';
 
   const activeIntegrationCard =
-    settingsSection === 'google' || settingsSection === 'analytics' || settingsSection === 'shopify' || settingsSection === 'system' || settingsSection === 'usage'
+    settingsSection === 'google' || settingsSection === 'analytics' || settingsSection === 'shopify' || settingsSection === 'system' || settingsSection === 'usage' || settingsSection === 'activity'
       ? settingsSection
       : openAdvancedCard;
 
@@ -698,6 +700,13 @@ export default function SettingsPage() {
                   label: 'Server usage',
                   desc: 'Free limits & alerts',
                   icon: Gauge,
+                  visible: canManageUsers,
+                },
+                {
+                  id: 'activity' as const,
+                  label: 'Activity log',
+                  desc: 'Who did what, and when',
+                  icon: ScrollText,
                   visible: canManageUsers,
                 },
                 {
@@ -2131,6 +2140,7 @@ export default function SettingsPage() {
 
       {/* Server usage & free limits (inside Tab 4, Admins only) */}
       {resolvedTopTab === 'advanced' && activeIntegrationCard === 'usage' && canManageUsers && <ServerUsagePanel />}
+      {resolvedTopTab === 'advanced' && activeIntegrationCard === 'activity' && canManageUsers && <ActivityLogPanel />}
 
       {/* System (inside Tab 4 Optional Integrations) */}
       {resolvedTopTab === 'advanced' && activeIntegrationCard === 'system' && (

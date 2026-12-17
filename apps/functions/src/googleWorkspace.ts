@@ -863,11 +863,19 @@ function cleanHashtagTag(raw: string): string {
   return cleaned ? `#${cleaned.slice(0, 28)}` : '';
 }
 
-export function defaultPlatformsForFormat(brand: BrandProfile, format: SocialFormat): SocialPlatform[] {
+export function defaultPlatformsForFormat(
+  brand: BrandProfile,
+  format: SocialFormat,
+  connectedPlatforms?: ReadonlySet<SocialPlatform> | readonly SocialPlatform[],
+): SocialPlatform[] {
   const enabled = (p: SocialPlatform) => brand.creative.rulebook.platforms?.[p]?.enabled !== false;
+  const connected = new Set(connectedPlatforms ?? []);
   const preferred: SocialPlatform[] =
     format === 'reel' || format === 'story' ? ['instagram', 'facebook'] : ['instagram', 'facebook', 'linkedin'];
   const filtered = preferred.filter((p) => enabled(p) && (format === 'feed' || format === 'carousel' || p !== 'linkedin'));
+  if (format !== 'reel' && enabled('google_business') && connected.has('google_business')) {
+    filtered.push('google_business');
+  }
   return filtered.length > 0 ? filtered : ['instagram'];
 }
 
@@ -878,6 +886,7 @@ export interface AutoGenerationInput {
   postCount: number;
   includeArticle: boolean;
   createdBy: string;
+  connectedPlatforms?: readonly SocialPlatform[];
   driveFiles?: readonly DriveFileInfo[];
   sheetBriefs?: readonly SheetBriefRow[];
   geminiApiKey?: string;
@@ -1037,7 +1046,7 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
     const format: SocialFormat =
       aiPost?.format && ['feed', 'carousel', 'reel', 'story'].includes(aiPost.format) ? aiPost.format : seed.format;
     const title = sanitizeBannedText((aiPost?.title || seed.title).trim(), input.brand.creative.bannedPhrases);
-    const platforms = defaultPlatformsForFormat(input.brand, format);
+    const platforms = defaultPlatformsForFormat(input.brand, format, input.connectedPlatforms);
     const manualRoute = shouldRouteToManualQueue({ format, requiresManualPost: false }, input.brand);
     const musicCue =
       (aiPost?.manualMusicCue || seed.audioCue || '').trim() ||
@@ -1051,6 +1060,7 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
     const instagramCaption = sanitizeBannedText(aiPost?.instagramCaption || fallbackIg, input.brand.creative.bannedPhrases);
     const facebookText = sanitizeBannedText(aiPost?.facebookText || fallbackFb, input.brand.creative.bannedPhrases);
     const linkedinText = sanitizeBannedText(aiPost?.linkedinText || fallbackLi, input.brand.creative.bannedPhrases);
+    const googleBusinessText = platforms.includes('google_business') ? facebookText.slice(0, 1500) : undefined;
 
     // Path A (Fix 1): Never create a finished SocialPost without real publishable media (Drive viewer links don't work on IG/FB).
     if (!hasPublishableSocialMedia(seed.mediaUrl)) {
@@ -1089,6 +1099,7 @@ export async function generateAutomatedCampaignContent(input: AutoGenerationInpu
       instagramCaption,
       facebookText,
       linkedinText,
+      ...(googleBusinessText ? { googleBusinessText } : {}),
       mediaUrls: [seed.mediaUrl],
       ...(seed.driveFile ? { driveFileId: seed.driveFile.id, driveWebViewLink: seed.driveFile.webViewLink } : {}),
       ...(seed.scheduledAt ? { scheduledAt: seed.scheduledAt } : {}),
@@ -1308,6 +1319,7 @@ export async function buildDailyScheduledPost(
     createdBy?: string;
     nowIso?: string;
     mediaUrl?: string;
+    connectedPlatforms?: readonly SocialPlatform[];
     fetch?: FetchLike;
     existingDesignRequests?: readonly Pick<DesignRequest, 'topic' | 'targetKeyword' | 'newsSourceUrl'>[];
   } = {},
@@ -1366,6 +1378,7 @@ export async function buildDailyScheduledPost(
         source: 'daily_post',
         scheduledAt,
         createdBy: options.createdBy || 'scheduler-daily-post',
+    ...(options.connectedPlatforms ? { connectedPlatforms: options.connectedPlatforms } : {}),
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -1378,6 +1391,7 @@ export async function buildDailyScheduledPost(
     postCount: 1,
     includeArticle: false,
     createdBy: options.createdBy || 'scheduler-daily-post',
+    ...(options.connectedPlatforms ? { connectedPlatforms: options.connectedPlatforms } : {}),
     ...(cleanMedia
       ? {
           sheetBriefs: [

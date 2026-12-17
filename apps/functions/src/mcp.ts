@@ -21,6 +21,7 @@ import {
   timingSafeTokenEqual,
   type WhatsAppSecretDoc,
 } from './whatsapp';
+import { getBrandAnalyticsDigest } from './analyticsDigest';
 
 const db = () => getFirestore();
 
@@ -170,6 +171,35 @@ export const BRAND_STUDIO_MCP_TOOLS: readonly McpToolDefinition[] = [
         brandId: { type: 'string' },
         status: { type: 'string', enum: ['new', 'contacted', 'converted'] },
         limit: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'brand_analytics_digest',
+    description:
+      'READ-ONLY ANALYTICAL REPORT DIGEST (no PII, no live external API calls): returns period-over-period KPI deltas, monthly package quota, audience/hook/timing learnings (learnReport, askSignals, audience), paid ads + wasted-spend cuts (paidSnapshot), website tracking audit grade (trackingAudit), AI referrer funnel, and multi-month snapshots. Use section="overview" (default) or audience_creative | paid_tracking | funnel_trends | all.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        brandId: { type: 'string', description: 'Optional; must match your token brand scope.' },
+        period_days: {
+          type: 'number',
+          enum: [7, 30, 90],
+          description: 'Rolling comparison window in days (7, 30, or 90; default 30).',
+        },
+        months_back: {
+          type: 'number',
+          description: 'Number of recent monthly reportSnapshots to include in funnel_trends/all (1-6, default 3).',
+        },
+        section: {
+          type: 'string',
+          enum: ['overview', 'audience_creative', 'paid_tracking', 'funnel_trends', 'all'],
+          description: 'Which report section to return (default "overview" to save tokens).',
+        },
+        refresh: {
+          type: 'boolean',
+          description: 'Rebuild the Firestore-backed mcpDigest window cache from stored brand records (default false).',
+        },
       },
     },
   },
@@ -575,19 +605,34 @@ export async function executeBrandMcpTool(
     return { brandId: brand.id, count: rows.length, enquiries: rows };
   }
 
+  if (name === 'brand_analytics_digest') {
+    const periodRaw = Number(args.period_days ?? args.periodDays);
+    return getBrandAnalyticsDigest(brand, {
+      periodDays: periodRaw === 7 ? 7 : periodRaw === 90 ? 90 : 30,
+      monthsBack: Number(args.months_back ?? args.monthsBack ?? 3),
+      section: typeof args.section === 'string' ? args.section : 'overview',
+      refresh: args.refresh === true,
+    });
+  }
+
   throw new Error(`Unknown MCP tool "${name}".`);
 }
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2025-06-18', '2025-03-26', '2024-11-05']);
 
 /** Handles Cloud MCP requests (Streamable HTTP + JSON-RPC 2.0) compatible with Claude, Gemini, Codex, and Brand Studio. */
+/** What the activity log keeps about an MCP call (2026-12-17): never the key or the tool's text. */
+export type BrandMcpAudit =
+  | { kind: 'key_rejected'; hadKey: boolean }
+  | { kind: 'tool_call'; brandId: string; tool: string; ok: boolean; error?: string; sendNow?: boolean };
+
 export async function handleBrandMcpRequest(req: {
   method: string;
   path?: string;
   query?: Record<string, unknown>;
   headers?: Record<string, unknown>;
   body?: unknown;
-}): Promise<{ status: number; headers?: Record<string, string>; body?: unknown; ssePayload?: string }> {
+}): Promise<{ status: number; headers?: Record<string, string>; body?: unknown; ssePayload?: string; audit?: BrandMcpAudit }> {
   const pathStr = String(req.path || '');
   if (pathStr.includes('/.well-known/') || pathStr.startsWith('/.well-known')) {
     return { status: 404, body: { error: 'OAuth discovery not used; pass your brand token via Bearer header or /api/mcp/<token>.' } };
@@ -632,6 +677,7 @@ export async function handleBrandMcpRequest(req: {
   const resolved = await resolveBrandMcpToken(token);
   if (!resolved) {
     return {
+      audit: { kind: 'key_rejected', hadKey: Boolean(token) },
       status: 401,
       body: {
         jsonrpc: '2.0',
@@ -702,14 +748,25 @@ export async function handleBrandMcpRequest(req: {
     if (rpc.method === 'tools/call') {
       const toolName = String(rpc.params?.name || '');
       const toolArgs = (rpc.params?.arguments ?? {}) as Record<string, unknown>;
-      const data = await executeBrandMcpTool(brand, toolName, toolArgs);
-      return formatOut({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          content: [{ type: 'text', text: JSON.stringify(data) }],
-        },
-      });
+      let data: unknown;
+      try {
+        data = await executeBrandMcpTool(brand, toolName, toolArgs);
+      } catch (err) {
+        return {
+          ...formatOut({ jsonrpc: '2.0', id, error: { code: -32000, message: err instanceof Error ? err.message : 'MCP execution error.' } }),
+          audit: { kind: 'tool_call', brandId: brand.id, tool: toolName, ok: false, error: err instanceof Error ? err.message : 'MCP execution error.', sendNow: toolArgs.sendNow === true },
+        };
+      }
+      return {
+        ...formatOut({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(data) }],
+          },
+        }),
+        audit: { kind: 'tool_call', brandId: brand.id, tool: toolName, ok: true, sendNow: toolArgs.sendNow === true },
+      };
     }
 
     if (rpc.method === 'resources/list') {
@@ -723,6 +780,11 @@ export async function handleBrandMcpRequest(req: {
               name: `${brand.name} WhatsApp Follow-Up Report`,
               mimeType: 'application/json',
             },
+            {
+              uri: `brand://${brand.id}/analytics/digest`,
+              name: `${brand.name} Analytics Digest`,
+              mimeType: 'application/json',
+            },
           ],
         },
       });
@@ -730,17 +792,27 @@ export async function handleBrandMcpRequest(req: {
 
     if (rpc.method === 'resources/read') {
       const uri = String(rpc.params?.uri || '');
-      if (uri !== `brand://${brand.id}/whatsapp/followup-report`) {
-        throw new Error(`Resource "${uri}" is not accessible under brand "${brand.id}".`);
+      if (uri === `brand://${brand.id}/whatsapp/followup-report`) {
+        const data = await executeBrandMcpTool(brand, 'whatsapp_get_followup_report', {});
+        return formatOut({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }],
+          },
+        });
       }
-      const data = await executeBrandMcpTool(brand, 'whatsapp_get_followup_report', {});
-      return formatOut({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }],
-        },
-      });
+      if (uri === `brand://${brand.id}/analytics/digest`) {
+        const data = await executeBrandMcpTool(brand, 'brand_analytics_digest', { section: 'all' });
+        return formatOut({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }],
+          },
+        });
+      }
+      throw new Error(`Resource "${uri}" is not accessible under brand "${brand.id}".`);
     }
 
     return formatOut({

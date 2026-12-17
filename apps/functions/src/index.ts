@@ -52,8 +52,15 @@ import {
   type UsageAlertRecipient,
   type UsageAlertState,
   type UsageMetricStatus,
+  bridgeActivityDraft,
+  cleanBridgeActivity,
+  istDayKey,
+  usageHistoryDue,
+  type UsageDayRecord,
+  type UsageRollupRecord,
 } from '@brand-studio/shared';
-import { runUsageCheck, usageCheckDue, type UsageReport } from './usageMonitor';
+import { runUsageCheck, runUsageHistory, usageCheckDue, type UsageReport } from './usageMonitor';
+import { allowNoisy, bumpSecurityCounter, handleSignInAuditAction, requestMeta, sendSecurityAlert, setSecurityAlertSender, withAudit, writeAudit } from './audit';
 import {
   backupPostsMediaToDrive,
   buildDailyScheduledPost,
@@ -103,7 +110,8 @@ import {
 } from './articleLive';
 import { HttpError, requireAction, verifyBearerToken } from './auth';
 import { handleWhatsAppBrandAction, handleWhatsAppWebhookRequest } from './whatsapp';
-import { handleBrandMcpRequest } from './mcp';
+import { handleBrandMcpRequest, type BrandMcpAudit } from './mcp';
+import { rebuildAndSaveMcpDigest } from './analyticsDigest';
 import {
   claimPcJob,
   cleanHeartbeat,
@@ -358,7 +366,7 @@ async function syncPublicBioDoc(brandId: string): Promise<{ slug: string; publis
 }
 
 /** Brand CRUD + creative rulebook endpoint (multi-tenant by brandId). */
-export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSeconds: 300, memory: '512MiB' }, async (req, res) => {
+export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSeconds: 300, memory: '512MiB' }, withAudit('brandApi', async (req, res) => {
   try {
     if (req.method === 'POST' && req.body?.action === 'create') {
       await requireAction(req.headers.authorization, 'create_brand');
@@ -394,6 +402,23 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       if (!pcKeyAllowed(pcAction)) throw new HttpError(403, 'The PC key may not do this.');
       const nowIso = new Date().toISOString();
       const today = istDayAndTime(nowIso)?.dateKey || nowIso.slice(0, 10);
+
+      if (pcAction === 'bridge-activity') {
+        // Activity log (2026-12-17): the PC reports Canva and AI tool calls, returns and failures.
+        const items = cleanBridgeActivity(req.body?.items);
+        const brandId = /^[A-Za-z0-9_-]{1,120}$/.test(String(req.body?.brandId || '')) ? String(req.body.brandId) : undefined;
+        const meta = requestMeta(req.headers, req.ip);
+        await Promise.all(
+          items.map((it) => {
+            // The PC's own time is kept only when it is from the last day, so a stolen key cannot backdate entries.
+            const pcAt = it.at ? Date.parse(it.at) : NaN;
+            const useAt = Number.isFinite(pcAt) && pcAt <= Date.now() + 60_000 && pcAt >= Date.now() - 24 * 3600_000;
+            return writeAudit(bridgeActivityDraft(it, brandId), { actorKind: 'pc_bridge', actorLabel: 'The PC' }, meta, 'pc', useAt ? { now: new Date(pcAt) } : {});
+          }),
+        );
+        res.status(200).json({ ok: true, saved: items.length });
+        return;
+      }
 
       if (pcAction === 'bridge-heartbeat') {
         // Fix 53 part 6: the PC-on signal, every 5 minutes. Online = seenAt under 10 minutes old.
@@ -588,15 +613,22 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
         const saved = await db().runTransaction(async (tx) => {
           const snap = await tx.get(drRef);
           const dr = snap.exists ? ({ ...(snap.data() as Omit<HeldRequest, 'id'>), id: snap.id } as HeldRequest) : null;
-          const brandSnap = dr ? await tx.get(db().doc(`brands/${dr.brandId}`)) : null;
-          const takenSnap = dr
-            ? await tx.get(db().collection('socialPosts').where('brandId', '==', dr.brandId).where('scheduledAt', '>=', nowIso).limit(60))
-            : null;
+          const [brandSnap, takenSnap, gbpSnap] = dr
+            ? await Promise.all([
+                tx.get(db().doc(`brands/${dr.brandId}`)),
+                tx.get(db().collection('socialPosts').where('brandId', '==', dr.brandId).where('scheduledAt', '>=', nowIso).limit(60)),
+                tx.get(db().doc(`brands/${dr.brandId}/socialSecrets/google_business`)),
+              ])
+            : [null, null, null];
           const brand = { ...(brandSnap?.data() as BrandProfile | undefined), id: String(dr?.brandId || '') } as BrandProfile;
           const takenIsos = (takenSnap?.docs ?? []).filter((d) => d.id !== dr?.postId).map((d) => String(d.data().scheduledAt || ''));
+          const connectedPlatforms: SocialPlatform[] =
+            gbpSnap?.exists && (gbpSnap.data() as { accessToken?: string } | undefined)?.accessToken
+              ? ['google_business']
+              : [];
           let plan: SavePostPlan | undefined;
           try {
-            plan = planSavePost(req.body ?? {}, dr, { bucket, brand, nowIso, takenIsos });
+            plan = planSavePost(req.body ?? {}, dr, { bucket, brand, nowIso, takenIsos, connectedPlatforms });
           } catch (err) {
             asHttp(err);
           }
@@ -612,6 +644,10 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
             const postRef = db().collection('socialPosts').doc();
             tx.set(postRef, plan.post);
             postId = postRef.id;
+            for (const companion of plan.companionPosts ?? []) {
+              const compRef = db().collection('socialPosts').doc();
+              tx.set(compRef, companion);
+            }
           }
           tx.update(drRef, { status: 'completed', postId, updatedAt: nowIso });
           return postId;
@@ -1357,12 +1393,13 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
 
     if (req.body?.action === 'generate-daily-post') {
       const { user } = await requireAction(req.headers.authorization, 'propose_draft', brandId);
-      const [brandSnap, postsSnap, dReqsSnap, wsSecret, nvidiaApiKey] = await Promise.all([
+      const [brandSnap, postsSnap, dReqsSnap, wsSecret, nvidiaApiKey, connectedPlatforms] = await Promise.all([
         db().doc(`brands/${brandId}`).get(),
         db().collection('socialPosts').where('brandId', '==', brandId).get(),
         db().collection('designRequests').where('brandId', '==', brandId).get(),
         loadGoogleWorkspaceSecret(brandId),
         loadNvidiaApiKey(),
+        loadConnectedGbpPlatforms(brandId),
       ]);
       if (!brandSnap.exists) throw new HttpError(404, 'Brand not found.');
       const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
@@ -1372,6 +1409,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
         geminiApiKey: wsSecret?.geminiApiKey,
         nvidiaApiKey: nvidiaApiKey ?? undefined,
         createdBy: user.uid,
+        connectedPlatforms,
         existingDesignRequests,
       });
       if (built.post) {
@@ -1525,12 +1563,12 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
   } catch (err) {
     sendError(res, err);
   }
-});
+}));
 
 /** Per-brand social connection, manager approval, and poster manual-queue completion API. */
 export const socialApi = onRequest(
   { cors: true, invoker: 'public', timeoutSeconds: 540, memory: '1GiB' },
-  async (req, res) => {
+  withAudit('socialApi', async (req, res) => {
   try {
     const brandId = String(req.body?.brandId || '');
     const action = String(req.body?.action || '');
@@ -1691,7 +1729,7 @@ export const socialApi = onRequest(
   } catch (err) {
     sendError(res, err);
   }
-},
+}),
 );
 
 /**
@@ -2124,15 +2162,17 @@ export const runScheduledSocialPosts = onSchedule(
                   istDayAndTime(String(d.data()?.createdAt || ''))?.dateKey === istDateKey,
               );
             if (!alreadyToday) {
-              const [wsSec, nvidiaApiKey] = await Promise.all([
+              const [wsSec, nvidiaApiKey, connectedPlatforms] = await Promise.all([
                 loadGoogleWorkspaceSecret(b.id),
                 loadNvidiaApiKey(),
+                loadConnectedGbpPlatforms(b.id),
               ]);
               const existingDesignRequests = dSnap.docs.map((d) => d.data() as Pick<DesignRequest, 'topic' | 'targetKeyword' | 'newsSourceUrl'>);
               const built = await buildDailyScheduledPost(b, existingPosts, {
                 geminiApiKey: wsSec?.geminiApiKey,
                 nvidiaApiKey: nvidiaApiKey ?? undefined,
                 istDateKey,
+                connectedPlatforms,
                 existingDesignRequests,
               });
               if (built.post) await db().doc(`socialPosts/${built.post.id}`).set(built.post);
@@ -2289,6 +2329,21 @@ export const runScheduledSocialPosts = onSchedule(
       } catch (err) {
         console.warn('Usage check failed:', err instanceof Error ? err.message : err);
       }
+      // Daily server use record (2026-12-17): once a day after 1 AM IST, a few more Monitoring reads.
+      try {
+        const historyMarker = db().doc('platformUsage/history');
+        const due = await db().runTransaction(async (tx) => {
+          const snap = await tx.get(historyMarker);
+          const last = snap.exists ? String(snap.data()?.lastRunDay || '') : '';
+          if (!usageHistoryDue(last || undefined, new Date())) return false;
+          tx.set(historyMarker, { lastRunDay: istDayKey(new Date()), lastRunAt: new Date().toISOString() }, { merge: true });
+          return true;
+        });
+        if (due) await runLiveUsageHistory();
+      } catch (err) {
+        console.warn('Usage history failed:', err instanceof Error ? err.message : err);
+        await db().doc('platformUsage/history').set({ lastError: err instanceof Error ? err.message.slice(0, 200) : 'failed' }, { merge: true }).catch(() => undefined);
+      }
     }
 
     // 4. Post history (Part G, Task 17): every past post and its stats, one page per platform per brand per run,
@@ -2325,6 +2380,11 @@ export const runScheduledSocialPosts = onSchedule(
         if (Date.now() >= startMs + SCHEDULER_BUDGET_MS - 60_000) break;
         try {
           await runAudienceLearningStep(bd.id, String(bd.data().name || ''), new Date().toISOString(), startMs + SCHEDULER_BUDGET_MS - 60_000, loadSecretOnce);
+          const digestSnap = await db().doc(`brands/${bd.id}/analyticsReports/mcpDigest`).get();
+          const prevGen = digestSnap.exists ? Date.parse(String(digestSnap.data()?.generatedAt || '')) : 0;
+          if (!Number.isFinite(prevGen) || Date.now() - prevGen >= 86_400_000) {
+            await rebuildAndSaveMcpDigest({ id: bd.id, ...(bd.data() as Omit<BrandProfile, 'id'>) });
+          }
         } catch (err) {
           console.warn(`Audience learning step failed for ${bd.id}:`, err instanceof Error ? err.message : err);
         }
@@ -2508,7 +2568,7 @@ export const shopifyWebhook = onRequest({ invoker: 'public' }, async (req, res) 
 });
 
 /** Official Meta WhatsApp Cloud API webhook (GET challenge verify + POST inbound messages & auto-chatbot). */
-export const whatsappWebhook = onRequest({ invoker: 'public' }, async (req, res) => {
+export const whatsappWebhook = onRequest({ invoker: 'public' }, withAudit('whatsappWebhook', async (req, res) => {
   try {
     const out = await handleWhatsAppWebhookRequest({
       method: req.method,
@@ -2525,7 +2585,7 @@ export const whatsappWebhook = onRequest({ invoker: 'public' }, async (req, res)
   } catch (err) {
     sendError(res, err);
   }
-});
+}));
 
 /** Cloud Brand Studio MCP Server (`https://fv-brand-studio.web.app/api/mcp`) for Claude, Gemini, Codex & Brand Studio. */
 export const brandMcp = onRequest({ cors: true, invoker: 'public' }, async (req, res) => {
@@ -2541,6 +2601,7 @@ export const brandMcp = onRequest({ cors: true, invoker: 'public' }, async (req,
       headers: (req.headers ?? {}) as Record<string, unknown>,
       body: req.body,
     });
+    if (out.audit) await logMcpAudit(out.audit, req);
     if (out.headers) {
       for (const [k, v] of Object.entries(out.headers)) res.set(k, v);
     }
@@ -2564,16 +2625,50 @@ export const brandMcp = onRequest({ cors: true, invoker: 'public' }, async (req,
  * - `upsert-user`: Admin-only user creation/role provisioning in Auth + Firestore `users/{uid}`.
  * - `seed-starter-workspace`: Admin-only idempotent starter data seed when `brands` is empty.
  */
-export const teamApi = onRequest({ cors: true, invoker: 'public' }, async (req, res) => {
+export const teamApi = onRequest({ cors: true, invoker: 'public' }, withAudit('teamApi', async (req, res) => {
   try {
     if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
     const action = String(req.body?.action || '');
+
+    // Activity log (2026-12-17): the web app reports sign-ins, failed sign-ins and sign-outs.
+    const signInOut = await handleSignInAuditAction(action, req);
+    if (signInOut) {
+      res.status(signInOut.status).json(signInOut.body);
+      return;
+    }
+
+    // Server use history (2026-12-17): days of one month, months of one year, and all years. Admins only.
+    if (action === 'usage-history') {
+      await requireAction(req.headers.authorization, 'manage_users');
+      const month = /^\d{4}-\d{2}$/.test(String(req.body?.month || '')) ? String(req.body.month) : istDayKey(new Date()).slice(0, 7);
+      const year = /^\d{4}$/.test(String(req.body?.year || '')) ? String(req.body.year) : month.slice(0, 4);
+      const base = db().collection('platformUsage').doc('history');
+      const [meta, daysSnap, monthsSnap, yearsSnap] = await Promise.all([
+        base.get(),
+        base.collection('days').where('day', '>=', `${month}-01`).where('day', '<=', `${month}-31`).get(),
+        base.collection('months').where('key', '>=', `${year}-01`).where('key', '<=', `${year}-12`).get(),
+        base.collection('years').get(),
+      ]);
+      const byKey = <T extends { key?: string; day?: string }>(a: T, b: T) => String(a.day ?? a.key).localeCompare(String(b.day ?? b.key));
+      res.status(200).json({
+        ok: true,
+        month,
+        year,
+        lastRunAt: meta.exists ? meta.data()?.lastRunAt ?? null : null,
+        lastError: meta.exists ? meta.data()?.lastError ?? null : null,
+        days: daysSnap.docs.map((d) => d.data() as UsageDayRecord).sort(byKey),
+        months: monthsSnap.docs.map((d) => d.data() as UsageRollupRecord).sort(byKey),
+        years: yearsSnap.docs.map((d) => d.data() as UsageRollupRecord).sort(byKey),
+      });
+      return;
+    }
 
     // Free-plan usage report (2026-12-15): Admins only.
     if (action === 'usage-report' || action === 'usage-check-now' || action === 'usage-alert-settings') {
       await requireAction(req.headers.authorization, 'manage_users');
       if (action === 'usage-check-now') {
         const out = await runLiveUsageCheck();
+        await runLiveUsageHistory().catch((err) => console.warn('Usage history failed:', err instanceof Error ? err.message : err));
         res.status(200).json({ ok: true, report: out.report, alerted: out.alerted.map((s) => s.id), mailsSent: out.mailsSent });
         return;
       }
@@ -2734,7 +2829,7 @@ export const teamApi = onRequest({ cors: true, invoker: 'public' }, async (req, 
   } catch (err) {
     sendError(res, err);
   }
-});
+}));
 
 const REPORT_REGEN_COOLDOWN_MS = 5 * 60_000;
 
@@ -2995,6 +3090,13 @@ async function generateAndPersistMonthlyReport(
     }
   }
   return { snapshot, emailError };
+}
+
+/** Returns `['google_business']` when GBP has an active accessToken stored for the brand. */
+async function loadConnectedGbpPlatforms(brandId: string): Promise<SocialPlatform[]> {
+  const gbpSnap = await db().doc(`brands/${brandId}/socialSecrets/google_business`).get();
+  const data = gbpSnap.exists ? (gbpSnap.data() as { accessToken?: string } | undefined) : undefined;
+  return data?.accessToken ? ['google_business'] : [];
 }
 
 /** Reads optional shared NVIDIA NIM free-tier key from `systemSecrets/nvidia`. */
@@ -3340,7 +3442,12 @@ async function completeArticleGoLive(
   const existingPromo = await promoRef.get();
   if (!existingPromo.exists && liveUrl) {
     const pinEnabled = Boolean(article.coverImageUrl && brand.autoQueueArticlePinterest !== false);
-    const promoPlatforms: SocialPlatform[] = pinEnabled ? ['linkedin', 'facebook', 'pinterest'] : ['linkedin', 'facebook'];
+    const gbpAllowed = brand.creative.rulebook.platforms?.google_business?.enabled !== false;
+    const gbpConnected = gbpAllowed && (await loadConnectedGbpPlatforms(brand.id)).includes('google_business');
+    const promoPlatforms: SocialPlatform[] = [
+      ...(pinEnabled ? (['linkedin', 'facebook', 'pinterest'] as SocialPlatform[]) : (['linkedin', 'facebook'] as SocialPlatform[])),
+      ...(gbpConnected ? (['google_business'] as SocialPlatform[]) : []),
+    ];
     const promo: Omit<SocialPost, 'id'> = {
       brandId: brand.id,
       title: `Article: ${article.title}`,
@@ -3352,6 +3459,11 @@ async function completeArticleGoLive(
       instagramCaption: `${article.title}\n\nRead full guide: ${liveUrl}`,
       facebookText: `${article.title}\n\nRead full guide at ${liveUrl}`,
       linkedinText: `${article.title} — practical guide on ${brand.name}.\n\n${liveUrl}`,
+      ...(gbpConnected
+        ? {
+            googleBusinessText: `${article.title} — practical guide on ${brand.name}.\n\nRead full guide: ${liveUrl}`.slice(0, 1500),
+          }
+        : {}),
       ...(pinEnabled
         ? {
             pinterestTitle: article.title.slice(0, 100),
@@ -3641,6 +3753,92 @@ function usageProjectId(): string {
   }
 }
 
+/** Mails an alert to the usage alert mailboxes, each through its brand's own mailbox; returns mails sent. */
+async function mailUsageRecipients(alert: { subject: string; lines: string[] }, what: string): Promise<number> {
+  const recipients = await usageAlertRecipients();
+  let sent = 0;
+  for (const r of recipients) {
+    try {
+      const brandSnap = await db().doc(`brands/${r.brandId}`).get();
+      if (!brandSnap.exists) continue;
+      const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+      const emailSnap = await db().doc(`brands/${brand.id}/integrationSecrets/reportEmail`).get();
+      const emailCfg = emailSnap.exists ? (emailSnap.data() as ReportEmailSecret) : null;
+      const delivery = await deliverOwnerAlertEmail(brand, [r.email], emailCfg, alert, brandMailQuota(brand));
+      if (delivery.status === 'sent') sent += 1;
+      else console.warn(`${what} mail to ${r.email} via ${brand.id}: ${delivery.status} ${delivery.error || ''}`);
+    } catch (err) {
+      console.warn(`${what} mail to ${r.email} failed:`, err instanceof Error ? err.message : err);
+    }
+  }
+  return sent;
+}
+
+// Activity log (2026-12-17): security warnings go to the same mailboxes as the server-usage alerts.
+setSecurityAlertSender((alert) => mailUsageRecipients(alert, 'Security alert'));
+
+/** Activity log for the WhatsApp tool server (MCP): tool calls, and wrong or missing keys. Never throws. */
+async function logMcpAudit(a: BrandMcpAudit, req: { headers: object; ip?: string }): Promise<void> {
+  const meta = requestMeta(req.headers, req.ip);
+  if (a.kind === 'key_rejected') {
+    const ipKey = meta.ip || 'no-ip';
+    if (!allowNoisy(`mcp-denied:${ipKey}`)) return;
+    const entry = await writeAudit(
+      { category: 'access', event: 'access.tool_key_rejected', label: a.hadKey ? 'Wrong WhatsApp tool key turned away' : 'WhatsApp tool call without a key', result: 'denied' },
+      { actorKind: 'anonymous' },
+      meta,
+      'mcp',
+    );
+    if (entry && a.hadKey && (await bumpSecurityCounter('tool_key_rejected', ipKey))) await sendSecurityAlert('tool_key_rejected', ipKey, entry);
+    return;
+  }
+  const sends = a.tool === 'whatsapp_draft_or_send_reply';
+  await writeAudit(
+    {
+      category: sends ? 'whatsapp' : 'tools',
+      event: a.ok ? 'mcp.tool_call' : 'mcp.tool_failed',
+      label: `${sends ? (a.sendNow ? 'WhatsApp reply sent by AI tool' : 'WhatsApp reply drafted by AI tool') : 'WhatsApp tool used by AI'}${a.ok ? '' : ' (failed)'}`,
+      result: a.ok ? 'ok' : 'failed',
+      brandId: a.brandId,
+      details: { tool: a.tool.slice(0, 60) },
+      error: a.error,
+    },
+    { actorKind: 'mcp_token', actorLabel: 'WhatsApp tool key' },
+    meta,
+    'mcp',
+  );
+}
+
+/** Daily server use record with live Google reads, saving to platformUsage/history/* (Admin SDK only). */
+async function runLiveUsageHistory() {
+  const projectId = usageProjectId();
+  if (!projectId) throw new HttpError(500, 'Project id is not known to the server.');
+  const base = db().collection('platformUsage').doc('history');
+  const out = await runUsageHistory({
+    projectId,
+    getAccessToken: async () => (await applicationDefault().getAccessToken()).access_token,
+    lastSavedDay: async () => {
+      const snap = await base.collection('days').orderBy('day', 'desc').limit(1).get();
+      return snap.empty ? undefined : String(snap.docs[0].data().day || '') || undefined;
+    },
+    saveDays: async (days) => {
+      const batch = db().batch();
+      for (const d of days) batch.set(base.collection('days').doc(d.day), d);
+      await batch.commit();
+    },
+    loadDaysOfMonth: async (m) => (await base.collection('days').where('day', '>=', `${m}-01`).where('day', '<=', `${m}-31`).get()).docs.map((d) => d.data() as UsageDayRecord),
+    loadMonthsOfYear: async (y) => (await base.collection('months').where('key', '>=', `${y}-01`).where('key', '<=', `${y}-12`).get()).docs.map((d) => d.data() as UsageRollupRecord),
+    saveRollups: async (months, years) => {
+      const batch = db().batch();
+      for (const m of months) batch.set(base.collection('months').doc(m.key), m);
+      for (const y of years) batch.set(base.collection('years').doc(y.key), y);
+      await batch.commit();
+    },
+  });
+  await base.set({ lastRunAt: new Date().toISOString(), lastSavedDays: out.days.length, lastError: FieldValue.delete() }, { merge: true });
+  return out;
+}
+
 /** Free-plan usage check with live Google reads, saving to platformUsage/* (Admin SDK only). */
 async function runLiveUsageCheck() {
   const projectId = usageProjectId();
@@ -3673,7 +3871,6 @@ async function runLiveUsageCheck() {
       await batch.commit();
     },
     sendAlerts: async (due: UsageMetricStatus[]) => {
-      const recipients = await usageAlertRecipients();
       const over = due.some((s) => s.level === 'over');
       const alert = {
         subject: over
@@ -3681,22 +3878,7 @@ async function runLiveUsageCheck() {
           : `Brand Studio: close to a free Google limit (${due.length} item${due.length === 1 ? '' : 's'})`,
         lines: usageAlertLines(due, USAGE_APP_URL),
       };
-      let sent = 0;
-      for (const r of recipients) {
-        try {
-          const brandSnap = await db().doc(`brands/${r.brandId}`).get();
-          if (!brandSnap.exists) continue;
-          const brand = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
-          const emailSnap = await db().doc(`brands/${brand.id}/integrationSecrets/reportEmail`).get();
-          const emailCfg = emailSnap.exists ? (emailSnap.data() as ReportEmailSecret) : null;
-          const delivery = await deliverOwnerAlertEmail(brand, [r.email], emailCfg, alert, brandMailQuota(brand));
-          if (delivery.status === 'sent') sent += 1;
-          else console.warn(`Usage alert mail to ${r.email} via ${brand.id}: ${delivery.status} ${delivery.error || ''}`);
-        } catch (err) {
-          console.warn(`Usage alert mail to ${r.email} failed:`, err instanceof Error ? err.message : err);
-        }
-      }
-      return sent;
+      return mailUsageRecipients(alert, 'Usage alert');
     },
   });
 }
@@ -3920,7 +4102,7 @@ async function runGoogleDriveBackupForBrand(brand: BrandProfile) {
  */
 export const insightsApi = onRequest(
   { cors: true, invoker: 'public', timeoutSeconds: 300, memory: '512MiB' },
-  async (req, res) => {
+  withAudit('insightsApi', async (req, res) => {
     try {
       if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
       const action = String(req.body?.action || '');
@@ -4493,7 +4675,7 @@ export const insightsApi = onRequest(
     } catch (err) {
       sendError(res, err);
     }
-  },
+  }),
 );
 
 /**
@@ -4506,7 +4688,7 @@ export const insightsApi = onRequest(
  */
 export const workspaceApi = onRequest(
   { cors: true, invoker: 'public', timeoutSeconds: 300, memory: '512MiB' },
-  async (req, res) => {
+  withAudit('workspaceApi', async (req, res) => {
     try {
       if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
       const action = String(req.body?.action || '');
@@ -4708,7 +4890,7 @@ export const workspaceApi = onRequest(
     } catch (err) {
       sendError(res, err);
     }
-  },
+  }),
 );
 
 /** OAuth2 callback for Blogger, WordPress.com & Tumblr article syndication (`/api/articleOAuth`). */
@@ -4839,3 +5021,14 @@ export const unsubscribeMail = onRequest({ cors: true, invoker: 'public' }, asyn
     .type('html')
     .send('<!doctype html><html><body style="font-family:sans-serif;padding:40px;text-align:center;"><h2>Unsubscribed</h2><p>You have been removed from future emails.</p></body></html>');
 });
+
+// Activity log database watchers (2026-12-17).
+export {
+  auditArticles,
+  auditBrands,
+  auditDesignRequests,
+  auditPcJobs,
+  auditSocialPosts,
+  auditUsers,
+  auditWhatsAppAccounts,
+} from './auditTriggers';

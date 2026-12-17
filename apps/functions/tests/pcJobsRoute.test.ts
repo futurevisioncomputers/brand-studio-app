@@ -136,6 +136,47 @@ describe('PC saves posts (bridge-record-pack, bridge-save-post)', () => {
     });
     expect(plan).toEqual({ kind: 'update', postId: 'post-7', patch: { mediaUrls: [media], status: 'pending', scheduledAt: '2026-12-17T05:00:00.000Z', updatedAt: NOW } });
   });
+
+  it('queues a companion Google Business feed post when a daily Reel has a cover and GBP is connected', async () => {
+    const { planSavePost } = await import('../src/pcPosts');
+    const video = await url('r.mp4');
+    const cover = await url('cover.png');
+    const plan = planSavePost(
+      { jobId: 'pcj-1', mediaUrls: [video], coverUrl: cover, captions: { ...captions, googleBusinessText: 'GBP copy' }, provider: 'claude' },
+      held,
+      { bucket: BUCKET, brand: { ...brand, website: 'https://futurevisioncomputers.com' }, nowIso: NOW, takenIsos: [], connectedPlatforms: ['google_business'] },
+    );
+    expect(plan.kind).toBe('create');
+    if (plan.kind !== 'create') return;
+    expect(plan.post.platforms).toEqual(['instagram', 'facebook']);
+    expect(plan.post.coverUrl).toBe(cover);
+    expect(plan.companionPosts).toHaveLength(1);
+    expect(plan.companionPosts?.[0]).toMatchObject({
+      brandId: 'futurevision',
+      format: 'feed',
+      status: 'pending',
+      platforms: ['google_business'],
+      googleBusinessText: 'GBP copy',
+      url: 'https://futurevisioncomputers.com',
+      mediaUrls: [cover],
+      scheduledAt: '2026-12-16T05:00:00.000Z',
+    });
+  });
+
+  it('includes google_business in non-reel daily posts when connected', async () => {
+    const { planSavePost } = await import('../src/pcPosts');
+    const media = await url('slide.png');
+    const plan = planSavePost(
+      { jobId: 'pcj-1', mediaUrls: [media], captions, provider: 'claude' },
+      { ...held, format: 'feed' },
+      { bucket: BUCKET, brand, nowIso: NOW, takenIsos: [], connectedPlatforms: ['google_business'] },
+    );
+    expect(plan.kind).toBe('create');
+    if (plan.kind !== 'create') return;
+    expect(plan.post.platforms).toContain('google_business');
+    expect(plan.post.googleBusinessText).toBe('FB');
+    expect(plan.companionPosts).toBeUndefined();
+  });
 });
 
 describe('designJobFields', () => {

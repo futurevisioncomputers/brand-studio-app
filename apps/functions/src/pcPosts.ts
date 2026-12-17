@@ -1,9 +1,11 @@
 import {
   cleanMadeByTool,
+  isVideoMediaUrl,
   istDayAndTime,
   toIstIsoString,
   type BrandProfile,
   type SocialFormat,
+  type SocialPlatform,
   type SocialPost,
 } from '@brand-studio/shared';
 import { defaultPlatformsForFormat } from './googleWorkspace';
@@ -88,17 +90,22 @@ export function nextFreeDailySlot(brand: Parameters<typeof dailySlotHhmm>[0], ta
 const FORMATS: readonly SocialFormat[] = ['reel', 'carousel', 'feed', 'story'] as SocialFormat[];
 
 export type SavePostPlan =
-  | { kind: 'create'; post: Omit<SocialPost, 'id'> & { designRequestId: string } }
+  | {
+      kind: 'create';
+      post: Omit<SocialPost, 'id'> & { designRequestId: string };
+      companionPosts?: Array<Omit<SocialPost, 'id'> & { designRequestId: string }>;
+    }
   | { kind: 'update'; postId: string; patch: { mediaUrls: string[]; status: 'pending'; scheduledAt: string; updatedAt: string } };
 
 export function planSavePost(
-  body: { jobId?: unknown; mediaUrls?: unknown; captions?: unknown; provider?: unknown },
+  body: { jobId?: unknown; mediaUrls?: unknown; coverUrl?: unknown; captions?: unknown; provider?: unknown },
   dr: HeldRequest | null | undefined,
   ctx: {
     bucket: string;
-    brand: Parameters<typeof dailySlotHhmm>[0] & { id: string };
+    brand: Parameters<typeof dailySlotHhmm>[0] & { id: string; website?: string };
     nowIso: string;
     takenIsos: readonly string[];
+    connectedPlatforms?: readonly SocialPlatform[];
   },
 ): SavePostPlan {
   assertHeld(body.jobId, dr);
@@ -106,6 +113,10 @@ export function planSavePost(
   const mediaUrls = (Array.isArray(body.mediaUrls) ? body.mediaUrls : []).map((u) => String(u || '').trim()).slice(0, 10);
   if (mediaUrls.length === 0) throw new PcPostError(400, 'At least one media link is required.');
   if (mediaUrls.some((u) => !u.startsWith(prefix))) throw new PcPostError(400, "Every media link must be one of this brand's uploaded post media.");
+  const rawCoverUrl = typeof body.coverUrl === 'string' ? body.coverUrl.trim() : '';
+  if (rawCoverUrl && !rawCoverUrl.startsWith(prefix)) {
+    throw new PcPostError(400, "The cover link must be one of this brand's uploaded post media.");
+  }
 
   if (dr.source === 'post_picture') {
     if (!dr.postId) throw new PcPostError(400, 'This picture request names no post.');
@@ -121,9 +132,46 @@ export function planSavePost(
   const instagramCaption = String(c.instagramCaption || '').trim().slice(0, 2200);
   const facebookText = String(c.facebookText || '').trim().slice(0, 5000);
   const linkedinText = String(c.linkedinText || '').trim().slice(0, 3000);
+  const googleBusinessText = String(c.googleBusinessText || '').trim().slice(0, 1500);
   if (!instagramCaption) throw new PcPostError(400, 'The Instagram caption is required.');
   const format = (FORMATS.includes(dr.format as SocialFormat) ? dr.format : 'carousel') as SocialFormat;
   const generatedBy = cleanMadeByTool(body.provider);
+  const brand = ctx.brand as BrandProfile;
+  const scheduledAt = dr.scheduledAt || nextFreeDailySlot(ctx.brand, ctx.takenIsos, ctx.nowIso);
+  const platforms = defaultPlatformsForFormat(brand, format, ctx.connectedPlatforms);
+  const gbpSummary = googleBusinessText || (facebookText || instagramCaption).slice(0, 1500);
+  const stillPhoto =
+    rawCoverUrl ||
+    mediaUrls.find((u) => !isVideoMediaUrl(u, format)) ||
+    '';
+  const gbpEnabled = brand.creative?.rulebook?.platforms?.google_business?.enabled !== false;
+  const gbpConnected = new Set(ctx.connectedPlatforms ?? []).has('google_business');
+  const companionPosts: Array<Omit<SocialPost, 'id'> & { designRequestId: string }> =
+    format === 'reel' && gbpEnabled && gbpConnected && stillPhoto
+      ? [
+          {
+            brandId: dr.brandId,
+            title: String(dr.targetKeyword || dr.topic || 'Daily update').slice(0, 120),
+            format: 'feed',
+            status: 'pending',
+            platforms: ['google_business'],
+            instagramCaption,
+            facebookText: facebookText || instagramCaption,
+            linkedinText: linkedinText || instagramCaption,
+            googleBusinessText: gbpSummary,
+            ...(brand.website ? { url: brand.website } : {}),
+            mediaUrls: [stillPhoto],
+            scheduledAt,
+            results: {},
+            designRequestId: dr.id,
+            ...(generatedBy ? { generatedBy } : {}),
+            createdBy: 'pc-daily-post',
+            createdAt: ctx.nowIso,
+            updatedAt: ctx.nowIso,
+          },
+        ]
+      : [];
+
   return {
     kind: 'create',
     post: {
@@ -131,12 +179,14 @@ export function planSavePost(
       title: String(dr.targetKeyword || dr.topic || 'Daily post').slice(0, 120),
       format,
       status: 'pending',
-      platforms: defaultPlatformsForFormat(ctx.brand as BrandProfile, format),
+      platforms,
       instagramCaption,
       facebookText: facebookText || instagramCaption,
       linkedinText: linkedinText || instagramCaption,
+      ...(platforms.includes('google_business') ? { googleBusinessText: gbpSummary } : {}),
+      ...(rawCoverUrl ? { coverUrl: rawCoverUrl } : {}),
       mediaUrls,
-      scheduledAt: dr.scheduledAt || nextFreeDailySlot(ctx.brand, ctx.takenIsos, ctx.nowIso),
+      scheduledAt,
       results: {},
       designRequestId: dr.id,
       ...(generatedBy ? { generatedBy } : {}),
@@ -144,5 +194,6 @@ export function planSavePost(
       createdAt: ctx.nowIso,
       updatedAt: ctx.nowIso,
     },
+    ...(companionPosts.length > 0 ? { companionPosts } : {}),
   };
 }

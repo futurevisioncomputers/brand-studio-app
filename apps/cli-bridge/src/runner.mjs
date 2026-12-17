@@ -121,6 +121,73 @@ export const PATH_A_DEFAULT_TIMEOUT_MS = 45 * 60 * 1000;
 
 export const SUPPORTED_PROVIDERS = ['gemini', 'codex', 'claude'];
 
+const PROVIDER_LIMIT_RE =
+  /\b(429|rate[_ ]?limit|usage[_ ]?limit|token[_ ]?limit|weekly limit|daily limit|hit your limit|limit reached|quota|credit[_ ]?balance|out of credits|insufficient_quota|resource_exhausted|too many requests|overloaded|capacity|no longer supported for Gemini Code Assist|not logged in|authentication required)\b/i;
+
+/** True when a CLI error or response indicates token/usage/rate/quota exhaustion. */
+export function isProviderLimitError(errOrText) {
+  const msg = errOrText instanceof Error ? errOrText.message : String(errOrText || '');
+  return PROVIDER_LIMIT_RE.test(msg);
+}
+
+/** Tracks per-provider token/quota cooldowns so subsequent jobs route around exhausted CLIs. */
+export function createProviderLimiter(ttlMs = 30 * 60 * 1000, now = () => Date.now()) {
+  const limitedUntil = new Map();
+  const isLimited = (provider) => {
+    const exp = limitedUntil.get(provider);
+    if (!exp) return false;
+    if (now() >= exp) {
+      limitedUntil.delete(provider);
+      return false;
+    }
+    return true;
+  };
+  return {
+    markLimited(provider, durationMs = ttlMs) {
+      if (provider) limitedUntil.set(provider, now() + durationMs);
+    },
+    isLimited,
+    orderCandidates(list) {
+      return [...list.filter((p) => !isLimited(p)), ...list.filter((p) => isLimited(p))];
+    },
+    reset() {
+      limitedUntil.clear();
+    },
+  };
+}
+
+/** Runs a plain-text local CLI prompt with automatic fallback to other installed CLIs on token/usage limits. */
+export async function runCliWithLimitFallback({
+  provider,
+  availableProviders = [],
+  prompt,
+  timeoutMs = 120_000,
+  runCli = executeLocalCliPrompt,
+  limiter,
+  fallbackOrder = SUPPORTED_PROVIDERS,
+  allowFallback = true,
+}) {
+  const rawOrder = allowFallback
+    ? Array.from(new Set([provider, ...fallbackOrder.filter((p) => availableProviders.includes(p))].filter(Boolean)))
+    : [provider].filter(Boolean);
+  const candidates = limiter ? limiter.orderCandidates(rawOrder) : rawOrder;
+  let lastErr;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const current = candidates[i];
+    try {
+      const output = await runCli(current, prompt, timeoutMs);
+      return { provider: current, output };
+    } catch (err) {
+      lastErr = err;
+      if (!allowFallback || !isProviderLimitError(err) || i === candidates.length - 1) {
+        throw err;
+      }
+      limiter?.markLimited(current);
+    }
+  }
+  throw lastErr || new Error('No local AI CLI provider available.');
+}
+
 /** Checks which local AI CLIs exist on PATH (zero paid API keys required). */
 export function detectAvailableProviders() {
   const finder = process.platform === 'win32' ? 'where.exe' : 'which';
@@ -614,13 +681,23 @@ export function buildPluginPackJobPrompt(input) {
   const mix = kit?.reelsFirst ? 'every one a 9:16 Reel with its own cover, 15-45 s; no carousel and no feed poster' : 'mix carousel, reel, feed';
   const aspectHint = input.coverOnly ? '16:9' : kit?.reelsFirst || input.format === 'reel' || input.format === 'story' ? '9:16' : '4:5';
   const stagedId = seriesBlock ? null : findPreStagedCatalogTemplate(aspectHint);
+  const isCodex = input.provider === 'codex';
+  const codexExportStep =
+    'open `https://www.canva.com/design/<DA...>/edit` in Chrome via `browser-use`, click **Share -> Download** (MP4 video + Page 1 PNG cover for Reels; PNG for feed/carousel/cover), and move the downloaded file(s) from `%USERPROFILE%\\Downloads` into `<Target Output Directory>\\media\\`';
   const templateRule = seriesBlock
-    ? '2. This is a weekly series post: use the Canva MCP connector `create-design-from-brand-template` with the series template named below (or `copy-design` when its ID starts with DA), then edit and `export-design`. Do not open Chrome/browser-use, and never draw visuals with Python/PIL or `create-design`.'
+    ? isCodex
+      ? `2. This is a weekly series post: use the Canva MCP connector \`create_design_from_brand_template\` with the series template named below (or \`copy_design\` when its ID starts with DA), edit via \`edit_design\`, then ${codexExportStep}. Never draw visuals with Python/PIL or \`create_design\`.`
+      : '2. This is a weekly series post: use the Canva MCP connector `create-design-from-brand-template` with the series template named below (or `copy-design` when its ID starts with DA), then edit and `export-design`. Do not open Chrome/browser-use, and never draw visuals with Python/PIL or `create-design`.'
     : stagedId
-      ? `2. Pre-staged unused fresh design ready: copy/use \`${stagedId}\` via Canva MCP (\`copy-design\` -> \`edit-design\` -> \`export-design\`) with ZERO browser opening. Only open Chrome (\`canva.com/templates\`) if you need another fresh gallery template.`
-      : '2. For EACH design open `canva.com/templates` once in Chrome -> choose one fresh gallery template per design matching the ratio -> click "Customize this template", capture the new `DA...` design ID from the tab URL, and close the browser immediately (never run screenshot/scroll loops inside browser-use); then use the Canva MCP connector: `edit-design` -> `export-design`. Never `copy-design` one of the owner\'s own designs, and never draw visuals with Python/PIL or `create-design`.';
-  const lowTokenCanvaRules =
-    'Low-Token Canva MCP Rules: Skip broad `search-designs` (if ever needed pass `limit: 5`). Call `read-design` at most ONCE per design to map element IDs, batch ALL text/color/image replacements into ONE `edit-design` transaction per design, and call `export-design` once cleanly without re-reading.';
+      ? isCodex
+        ? `2. Pre-staged unused fresh design ready: copy/use \`${stagedId}\` via Canva MCP (\`copy_design\` -> \`read_design\` -> \`edit_design\`), then ${codexExportStep}.`
+        : `2. Pre-staged unused fresh design ready: copy/use \`${stagedId}\` via Canva MCP (\`copy-design\` -> \`edit-design\` -> \`export-design\`) with ZERO browser opening. Only open Chrome (\`canva.com/templates\`) if you need another fresh gallery template.`
+      : isCodex
+        ? `2. For EACH design open \`canva.com/templates\` in Chrome -> choose one fresh gallery template matching the ratio (for Reels pick a Mobile Video / Instagram Reel template, never a 1-page static poster) -> click "Customize this template", capture the new \`DA...\` design ID from the tab URL, edit via Canva MCP (\`read_design\` -> \`edit_design\`), then ${codexExportStep}. Never \`copy_design\` one of the owner's own designs, and never draw visuals with Python/PIL or \`create_design\`.`
+        : '2. For EACH design open `canva.com/templates` once in Chrome -> choose one fresh gallery template per design matching the ratio -> click "Customize this template", capture the new `DA...` design ID from the tab URL, and close the browser immediately (never run screenshot/scroll loops inside browser-use); then use the Canva MCP connector: `edit-design` -> `export-design`. Never `copy-design` one of the owner\'s own designs, and never draw visuals with Python/PIL or `create-design`.';
+  const lowTokenCanvaRules = isCodex
+    ? 'Low-Token Canva MCP Rules: Skip broad `search_designs` (if ever needed pass `limit: 5`). Call `read_design` at most ONCE per design to map element IDs, and batch ALL text/color/image replacements into ONE `edit_design` transaction per design. Codex Canva MCP omits `export-design` by design — do NOT abort for missing `export-design`; export via Canva Share -> Download in Chrome (`browser-use`) and move the downloaded file(s) from `%USERPROFILE%\\Downloads` into `./media/`.'
+    : 'Low-Token Canva MCP Rules: Skip broad `search-designs` (if ever needed pass `limit: 5`). Call `read-design` at most ONCE per design to map element IDs, batch ALL text/color/image replacements into ONE `edit-design` transaction per design, and call `export-design` once cleanly without re-reading.';
   const audioMode = input.reelAudioMode || (VOICEOVER_REEL_BRANDS.has(brandId) ? 'voiceover' : 'manual_instagram_music');
   const voiceoverRule = VOICEOVER_REEL_BRANDS.has(brandId)
     ? '6b. Hindi Voiceover + Crisp English Slides (Mandatory for Future Vision & NERDIT Reels): Put crisp, high-contrast ENGLISH text on Canva slides (3-6 words per headline/step; no clunky Hinglish sentences on cards). For every Reel post in `social-pack.json`, set `"audio":{"mode":"voiceover","lang":"hi-IN","voice":"hi-IN-SwaraNeural"}` and include `"voiceoverScript"`: a natural, conversational 25-35s SPOKEN HINDI (Devanagari script, ~55-75 words) teacher/developer explanation covering ONE single logical trick, mistake->fix, or practical workflow (never mash random news with unrelated beginner concepts). The bridge will auto-mux Hindi voice + ducked background music onto `reel-01.mp4`.'

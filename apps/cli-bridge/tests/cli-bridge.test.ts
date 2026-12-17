@@ -12,6 +12,7 @@ import {
   ensureEmptyMcpConfigFile,
   ensurePackReelAudio,
   findPreStagedCatalogTemplate,
+  isProviderLimitError,
   pathAClaudeArgs,
   pathACodexArgs,
   PATH_A_ALLOWED_TOOLS,
@@ -24,7 +25,7 @@ import {
 } from '../src/runner.mjs';
 import { createCliBridgeServer, isAllowedBridgeOrigin, resolveSafePackPath } from '../src/server.mjs';
 import { createCanvaChecker, parseCanvaMcpStatus } from '../src/canvaCheck.mjs';
-import { makeCoverRoutine, makeDesignRoutine, makePcCall, runPcJobOnce, sendHeartbeat } from '../src/pcLink.mjs';
+import { makeActivityReporter, makeCoverRoutine, makeDesignRoutine, makePcCall, runPcJobOnce, sendHeartbeat } from '../src/pcLink.mjs';
 import { runAllEnabledBrands } from '../src/nightly-articles.mjs';
 import { insidePcHours, nextPcWindowStart } from '../src/pcHours.mjs';
 import { HAS_NERDIT_PLUGIN } from './localPlugins';
@@ -687,11 +688,21 @@ describe('PC daily writer (fix 53)', () => {
       saveFiles: () => undefined,
       now: IST('11:05'),
     });
+    // Activity log (2026-12-17): the AI writer's call and return for each brand, with no article text.
+    const activity = calls.filter((c) => c.action === 'bridge-activity');
+    expect(activity.map((c) => [c.body.brandId, (c.body.items as Array<{ step: string }>)[0].step])).toEqual([
+      ['futurevision', 'call'],
+      ['futurevision', 'return'],
+      ['nerdit', 'call'],
+      ['nerdit', 'return'],
+    ]);
+    expect(JSON.stringify(activity)).not.toContain('Power BI Roadmap');
+    const main = calls.filter((c) => c.action !== 'bridge-activity');
     // Fix 53: a brand that fails is reported, so the 13:00 offline mail can count it.
-    expect(calls.map((c) => c.action)).toEqual(['bridge-daily-plan', 'bridge-save-article', 'bridge-save-article', 'bridge-writer-failed']);
-    expect(calls[3].body).toMatchObject({ brandId: 'nerdit', error: 'Too short' });
+    expect(main.map((c) => c.action)).toEqual(['bridge-daily-plan', 'bridge-save-article', 'bridge-save-article', 'bridge-writer-failed']);
+    expect(main[3].body).toMatchObject({ brandId: 'nerdit', error: 'Too short' });
     expect(calls.every((c) => c.token === 'bsw_x')).toBe(true);
-    expect(calls[1].body).toMatchObject({ brandId: 'futurevision', title: 'Power BI Roadmap', markdown: '# Power BI Roadmap\n\nbody' });
+    expect(main[1].body).toMatchObject({ brandId: 'futurevision', title: 'Power BI Roadmap', markdown: '# Power BI Roadmap\n\nbody' });
     expect(out.saved).toEqual(['futurevision']);
     expect(out.failed).toEqual([{ brandId: 'nerdit', error: 'Too short' }]);
   });
@@ -1156,9 +1167,9 @@ describe('Token-saving optimizations (#1-#3)', () => {
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
       const port = (server.address() as AddressInfo).port;
       const autoRes = await fetch(`http://127.0.0.1:${port}/canva-status`);
-      expect(await autoRes.json()).toMatchObject({ ok: true, canvaConnected: true, provider: 'codex' });
-    const gemRes = await fetch(`http://127.0.0.1:${port}/canva-status?provider=gemini`);
-    expect(await gemRes.json()).toMatchObject({ ok: true, canvaConnected: false, provider: 'gemini' });
+      expect(await autoRes.json()).toMatchObject({ ok: true, canvaConnected: true, provider: 'claude' });
+      const gemRes = await fetch(`http://127.0.0.1:${port}/canva-status?provider=gemini`);
+      expect(await gemRes.json()).toMatchObject({ ok: true, canvaConnected: false, provider: 'gemini' });
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
@@ -1210,5 +1221,174 @@ describe('Token-saving optimizations (#1-#3)', () => {
     } finally {
       rmSync(packDir, { recursive: true, force: true });
     }
+  });
+
+  it('falls back from Claude to Gemini or Codex when Claude hits a token/weekly limit', async () => {
+    expect(isProviderLimitError("claude exited with status 1: You've hit your weekly limit · resets Dec 19, 6:30am (Asia/Kolkata)")).toBe(true);
+    expect(isProviderLimitError('429 Too Many Requests: quota exceeded')).toBe(true);
+    expect(isProviderLimitError('SyntaxError: invalid JSON')).toBe(false);
+
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'bs-limit-'));
+    const catalogPath = join(tmpRoot, 'canva-template-catalog.md');
+    writeFileSync(catalogPath, '| 2026-12-16 | DAHdFRESH01 | fresh template |\n');
+    const seenDraftProviders: string[] = [];
+    const seenPackProviders: string[] = [];
+
+    const limiter = (await import('../src/runner.mjs')).createProviderLimiter();
+    const server = createCliBridgeServer({
+      detectAvailableProviders: () => ['gemini', 'codex', 'claude'],
+      checkCanvaConnected: async (_ms, prov) => prov === 'claude' || prov === 'gemini' || prov === 'codex',
+      resolveProvider: () => 'claude',
+      resolvePathAProvider: () => 'claude',
+      providerLimiter: limiter,
+      packsRoot: tmpRoot,
+      jobsDir: join(tmpRoot, '.jobs'),
+      canvaCatalogPath: catalogPath,
+      usedTemplatesPath: join(tmpRoot, 'used-canva-templates.json'),
+      executeLocalCliPrompt: async (provider) => {
+        seenDraftProviders.push(provider);
+        if (provider === 'claude') {
+          throw new Error("claude exited with status 1: You've hit your weekly limit · resets Dec 19");
+        }
+        return JSON.stringify({
+          instagramCaption: 'Hook line',
+          facebookText: 'FB copy',
+          linkedinText: 'LI copy',
+        });
+      },
+      executeWorkspaceCliJob: async (provider, prompt) => {
+        seenPackProviders.push(provider);
+        if (provider === 'claude') {
+          throw new Error("claude exited with status 1: You've hit your weekly limit · resets Dec 19");
+        }
+        const m = prompt.match(/Target Output Directory:\s*(.+)/);
+        const packDir = m?.[1]?.trim() || '';
+        mkdirSync(join(packDir, 'media'), { recursive: true });
+        writeFileSync(join(packDir, 'media', 'post-01.png'), 'png');
+        writeFileSync(
+          join(packDir, 'social-pack.json'),
+          JSON.stringify({
+            templateSource: 'canva:DAHdFRESH01',
+            posts: [
+              {
+                title: 'Fallback post',
+                format: 'feed',
+                templateId: 'DAHdFRESH01',
+                mediaFiles: ['./media/post-01.png'],
+                instagramCaption: 'Hook',
+                facebookText: 'FB',
+                linkedinText: 'LI',
+              },
+            ],
+          }),
+        );
+        return '{"ok":true}';
+      },
+    });
+
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = (server.address() as AddressInfo).port;
+
+      // 1. Plain-text draft falls back from limited Claude to Gemini
+      const draftRes = await fetch(`http://127.0.0.1:${port}/draft-post`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brandId: 'akruti-sarees', title: 'Test', format: 'feed' }),
+      });
+      const draftJson = (await draftRes.json()) as { ok: boolean; provider: string };
+      expect(draftJson.ok).toBe(true);
+      expect(draftJson.provider).toBe('gemini');
+      expect(seenDraftProviders).toEqual(['claude', 'gemini']);
+
+      // 2. Canva status skips cooled-down Claude and selects Gemini
+      const statusRes = await fetch(`http://127.0.0.1:${port}/canva-status`);
+      expect(await statusRes.json()).toMatchObject({ ok: true, canvaConnected: true, provider: 'gemini' });
+
+      // 3. Reset cooldown so /generate-plugin-pack starts on Claude and tests runtime fallback to Gemini
+      limiter.reset();
+      const packRes = await fetch(`http://127.0.0.1:${port}/generate-plugin-pack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brandId: 'akruti-sarees', topicPrompt: 'Test fallback', postCount: 1 }),
+      });
+      const packStart = (await packRes.json()) as { ok: boolean; jobId: string };
+      expect(packStart.ok).toBe(true);
+
+      let job: { status: string; provider?: string; error?: string } | undefined;
+      for (let i = 0; i < 30; i += 1) {
+        await new Promise((r) => setTimeout(r, 30));
+        const jr = await fetch(`http://127.0.0.1:${port}/jobs/${encodeURIComponent(packStart.jobId)}`);
+        job = ((await jr.json()) as { job: { status: string; provider?: string; error?: string } }).job;
+        if (job?.status === 'completed' || job?.status === 'failed') break;
+      }
+      expect(job?.status).toBe('completed');
+      expect(job?.provider).toBe('gemini');
+      expect(seenPackProviders).toEqual(['claude', 'gemini']);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('activity log from the PC (owner 2026-12-17)', () => {
+  it('reports the Canva call and return for a cover, with ids and time only', async () => {
+    const packDir = mkdtempSync(join(tmpdir(), 'bs-act-'));
+    try {
+      mkdirSync(join(packDir, 'media'), { recursive: true });
+      writeFileSync(join(packDir, 'media', 'article-cover.png'), 'png');
+      writeFileSync(join(packDir, 'social-pack.json'), JSON.stringify({ cover: { file: './media/article-cover.png' } }));
+      const call = async (body: Record<string, unknown>) => ({
+        res: { ok: true, status: 200 },
+        json: body.action === 'bridge-upload-visual' ? { ok: true, url: 'https://x/c.png' } : { ok: true },
+      });
+      const f = vi.fn(async (url: string) => {
+        const body = url.endsWith('/generate-plugin-pack') ? { ok: true, jobId: 'j1', packDir } : { job: { status: 'completed', packDir } };
+        return { ok: true, json: async () => body } as unknown as Response;
+      });
+      const report = vi.fn();
+      const routine = makeCoverRoutine({ call, localBase: 'http://b', fetch: f as unknown as typeof fetch, sleep: async () => {}, report });
+      await routine({ brandId: 'nerdit', input: { articleId: 'art-2', title: 'Secret title' }, jobId: 'job-7' });
+      expect(report.mock.calls.map((c) => [c[0], c[1].tool, c[1].step, c[1].purpose, c[1].jobId, c[1].articleId])).toEqual([
+        ['nerdit', 'canva', 'call', 'cover', 'job-7', 'art-2'],
+        ['nerdit', 'canva', 'return', 'cover', 'job-7', 'art-2'],
+      ]);
+      expect(JSON.stringify(report.mock.calls)).not.toContain('Secret title');
+    } finally {
+      rmSync(packDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports an AI cover failure with the error, and the job still fails', async () => {
+    const report = vi.fn();
+    const makeAiCover = vi.fn(async () => {
+      throw new Error('Gemini quota used up');
+    });
+    const routine = makeCoverRoutine({ call: vi.fn() as never, localBase: 'http://b', makeAiCover, packsRoot: tmpdir(), report });
+    await expect(routine({ brandId: 'futurevision', input: { articleId: 'a1', title: 'T', maker: 'ai' }, jobId: 'j2' })).rejects.toThrow(/quota/);
+    expect(report.mock.calls.map((c) => c[1].step)).toEqual(['call', 'fail']);
+    expect(report.mock.calls[1][1]).toMatchObject({ tool: 'ai_image', error: 'Gemini quota used up' });
+  });
+
+  it('sends one bridge-activity call per step and never throws when the server refuses', async () => {
+    const sent: Record<string, unknown>[] = [];
+    const warn = vi.fn();
+    const report = makeActivityReporter({
+      call: async (body: Record<string, unknown>) => {
+        sent.push(body);
+        return { res: { ok: false, status: 401 }, json: {} };
+      },
+      log: { warn } as never,
+      now: () => Date.parse('2026-12-17T00:00:00Z'),
+    });
+    report('nerdit', { tool: 'canva', step: 'fail', error: 'x'.repeat(500) });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ action: 'bridge-activity', brandId: 'nerdit' });
+    const item = (sent[0].items as Array<Record<string, unknown>>)[0];
+    expect(item).toMatchObject({ tool: 'canva', step: 'fail', at: '2026-12-17T00:00:00.000Z' });
+    expect(String(item.error)).toHaveLength(300);
+    expect(warn).toHaveBeenCalled();
   });
 });

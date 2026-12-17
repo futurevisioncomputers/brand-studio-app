@@ -262,5 +262,16 @@ service cloud.firestore {
       allow read: if isGlobalAdmin();
       allow write: if false;
     }
+
+    // Activity log (2026-12-17): only the server writes it; admins read it; nobody edits or deletes it from the app.
+    match /auditLogs/{entryId} {
+      allow read: if isGlobalAdmin();
+      allow write: if false;
+    }
+
+    // Activity log counters, device lists and warning marks: server only.
+    match /auditState/{docPath=**} {
+      allow read, write: if false;
+    }
   }
 }

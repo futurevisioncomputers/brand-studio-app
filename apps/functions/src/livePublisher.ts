@@ -847,12 +847,48 @@ export async function publishToGoogleBusiness(
     if (target.includes('/locations/')) {
       locationPaths.push(target);
     } else {
+      const bareId = target.replace(/^accounts\//, '');
       const acctPath = target.startsWith('accounts/') ? target : `accounts/${target}`;
       const listRes = await f(
         `https://mybusinessbusinessinformation.googleapis.com/v1/${acctPath}/locations?readMask=name,title&pageSize=20`,
         { headers: { Authorization: `Bearer ${accessToken}` } },
       );
       const listBody = await readJson(listRes);
+      if (listRes.status === 404) {
+        // Fallback: inspect accessible GBP accounts to resolve a pasted Location ID or surface exact account IDs.
+        const acctRes = await f('https://mybusinessaccountmanagement.googleapis.com/v1/accounts?pageSize=20', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const acctBody = await readJson(acctRes);
+        const accounts = acctRes.ok && Array.isArray(acctBody.accounts)
+          ? (acctBody.accounts as { name?: string; accountName?: string }[])
+          : [];
+        let matchedLoc: string | undefined;
+        for (const acct of accounts) {
+          if (!acct.name) continue;
+          const probeRes = await f(
+            `https://mybusinessbusinessinformation.googleapis.com/v1/${acct.name}/locations?readMask=name,title&pageSize=50`,
+            { headers: { Authorization: `Bearer ${accessToken}` } },
+          );
+          const probeBody = await readJson(probeRes);
+          const probeLocs = probeRes.ok && Array.isArray(probeBody.locations)
+            ? (probeBody.locations as { name?: string }[])
+            : [];
+          const hit = probeLocs.find((l) => l.name === `locations/${bareId}` || l.name?.endsWith(`/locations/${bareId}`));
+          if (hit?.name) {
+            matchedLoc = hit.name.startsWith('accounts/') ? hit.name : `${acct.name}/${hit.name}`;
+            break;
+          }
+        }
+        if (matchedLoc) {
+          locationPaths.push(matchedLoc);
+          continue;
+        }
+        const hint = accounts.length
+          ? ` Accessible GBP accounts: ${accounts.map((a) => `${a.name}${a.accountName ? ` (${a.accountName})` : ''}`).join(', ')}.`
+          : ' No GBP accounts were returned by mybusinessaccountmanagement/v1/accounts for this OAuth token.';
+        throw new Error(`Google Business Profile 404 listing locations for "${acctPath}".${hint}`);
+      }
       if (!listRes.ok) throw apiError('Google Business Profile', listRes, listBody, secret);
       const locs = Array.isArray(listBody.locations)
         ? (listBody.locations as { name?: string }[])
@@ -888,7 +924,10 @@ export async function publishToGoogleBusiness(
       body: JSON.stringify(payload),
     });
     const body = await readJson(res);
-    if (!res.ok || !body.name) throw apiError('Google Business Profile', res, body, secret);
+    if (!res.ok || !body.name) {
+      const baseErr = apiError('Google Business Profile', res, body, secret);
+      throw new Error(`${baseErr.message} (posting to ${locPath}/localPosts)`);
+    }
     createdIds.push(String(body.name));
   }
 

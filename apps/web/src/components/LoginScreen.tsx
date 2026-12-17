@@ -8,6 +8,7 @@ import {
 } from 'firebase/auth';
 import { KeyRound, LogIn, LogOut, MailCheck, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { getFirebaseClients } from '../firebase';
+import { authErrorCode, isRealSignInFailure, recordSignInFailure } from '../services/activityLog';
 import { HELP_TEXT } from '../help/helpText';
 import { Field } from './ui/StudioControls';
 
@@ -49,6 +50,8 @@ export default function LoginScreen({
     try {
       await signInWithEmailAndPassword(clients.auth, authEmail.trim(), password);
     } catch (err) {
+      // Activity log (2026-12-17): the server keeps a masked address and the error code, never the password.
+      void recordSignInFailure(authEmail.trim(), authErrorCode(err), 'password');
       setError(err instanceof Error ? err.message : 'Sign-in failed.');
     } finally {
       setBusy(false);
@@ -110,6 +113,8 @@ export default function LoginScreen({
     try {
       await signInWithPopup(clients.auth, new GoogleAuthProvider());
     } catch (err) {
+      const code = authErrorCode(err);
+      if (isRealSignInFailure(code)) void recordSignInFailure('', code, 'google');
       setError(err instanceof Error ? err.message : 'Google Sign-In failed.');
     } finally {
       setBusy(false);

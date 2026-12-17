@@ -233,19 +233,23 @@ test('captures contact displayName and optional image/video/audio media fields c
   assert.equal(msgDoc.mediaType, 'audio');
 });
 
-test('chunks Signal auth key writes and clears at <=400 ops per Firestore batch', async () => {
+test('packs Signal auth keys into <=16 shard docs per category, serves reads from cache, and clears cleanly', async () => {
   const keysMap = new Map();
   const commitSizes = [];
+  const opsLog = [];
+  let getCalls = 0;
   const fakeDoc = (path) => ({
     path,
     async get() {
-      return { exists: false, data: () => undefined };
+      getCalls += 1;
+      const data = keysMap.get(path);
+      return { exists: data !== undefined, data: () => data };
     },
     async set() {},
     async delete() {},
     collection(sub) {
       return {
-        doc: (id) => ({ path: `${path}/${sub}/${id}` }),
+        doc: (id) => fakeDoc(`${path}/${sub}/${id}`),
         async listDocuments() {
           return [...keysMap.keys()].map((k) => ({ path: k }));
         },
@@ -257,8 +261,8 @@ test('chunks Signal auth key writes and clears at <=400 ops per Firestore batch'
     batch() {
       let ops = [];
       return {
-        set(ref) {
-          ops.push(['set', ref.path]);
+        set(ref, val) {
+          ops.push(['set', ref.path, val]);
         },
         delete(ref) {
           ops.push(['delete', ref.path]);
@@ -266,8 +270,9 @@ test('chunks Signal auth key writes and clears at <=400 ops per Firestore batch'
         async commit() {
           assert.ok(ops.length <= 400, `Batch exceeded 400 ops: ${ops.length}`);
           commitSizes.push(ops.length);
-          for (const [kind, p] of ops) {
-            if (kind === 'set') keysMap.set(p, true);
+          for (const [kind, p, val] of ops) {
+            opsLog.push(kind);
+            if (kind === 'set') keysMap.set(p, val);
             else keysMap.delete(p);
           }
           ops = [];
@@ -282,13 +287,27 @@ test('chunks Signal auth key writes and clears at <=400 ops per Firestore batch'
     bulk[String(i)] = { pub: `k${i}` };
   }
   await auth.state.keys.set({ 'pre-key': bulk });
-  assert.equal(keysMap.size, 900);
-  assert.deepEqual(commitSizes, [400, 400, 100]);
+  assert.ok(keysMap.size <= 16, `Expected <=16 shard docs, got ${keysMap.size}`);
+  assert.equal(commitSizes.length, 1);
+
+  // Reading back all 900 keys hits the in-memory shard cache (0 extra Firestore reads).
+  const readsBefore = getCalls;
+  const loaded = await auth.state.keys.get('pre-key', ['1', '450', '900']);
+  assert.equal(getCalls, readsBefore);
+  assert.deepEqual(loaded['1'], { pub: 'k1' });
+  assert.deepEqual(loaded['450'], { pub: 'k450' });
+  assert.deepEqual(loaded['900'], { pub: 'k900' });
+
+  // Deleting individual keys updates the shard doc without per-key Firestore deletes.
+  opsLog.length = 0;
+  await auth.state.keys.set({ 'pre-key': { '1': null, '2': null } });
+  assert.equal(opsLog.includes('delete'), false);
 
   commitSizes.length = 0;
   await clearFirestoreAuthState(fakeDb, 'futurevision', 'default');
   assert.equal(keysMap.size, 0);
-  assert.deepEqual(commitSizes, [400, 400, 100]);
+  assert.equal(commitSizes.length, 1);
+  assert.ok(commitSizes[0] <= 16);
 });
 
 test('backfills all placeholder and @lid chat names in bulk batches while preserving existing names and account isolation', async () => {
@@ -623,4 +642,69 @@ test('uses per-brand Fact Sheet enquiryKeywords & custom customer markers in sca
   });
   assert.equal(unsavedSareeEnq.stored, true);
   assert.equal(unsavedSareeEnq.label, 'inquiry');
+});
+
+test('skips redundant message read on new chats and skips rewriting unchanged personal stubs', async () => {
+  const store = new Map();
+  let msgGetCount = 0;
+  let stubWriteCount = 0;
+  const makeDoc = (path) => ({
+    id: path.split('/').pop(),
+    path,
+    async get() {
+      if (path.includes('/messages/')) msgGetCount += 1;
+      const data = store.get(path);
+      return { exists: data !== undefined, data: () => data };
+    },
+    async set(val, opts) {
+      if (path.endsWith('/waChats/919800009999')) stubWriteCount += 1;
+      const prev = opts?.merge ? { ...(store.get(path) || {}) } : {};
+      store.set(path, { ...prev, ...val });
+    },
+    collection(sub) {
+      return { doc: (id) => makeDoc(`${path}/${sub}/${id}`) };
+    },
+  });
+  const db = { store, doc: (p) => makeDoc(p) };
+
+  await persistScannedMessageToBrand({
+    db,
+    brandId: 'futurevision',
+    phone: '919800001112',
+    savedName: 'Rohan Enq',
+    displayName: 'Rohan Enq',
+    chatJid: '919800001112@s.whatsapp.net',
+    msgId: 'm-new-1',
+    text: 'Fee details?',
+    fromMe: false,
+    tsIso: '2026-12-16T10:00:00.000Z',
+    isGroup: false,
+  });
+  assert.equal(msgGetCount, 0);
+
+  await persistScannedMessageToBrand({
+    db,
+    brandId: 'futurevision',
+    phone: '919800009999',
+    customerName: 'Mom Home',
+    chatJid: '919800009999@s.whatsapp.net',
+    msgId: 'm-p-1',
+    text: 'Lunch?',
+    fromMe: false,
+    tsIso: '2026-12-16T10:00:00.000Z',
+    isGroup: false,
+  });
+  await persistScannedMessageToBrand({
+    db,
+    brandId: 'futurevision',
+    phone: '919800009999',
+    customerName: 'Mom Home',
+    chatJid: '919800009999@s.whatsapp.net',
+    msgId: 'm-p-2',
+    text: 'Call me',
+    fromMe: false,
+    tsIso: '2026-12-16T10:05:00.000Z',
+    isGroup: false,
+  });
+  assert.equal(stubWriteCount, 1);
 });

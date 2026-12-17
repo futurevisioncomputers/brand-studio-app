@@ -200,13 +200,48 @@ export interface CloudWorkspaceListeners {
   onUsers: (users: UserProfile[]) => void;
 }
 
+export const DEFAULT_WORKSPACE_WINDOW_DAYS = 60;
+
+/** Computes the ISO cutoff timestamp for bounding live Firestore collection listeners (free-tier guard). */
+export function workspaceWindowStartIso(days = DEFAULT_WORKSPACE_WINDOW_DAYS, now = new Date()): string {
+  const safeDays = Math.max(1, Math.min(365, Math.floor(days)));
+  return new Date(now.getTime() - safeDays * 86_400_000).toISOString();
+}
+
 /**
- * Subscribes to all workspace collections permitted for `profile`.
- * Global Admin/Manager listens across all brands; brand-scoped users query only their assigned brands.
+ * Picks the narrowest Firestore `brandId` filter permitted for `profile` and `activeBrandId`.
+ * Scoping live lists to the active brand avoids reading every brand's documents on every open tab.
  */
-export function subscribeToCloudWorkspace(
+export function resolveWorkspaceBrandScope(
+  mode: { isGlobal: boolean; scopedBrandIds: string[] },
+  activeBrandId?: string,
+): { empty: boolean; brandIds: string[] | null; singleBrandId: string | null } {
+  if (!mode.isGlobal && mode.scopedBrandIds.length === 0) {
+    return { empty: true, brandIds: [], singleBrandId: null };
+  }
+  const cleanActive = String(activeBrandId || '').trim();
+  if (cleanActive && cleanActive !== 'all') {
+    if (mode.isGlobal || mode.scopedBrandIds.includes(cleanActive)) {
+      return { empty: false, brandIds: [cleanActive], singleBrandId: cleanActive };
+    }
+  }
+  if (mode.isGlobal) {
+    return { empty: false, brandIds: null, singleBrandId: null };
+  }
+  return { empty: false, brandIds: mode.scopedBrandIds.slice(0, 30), singleBrandId: null };
+}
+
+export interface WorkspaceSubscribeOptions {
+  activeBrandId?: string;
+  windowDays?: number;
+}
+
+/**
+ * Subscribes only to `brands` and `users` metadata so switching the active brand never re-reads them.
+ */
+export function subscribeToWorkspaceMeta(
   profile: UserProfile,
-  listeners: CloudWorkspaceListeners,
+  listeners: Pick<CloudWorkspaceListeners, 'onBrands' | 'onUsers'>,
   onError: (err: string) => void,
 ): Unsubscribe {
   const clients = getFirebaseClients();
@@ -217,18 +252,10 @@ export function subscribeToCloudWorkspace(
 
   if (!mode.isGlobal && mode.scopedBrandIds.length === 0) {
     listeners.onBrands([]);
-    listeners.onPosts([]);
-    listeners.onDesignRequests?.([]);
-    listeners.onArticles([]);
-    listeners.onTrackedLinks([]);
-    listeners.onEnquiries([]);
-    listeners.onFestivals([]);
-    listeners.onReportSnapshots?.([]);
     listeners.onUsers([profile]);
     return () => {};
   }
 
-  // 1. Brands + Users
   if (mode.isGlobal) {
     unsubs.push(
       onSnapshot(
@@ -269,12 +296,55 @@ export function subscribeToCloudWorkspace(
     }
   }
 
-  // 2. Scoped or Global top-level brand collections
-  const scopedFilter = mode.isGlobal ? [] : [where('brandId', 'in', mode.scopedBrandIds.slice(0, 30))];
+  return () => {
+    for (const unsub of unsubs) unsub();
+  };
+}
+
+/**
+ * Subscribes to workspace content collections bounded to the active brand (when set) and last 60 days,
+ * keeping daily Firestore reads inside Google's free tier across open tabs and page reloads.
+ */
+export function subscribeToWorkspaceCollections(
+  profile: UserProfile,
+  listeners: Omit<CloudWorkspaceListeners, 'onBrands' | 'onUsers'>,
+  onError: (err: string) => void,
+  opts: WorkspaceSubscribeOptions = {},
+): Unsubscribe {
+  const clients = getFirebaseClients();
+  if (!clients) return () => {};
+  const { db } = clients;
+  const mode = resolveQueryMode(profile);
+  const scope = resolveWorkspaceBrandScope(mode, opts.activeBrandId);
+  const unsubs: Unsubscribe[] = [];
+
+  if (scope.empty) {
+    listeners.onPosts([]);
+    listeners.onDesignRequests?.([]);
+    listeners.onArticles([]);
+    listeners.onTrackedLinks([]);
+    listeners.onEnquiries([]);
+    listeners.onFestivals([]);
+    listeners.onReportSnapshots?.([]);
+    return () => {};
+  }
+
+  const brandFilter = scope.singleBrandId
+    ? [where('brandId', '==', scope.singleBrandId)]
+    : scope.brandIds
+      ? [where('brandId', 'in', scope.brandIds)]
+      : [];
+  const cutoffIso = workspaceWindowStartIso(opts.windowDays ?? DEFAULT_WORKSPACE_WINDOW_DAYS);
 
   unsubs.push(
     onSnapshot(
-      query(collection(db, 'socialPosts'), ...scopedFilter),
+      query(
+        collection(db, 'socialPosts'),
+        ...brandFilter,
+        where('updatedAt', '>=', cutoffIso),
+        orderBy('updatedAt', 'desc'),
+        limit(250),
+      ),
       (snap) => {
         listeners.onPosts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SocialPost, 'id'>) })));
       },
@@ -285,7 +355,13 @@ export function subscribeToCloudWorkspace(
     const onReqs = listeners.onDesignRequests;
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'designRequests'), ...scopedFilter),
+        query(
+          collection(db, 'designRequests'),
+          ...brandFilter,
+          where('updatedAt', '>=', cutoffIso),
+          orderBy('updatedAt', 'desc'),
+          limit(150),
+        ),
         (snap) => {
           onReqs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DesignRequest, 'id'>) })));
         },
@@ -295,7 +371,13 @@ export function subscribeToCloudWorkspace(
   }
   unsubs.push(
     onSnapshot(
-      query(collection(db, 'articles'), ...scopedFilter),
+      query(
+        collection(db, 'articles'),
+        ...brandFilter,
+        where('updatedAt', '>=', cutoffIso),
+        orderBy('updatedAt', 'desc'),
+        limit(200),
+      ),
       (snap) => {
         listeners.onArticles(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BrandArticle, 'id'>) })));
       },
@@ -305,21 +387,21 @@ export function subscribeToCloudWorkspace(
   let stopped = false;
   const loadSecondaryWorkspaceData = () => {
     void Promise.all([
-      getDocs(query(collection(db, 'trackedLinks'), ...scopedFilter, limit(250)))
+      getDocs(query(collection(db, 'trackedLinks'), ...brandFilter, limit(250)))
         .then((snap) => {
           if (!stopped) {
             listeners.onTrackedLinks(snap.docs.map((d) => ({ code: d.id, ...(d.data() as Omit<TrackedLink, 'code'>) })));
           }
         })
         .catch((err) => !stopped && onError(err instanceof Error ? err.message : 'Failed to load links')),
-      getDocs(query(collection(db, 'enquiries'), ...scopedFilter, limit(250)))
+      getDocs(query(collection(db, 'enquiries'), ...brandFilter, limit(250)))
         .then((snap) => {
           if (!stopped) {
             listeners.onEnquiries(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Enquiry, 'id'>) })));
           }
         })
         .catch((err) => !stopped && onError(err instanceof Error ? err.message : 'Failed to load enquiries')),
-      getDocs(query(collection(db, 'festivals'), ...scopedFilter, limit(100)))
+      getDocs(query(collection(db, 'festivals'), ...brandFilter, limit(100)))
         .then((snap) => {
           if (!stopped) {
             listeners.onFestivals(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FestivalEvent, 'id'>) })));
@@ -327,7 +409,7 @@ export function subscribeToCloudWorkspace(
         })
         .catch((err) => !stopped && onError(err instanceof Error ? err.message : 'Failed to load festivals')),
       listeners.onReportSnapshots
-        ? getDocs(query(collection(db, 'reportSnapshots'), ...scopedFilter, limit(100)))
+        ? getDocs(query(collection(db, 'reportSnapshots'), ...brandFilter, limit(100)))
             .then((snap) => {
               if (!stopped) {
                 listeners.onReportSnapshots?.(
@@ -346,6 +428,24 @@ export function subscribeToCloudWorkspace(
     stopped = true;
     window.clearInterval(secondaryTimer);
     for (const unsub of unsubs) unsub();
+  };
+}
+
+/**
+ * Subscribes to all workspace collections permitted for `profile`.
+ * Global Admin/Manager listens across all brands (or `opts.activeBrandId`); brand-scoped users query only their assigned brands.
+ */
+export function subscribeToCloudWorkspace(
+  profile: UserProfile,
+  listeners: CloudWorkspaceListeners,
+  onError: (err: string) => void,
+  opts: WorkspaceSubscribeOptions = {},
+): Unsubscribe {
+  const unsubMeta = subscribeToWorkspaceMeta(profile, listeners, onError);
+  const unsubCollections = subscribeToWorkspaceCollections(profile, listeners, onError, opts);
+  return () => {
+    unsubMeta();
+    unsubCollections();
   };
 }
 
@@ -1667,6 +1767,21 @@ export async function saveServerUsageRecipients(
   recipients: import('@brand-studio/shared').UsageAlertRecipient[],
 ): Promise<{ recipients: import('@brand-studio/shared').UsageAlertRecipient[] }> {
   return callCloudFunction('teamApi', { action: 'usage-alert-settings', recipients });
+}
+
+/** Server use history (owner ask, 2026-12-17): India days of one month, months of one year, and every year. */
+export interface ServerUsageHistory {
+  month: string;
+  year: string;
+  lastRunAt: string | null;
+  lastError: string | null;
+  days: import('@brand-studio/shared').UsageDayRecord[];
+  months: import('@brand-studio/shared').UsageRollupRecord[];
+  years: import('@brand-studio/shared').UsageRollupRecord[];
+}
+
+export async function loadServerUsageHistory(month?: string, year?: string): Promise<ServerUsageHistory> {
+  return callCloudFunction<ServerUsageHistory>('teamApi', { action: 'usage-history', month, year });
 }
 
 /** One read per session for the Admin banner (no live listener). */

@@ -23,6 +23,8 @@ export const PC_KEY_ACTIONS = [
   'bridge-heartbeat',
   'pc-jobs-next',
   'pc-job-done',
+  // Activity log (2026-12-17): Canva and AI tool calls, returns and failures.
+  'bridge-activity',
 ] as const;
 
 export function pcKeyAllowed(action: string): boolean {

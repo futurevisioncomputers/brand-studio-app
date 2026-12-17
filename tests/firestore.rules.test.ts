@@ -6,7 +6,7 @@ import {
   initializeTestEnvironment,
   type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
+import { addDoc, collection, deleteDoc, doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
 import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
 
 let testEnv: RulesTestEnvironment;
@@ -215,5 +215,27 @@ describe('Firestore security rules (per-brand RBAC + Phase 2 collections)', () =
     await assertFails(getDoc(doc(manager, 'platformUsage/latest')));
     await assertFails(getDoc(doc(manager, 'platformUsage/settings')));
     await assertFails(getDoc(doc(mixed, 'platformUsage/latest')));
+  });
+
+  it('lets only Admins read the activity log, and nobody add, change or delete entries from the app', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'auditLogs/e1'), { event: 'post.posted', result: 'ok', atMs: 1 });
+      await setDoc(doc(db, 'auditState/devices-u-admin'), { devices: {} });
+    });
+    const admin = testEnv.authenticatedContext('u-admin', { email_verified: true }).firestore();
+    const manager = testEnv.authenticatedContext('u-manager', { email_verified: true }).firestore();
+    const mixed = testEnv.authenticatedContext('u-mixed', { email_verified: true }).firestore();
+    const anon = testEnv.unauthenticatedContext().firestore();
+    await assertSucceeds(getDoc(doc(admin, 'auditLogs/e1')));
+    await assertFails(updateDoc(doc(admin, 'auditLogs/e1'), { result: 'failed' }));
+    await assertFails(deleteDoc(doc(admin, 'auditLogs/e1')));
+    await assertFails(addDoc(collection(admin, 'auditLogs'), { event: 'fake' }));
+    await assertFails(getDoc(doc(manager, 'auditLogs/e1')));
+    await assertFails(getDoc(doc(mixed, 'auditLogs/e1')));
+    await assertFails(getDoc(doc(anon, 'auditLogs/e1')));
+    await assertFails(addDoc(collection(anon, 'auditLogs'), { event: 'fake' }));
+    await assertFails(getDoc(doc(admin, 'auditState/devices-u-admin')));
+    await assertFails(setDoc(doc(admin, 'auditState/x'), { a: 1 }));
   });
 });

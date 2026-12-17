@@ -71,7 +71,7 @@ export function runCanvaMcpCheck(timeoutMs = 20_000, provider = 'gemini') {
   });
 }
 
-const CANVA_PROVIDER_FALLBACK_ORDER = ['gemini', 'codex', 'claude'];
+const CANVA_PROVIDER_FALLBACK_ORDER = ['gemini', 'claude', 'codex'];
 
 /** Keeps the last answer per provider for `maxAgeMs` so polling stays cheap; `force` re-checks now. */
 export function createCanvaChecker(check = runCanvaMcpCheck, maxAgeMs = 4 * 60 * 1000, now = () => Date.now()) {
@@ -112,13 +112,14 @@ export function createCanvaChecker(check = runCanvaMcpCheck, maxAgeMs = 4 * 60 *
   };
 }
 
-/** Resolves the Path A provider (`gemini` preferred, falling back to `codex` then `claude` in auto mode) that has Canva signed in. */
+/** Resolves the Path A provider (`gemini` preferred, falling back to `claude` then `codex` in auto mode) that has Canva signed in. */
 export async function resolveCanvaProvider({
   canvaConnected,
   available = CANVA_PROVIDER_FALLBACK_ORDER,
   preferred,
   pickPathAProvider,
   force = false,
+  isLimited,
 }) {
   const explicit = typeof preferred === 'string' && preferred.trim() && preferred.trim() !== 'auto' ? preferred.trim() : '';
   if (explicit) {
@@ -127,9 +128,16 @@ export async function resolveCanvaProvider({
     return { provider: chosen, canvaConnected: await canvaConnected({ force, provider: chosen }) };
   }
   const primary = pickPathAProvider(available, preferred);
-  const candidates = Array.from(
+  const rawCandidates = Array.from(
     new Set([primary, ...CANVA_PROVIDER_FALLBACK_ORDER.filter((p) => available.includes(p))].filter(Boolean)),
   );
+  const candidates =
+    typeof isLimited === 'function'
+      ? [
+          ...rawCandidates.filter((p) => !isLimited(p)),
+          ...rawCandidates.filter((p) => isLimited(p)),
+        ]
+      : rawCandidates;
   for (const candidate of candidates) {
     if (await canvaConnected({ force, provider: candidate })) {
       return { provider: candidate, canvaConnected: true };

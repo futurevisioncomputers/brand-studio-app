@@ -49,6 +49,40 @@ export async function sendHeartbeat({ call, providers, canvaConnected, version }
   return r;
 }
 
+/**
+ * Activity log (owner ask, 2026-12-17): the PC tells Brand Studio when it calls Canva or an AI tool, when the
+ * tool returns, and when it fails. Only the tool, the step, ids, how long it took and a cleaned error go out;
+ * never a prompt, a picture, a key or a file path. Sending is best effort: a log problem never stops a job.
+ */
+export function makeActivityReporter({ call, log = console, now = () => Date.now() }) {
+  return (brandId, item) => {
+    const entry = { ...item, at: new Date(now()).toISOString() };
+    if (entry.step === 'fail' && entry.error !== undefined) entry.error = String(entry.error).slice(0, 300);
+    Promise.resolve()
+      .then(() => call({ action: 'bridge-activity', brandId, items: [entry] }))
+      .then((r) => {
+        if (r && r.res && !r.res.ok) log.warn(`Activity log refused (${r.res.status}).`);
+      })
+      .catch((err) => log.warn(`Activity log failed: ${err?.message || err}`));
+  };
+}
+
+/** Runs one tool step and reports call, return or fail around it. */
+async function reported(report, brandId, base, run, now = () => Date.now()) {
+  const t0 = now();
+  report(brandId, { ...base, step: 'call' });
+  try {
+    const out = await run();
+    report(brandId, { ...base, step: 'return', ms: now() - t0 });
+    return out;
+  } catch (err) {
+    report(brandId, { ...base, step: 'fail', ms: now() - t0, error: err instanceof Error ? err.message : String(err) });
+    throw err;
+  }
+}
+
+const noReport = () => {};
+
 /** Claims one job and runs it. Returns the job id it ran, or null when there was none. */
 export async function runPcJobOnce({ call, routines }) {
   const next = await call({ action: 'pc-jobs-next' });
@@ -112,8 +146,9 @@ export function makeCoverRoutine({
   maxWaitMs = 45 * 60 * 1000,
   makeAiCover = realMakeAiCover,
   packsRoot = resolve(APP_ROOT, 'packs'),
+  report = noReport,
 }) {
-  return async ({ brandId, input }) => {
+  return async ({ brandId, input, jobId }) => {
     const articleId = String(input.articleId || '');
     const title = String(input.title || '').trim();
     if (!articleId || !title) throw new Error('A cover job needs the article id and title.');
@@ -121,17 +156,20 @@ export function makeCoverRoutine({
     if (maker === 'ai') {
       if (!AI_COVER_BRANDS.has(brandId)) throw new Error(`The AI cover backup has no layout for brand "${brandId}" yet.`);
       const packDir = resolve(packsRoot, 'ai-covers', `${brandId}-${articleId}-${Date.now().toString(36)}`.replace(/[^A-Za-z0-9_-]/g, '-'));
-      await makeAiCover({ title, brandId, packDir });
+      const base = { tool: 'ai_image', purpose: 'cover', jobId, articleId };
+      await reported(report, brandId, base, () => makeAiCover({ title, brandId, packDir }));
       return uploadAndAttach({ call, brandId, articleId, packDir, maker });
     }
-    const packDir = await runCanvaPackJob({
-      f,
-      localBase,
-      sleep,
-      maxWaitMs,
-      what: 'cover',
-      body: { brandId, topicPrompt: title, postCount: 1, coverOnly: true, articleTitle: title },
-    });
+    const packDir = await reported(report, brandId, { tool: 'canva', purpose: 'cover', jobId, articleId }, () =>
+      runCanvaPackJob({
+        f,
+        localBase,
+        sleep,
+        maxWaitMs,
+        what: 'cover',
+        body: { brandId, topicPrompt: title, postCount: 1, coverOnly: true, articleTitle: title },
+      }),
+    );
     return uploadAndAttach({ call, brandId, articleId, packDir, maker });
   };
 }
@@ -207,6 +245,7 @@ export function makeDesignRoutine({
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   maxWaitMs = 45 * 60 * 1000,
   defaultProvider = 'gemini',
+  report = noReport,
 }) {
   return async ({ brandId, input, jobId }) => {
     const requestId = String(input.requestId || '');
@@ -218,7 +257,9 @@ export function makeDesignRoutine({
     } else {
       if (!topic) throw new Error('A design job needs its topic.');
       const format = String(input.format || 'carousel');
-      packDir = await runCanvaPackJob({ f, localBase, sleep, maxWaitMs, what: 'post design', body: { brandId, topicPrompt: topic, postCount: 1, format } });
+      packDir = await reported(report, brandId, { tool: 'canva', purpose: 'design', jobId }, () =>
+        runCanvaPackJob({ f, localBase, sleep, maxWaitMs, what: 'post design', body: { brandId, topicPrompt: topic, postCount: 1, format } }),
+      );
     }
     const manifest = JSON.parse(readFileSync(resolve(packDir, 'social-pack.json'), 'utf8'));
     const post = (Array.isArray(manifest) ? manifest : manifest?.posts || [])[0];
@@ -246,15 +287,35 @@ export function makeDesignRoutine({
       if (!up.res.ok || !up.json.url) throw new Error(up.json.error || 'A post media upload failed.');
       mediaUrls.push(up.json.url);
     }
+    let coverUrl = '';
+    const coverRel = typeof post.coverFile === 'string' ? post.coverFile.trim() : '';
+    if (coverRel && !files.includes(coverRel)) {
+      const coverTarget = packFile(packDir, coverRel);
+      const coverExt = extname(coverTarget).toLowerCase();
+      const coverType = POST_MEDIA_TYPES[coverExt];
+      if (coverType && coverType.startsWith('image/')) {
+        const upCover = await call({
+          action: 'bridge-upload-visual',
+          purpose: 'post',
+          brandId,
+          name: `post-${requestId}-cover${coverExt}`.replace(/[^a-z0-9._-]/gi, '-').toLowerCase(),
+          contentType: coverType,
+          dataBase64: readFileSync(coverTarget).toString('base64'),
+        });
+        if (upCover.res.ok && upCover.json.url) coverUrl = upCover.json.url;
+      }
+    }
     const saved = await call({
       action: 'bridge-save-post',
       requestId,
       jobId,
       mediaUrls,
+      ...(coverUrl ? { coverUrl } : {}),
       captions: {
         instagramCaption: String(post.instagramCaption || ''),
         facebookText: String(post.facebookText || ''),
         linkedinText: String(post.linkedinText || ''),
+        ...(post.googleBusinessText ? { googleBusinessText: String(post.googleBusinessText) } : {}),
       },
       provider: defaultProvider || 'gemini',
     });

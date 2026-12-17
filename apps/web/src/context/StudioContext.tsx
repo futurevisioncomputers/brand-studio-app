@@ -160,11 +160,13 @@ import {
   type ReportEmailInput,
   emptyCloudWorkspaceData,
   subscribeToBrandConnections,
-  subscribeToCloudWorkspace,
   subscribeToOwnUserProfile,
+  subscribeToWorkspaceCollections,
+  subscribeToWorkspaceMeta,
   uploadBrandMediaToStorage,
 } from '../services/cloudStore';
 import { CanvaWaitError, articleCoverRequest, pluginPackStartError, waitForPcJob } from '../services/pcJobs';
+import { recordSignIn, recordSignOut } from '../services/activityLog';
 
 export type NavTab =
   | 'dashboard'
@@ -197,6 +199,7 @@ export type SettingsSection =
   | 'team'
   | 'system'
   | 'usage'
+  | 'activity'
   | 'advanced';
 
 export interface ToastMessage {
@@ -864,20 +867,19 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return () => unsub();
   }, [fbUser]);
 
-  // Live Firestore collections listener once user profile is active.
+  // Activity log (2026-12-17): one sign-in record per real sign-in (the server ignores page reloads).
+  useEffect(() => {
+    if (!isFirebaseConfigured || !fbUser?.emailVerified || !profileLoaded) return;
+    void recordSignIn();
+  }, [fbUser, profileLoaded]);
+
+  // Live brands + users metadata listener once user profile is active.
   useEffect(() => {
     if (!isFirebaseConfigured || !fbUser?.emailVerified || !cloudProfile || cloudProfile.status !== 'active') return;
-    return subscribeToCloudWorkspace(
+    return subscribeToWorkspaceMeta(
       cloudProfile,
       {
         onBrands: setBrands,
-        onPosts: setPosts,
-        onDesignRequests: setDesignRequests,
-        onArticles: setArticles,
-        onTrackedLinks: setTrackedLinks,
-        onEnquiries: setEnquiries,
-        onFestivals: setFestivals,
-        onReportSnapshots: setReportSnapshots,
         onUsers: setUsers,
       },
       (err) => setCloudError(err),
@@ -1099,6 +1101,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   async function signOutCloud(): Promise<void> {
     const clients = getFirebaseClients();
     if (!clients) return;
+    // Activity log: recorded while the sign-in still works; never holds up signing out.
+    await Promise.race([recordSignOut(), new Promise((r) => setTimeout(r, 1500))]);
     await signOut(clients.auth);
   }
 
@@ -1119,6 +1123,27 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     if (visibleBrands.some((b) => b.id === activeBrandId)) return activeBrandId;
     return visibleBrands[0]?.id ?? '';
   }, [activeBrandId, visibleBrands]);
+
+  // Live workspace collections bounded to the active brand and last 60 days (free-tier read guard).
+  useEffect(() => {
+    if (!isFirebaseConfigured || !fbUser?.emailVerified || !cloudProfile || cloudProfile.status !== 'active') return;
+    if (!resolvedBrandId) return;
+    return subscribeToWorkspaceCollections(
+      cloudProfile,
+      {
+        onPosts: setPosts,
+        onDesignRequests: setDesignRequests,
+        onArticles: setArticles,
+        onTrackedLinks: setTrackedLinks,
+        onEnquiries: setEnquiries,
+        onFestivals: setFestivals,
+        onReportSnapshots: setReportSnapshots,
+      },
+      (err) => setCloudError(err),
+      { activeBrandId: resolvedBrandId },
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fbUser?.emailVerified, cloudProfile?.uid, cloudProfile?.status, cloudProfile?.globalRole, JSON.stringify(cloudProfile?.brandRoles ?? {}), resolvedBrandId]);
 
   const activeBrand = useMemo(
     () => (!resolvedBrandId || resolvedBrandId === 'all' ? undefined : visibleBrands.find((b) => b.id === resolvedBrandId)),

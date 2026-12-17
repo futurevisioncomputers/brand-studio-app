@@ -15,3 +15,5 @@ export * from './engagement';
 export * from './learnFromHistory';
 export * from './whatsapp';
 export * from './freeTier';
+export * from './usageHistory';
+export * from './activityLog';

@@ -5,7 +5,7 @@ import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DEFAULT_BRAND_API, WRITER_TOKEN_PATH, readWriterToken, runAllEnabledFromCli } from './nightly-articles.mjs';
 import { loadSeriesKit, reelsFirstError, seriesPromptBlock } from './seriesKit.mjs';
-import { makeCoverRoutine, makeDesignRoutine, makePcCall, startPcLink } from './pcLink.mjs';
+import { makeActivityReporter, makeCoverRoutine, makeDesignRoutine, makePcCall, startPcLink } from './pcLink.mjs';
 import { PC_HOURS_NOTE, insidePcHours, nextPcWindowStart } from './pcHours.mjs';
 import { createCanvaChecker, resolveCanvaProvider, runCanvaMcpCheck } from './canvaCheck.mjs';
 import { getScannerStatus, readScannerConfig, saveScannerConfig, scanReadOnlyChats } from './whatsappScanner.mjs';
@@ -20,16 +20,19 @@ import {
   buildAutoCampaignPrompt,
   buildPluginPackJobPrompt,
   buildPostDraftPrompt,
+  createProviderLimiter,
   detectAvailableProviders,
   ensurePackReelAudio,
   executeLocalCliPrompt,
   executeWorkspaceCliJob,
+  isProviderLimitError,
   parseCliJsonResponse,
   recordUsedCanvaTemplates,
   makeArticleVisuals,
   renderArticleMotions,
   resolvePathAProvider,
   resolveProvider,
+  runCliWithLimitFallback,
   runNerditCraftAudit,
   validateCanvaPackManifest,
 } from './runner.mjs';
@@ -146,10 +149,31 @@ export function createCliBridgeServer(deps = {}) {
   const renderMotions = deps.renderArticleMotions ?? renderArticleMotions;
   // Fix 53 part 5: a Canva design job runs only when the Canva connector is signed in.
   const canvaConnected = createCanvaChecker(deps.checkCanvaConnected ?? runCanvaMcpCheck);
+  const limiter = deps.providerLimiter ?? createProviderLimiter();
+
+  function runCliAuto(provider, availableProviders, prompt, timeoutMs, allowFallback = true) {
+    return runCliWithLimitFallback({
+      provider,
+      availableProviders,
+      prompt,
+      timeoutMs,
+      runCli,
+      limiter,
+      allowFallback,
+    });
+  }
 
   /** Fix 53: the article's animated visuals, with one retry (runner.mjs makeArticleVisuals). */
-  function makeVisuals(provider, body, markdown, motions, packDir) {
-    return makeArticleVisuals({ provider, body, markdown, motions, packDir, runCli, renderMotions });
+  function makeVisuals(provider, body, markdown, motions, packDir, availableProviders = getProviders()) {
+    return makeArticleVisuals({
+      provider,
+      body,
+      markdown,
+      motions,
+      packDir,
+      runCli: (p, pr, t) => runCliAuto(p, availableProviders, pr, t).then((r) => r.output),
+      renderMotions,
+    });
   }
   const usedTemplatesPath = deps.usedTemplatesPath ?? CANVA_USED_TEMPLATES_PATH;
   // Fix 53: where the PC daily writer's token is kept (git-ignored), handed over by the app's Settings.
@@ -224,6 +248,7 @@ export function createCliBridgeServer(deps = {}) {
         available: getProviders(),
         preferred: requested,
         pickPathAProvider,
+        isLimited: limiter.isLimited,
       });
       sendJson(res, 200, { ok: true, canvaConnected: resolved.canvaConnected, provider: resolved.provider || 'gemini' });
       return;
@@ -292,8 +317,10 @@ export function createCliBridgeServer(deps = {}) {
 
         const prompt =
           url.pathname === '/draft-post' ? buildPostDraftPrompt(body) : buildArticleDraftPrompt(body);
-        const raw = await runCli(provider, prompt);
-        const parsed = parseCliJsonResponse(raw);
+        const allowFallback = !requested || requested === 'auto';
+        const ran = await runCliAuto(provider, availableProviders, prompt, 120_000, allowFallback);
+        const usedProvider = ran.provider;
+        const parsed = parseCliJsonResponse(ran.output);
 
         if (url.pathname === '/draft-post') {
           const instagramCaption = String(parsed.instagramCaption || '');
@@ -304,7 +331,7 @@ export function createCliBridgeServer(deps = {}) {
           });
           sendJson(res, 200, {
             ok: true,
-            provider,
+            provider: usedProvider,
             instagramCaption,
             facebookText,
             linkedinText,
@@ -318,11 +345,11 @@ export function createCliBridgeServer(deps = {}) {
           .toLowerCase()
           .replace(/[^a-z0-9-]+/g, '-') || 'brand';
         const articlePackDir = resolve(packsRoot, 'cli-articles', `${brandSlug}-${Date.now().toString(36)}`);
-        const rendered = await makeVisuals(provider, body, markdown, parsed.motions, articlePackDir);
+        const rendered = await makeVisuals(usedProvider, body, markdown, parsed.motions, articlePackDir, availableProviders);
         const craftAudit = await auditCraft({ articleMarkdown: markdown });
         sendJson(res, 200, {
           ok: true,
-          provider,
+          provider: usedProvider,
           packDir: articlePackDir,
           markdown,
           secondaryKeywords: Array.isArray(parsed.secondaryKeywords)
@@ -359,9 +386,12 @@ export function createCliBridgeServer(deps = {}) {
           return;
         }
         let motions = [];
+        let activeProvider = provider;
+        const allowFallback = !requested || requested === 'auto';
         try {
-          const raw = await runCli(provider, buildArticleIllustratePrompt(body), 120_000);
-          const parsed = parseCliJsonResponse(raw);
+          const ran = await runCliAuto(provider, availableProviders, buildArticleIllustratePrompt(body), 120_000, allowFallback);
+          activeProvider = ran.provider;
+          const parsed = parseCliJsonResponse(ran.output);
           if (Array.isArray(parsed.motions)) motions = parsed.motions;
         } catch (err) {
           console.warn(`Make pictures: the CLI answer could not be read (${provider}): ${err instanceof Error ? err.message : err}`);
@@ -370,11 +400,11 @@ export function createCliBridgeServer(deps = {}) {
           .toLowerCase()
           .replace(/[^a-z0-9-]+/g, '-') || 'brand';
         const articlePackDir = resolve(packsRoot, 'cli-articles', `${brandSlug}-illus-${Date.now().toString(36)}`);
-        const rendered = await makeVisuals(provider, body, markdown, motions, articlePackDir);
+        const rendered = await makeVisuals(activeProvider, body, markdown, motions, articlePackDir, availableProviders);
         if (rendered.visualFiles.length < 2) {
           sendJson(res, 422, {
             ok: false,
-            provider,
+            provider: activeProvider,
             visualFiles: rendered.visualFiles,
             refused: rendered.refused,
             error: `${rendered.visualFiles.length} animated visuals passed; an article needs at least 2. ${rendered.refused
@@ -386,7 +416,7 @@ export function createCliBridgeServer(deps = {}) {
         }
         sendJson(res, 200, {
           ok: true,
-          provider,
+          provider: activeProvider,
           packDir: articlePackDir,
           visualFiles: rendered.visualFiles,
           refused: rendered.refused,
@@ -415,8 +445,10 @@ export function createCliBridgeServer(deps = {}) {
           return;
         }
         const prompt = buildAutoCampaignPrompt(body);
-        const raw = await runCli(provider, prompt, 180_000);
-        const parsed = parseCliJsonResponse(raw);
+        const allowFallback = !requested || requested === 'auto';
+        const ran = await runCliAuto(provider, availableProviders, prompt, 180_000, allowFallback);
+        const activeProvider = ran.provider;
+        const parsed = parseCliJsonResponse(ran.output);
         const posts = Array.isArray(parsed.posts) ? parsed.posts : [];
         const article = parsed.article && typeof parsed.article === 'object' ? parsed.article : null;
         let articlePackDir = '';
@@ -427,11 +459,12 @@ export function createCliBridgeServer(deps = {}) {
             .replace(/[^a-z0-9-]+/g, '-') || 'brand';
           articlePackDir = resolve(packsRoot, 'cli-articles', `${brandSlug}-${Date.now().toString(36)}`);
           const rendered = await makeVisuals(
-            provider,
+            activeProvider,
             { ...body, title: article.title || body.topicPrompt },
             article.markdown,
             article.motions,
             articlePackDir,
+            availableProviders,
           );
           visualFiles = rendered.visualFiles;
         }
@@ -441,7 +474,7 @@ export function createCliBridgeServer(deps = {}) {
         });
         sendJson(res, 200, {
           ok: true,
-          provider,
+          provider: activeProvider,
           posts,
           article,
           packDir: articlePackDir || undefined,
@@ -491,6 +524,7 @@ export function createCliBridgeServer(deps = {}) {
           preferred: requestedProvider,
           pickPathAProvider,
           force: true,
+          isLimited: limiter.isLimited,
         });
         const provider = canvaPick.provider || pickPathAProvider(availableProviders, requestedProvider);
         if (!canvaPick.canvaConnected) {
@@ -520,20 +554,54 @@ export function createCliBridgeServer(deps = {}) {
         };
         saveJobRecord(jobRecord);
 
-        const prompt = buildPluginPackJobPrompt({ ...body, packDir, seriesKit: undefined });
-        const isSeriesOrStaged = Boolean(body.seriesId && !body.coverOnly) || prompt.includes('Pre-staged unused fresh design ready:');
-        void runWorkspaceJob(
-          provider,
-          prompt,
-          PATH_A_DEFAULT_TIMEOUT_MS,
-          (progressStep) => {
-            jobRecord = { ...jobRecord, step: progressStep, updatedAt: new Date().toISOString() };
-            saveJobRecord(jobRecord);
-          },
-          { allowBrowserUse: !isSeriesOrStaged },
-        )
-          .then(async (output) => {
+        const allowAutoFallback = !requestedProvider || requestedProvider === 'auto';
+        const fallbackPool = ['gemini', 'codex', 'claude'].filter((p) => availableProviders.includes(p));
+        const tried = new Set();
+
+        const runWithFallback = async (activeProvider) => {
+          tried.add(activeProvider);
+          const prompt = buildPluginPackJobPrompt({ ...body, packDir, provider: activeProvider, seriesKit: undefined });
+          const isSeriesOrStaged = Boolean(body.seriesId && !body.coverOnly) || prompt.includes('Pre-staged unused fresh design ready:');
+          const allowBrowserUse = activeProvider === 'codex' || !isSeriesOrStaged;
+          try {
+            const output = await runWorkspaceJob(
+              activeProvider,
+              prompt,
+              PATH_A_DEFAULT_TIMEOUT_MS,
+              (progressStep) => {
+                jobRecord = { ...jobRecord, step: progressStep, updatedAt: new Date().toISOString() };
+                saveJobRecord(jobRecord);
+              },
+              { allowBrowserUse },
+            );
             const manifestPath = resolve(packDir, 'social-pack.json');
+            if (!existsSync(manifestPath) && isProviderLimitError(output)) {
+              throw new Error(String(output).replace(/\s+/g, ' ').trim().slice(-240));
+            }
+            return { output, manifestPath };
+          } catch (err) {
+            if (allowAutoFallback && isProviderLimitError(err)) {
+              limiter.markLimited(activeProvider);
+              for (const nextProvider of fallbackPool) {
+                if (tried.has(nextProvider) || limiter.isLimited(nextProvider)) continue;
+                if (await canvaConnected({ force: true, provider: nextProvider })) {
+                  jobRecord = {
+                    ...jobRecord,
+                    provider: nextProvider,
+                    step: `${activeProvider} token/usage limit reached — switching to ${nextProvider}...`,
+                    updatedAt: new Date().toISOString(),
+                  };
+                  saveJobRecord(jobRecord);
+                  return runWithFallback(nextProvider);
+                }
+              }
+            }
+            throw err;
+          }
+        };
+
+        void runWithFallback(provider)
+          .then(async ({ output, manifestPath }) => {
             if (!existsSync(manifestPath)) {
               const tail = String(output || '').replace(/\s+/g, ' ').trim().slice(-240);
               saveJobRecord({
@@ -821,6 +889,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const call = makePcCall({ apiUrl: String(process.env.BRAND_STUDIO_API_URL || DEFAULT_BRAND_API), token: () => readWriterToken() || token });
     const localBase = `http://127.0.0.1:${DEFAULT_PORT}`;
     const checker = createCanvaChecker();
+    // Activity log: Canva and AI tool calls, returns and failures go to Brand Studio's log.
+    const report = makeActivityReporter({ call });
     startPcLink({
       call,
       version: BRIDGE_VERSION,
@@ -831,8 +901,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           const r = await runAllEnabledFromCli({ manual: true });
           return { saved: (r.saved ?? []).join(',') || 'none', failed: (r.failed ?? []).length, note: r.skipped || '' };
         },
-        cover: makeCoverRoutine({ call, localBase }),
-        design_request: makeDesignRoutine({ call, localBase, defaultProvider: resolvePathAProvider(available) || 'gemini' }),
+        cover: makeCoverRoutine({ call, localBase, report }),
+        design_request: makeDesignRoutine({ call, localBase, defaultProvider: resolvePathAProvider(available) || 'gemini', report }),
       },
     });
   });

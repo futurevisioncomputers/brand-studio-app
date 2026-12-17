@@ -8,6 +8,7 @@ import {
   type ServerUsageReport,
 } from '../services/cloudStore';
 import { useStudio } from '../context/StudioContext';
+import UsageHistoryPanel from './UsageHistoryPanel';
 
 const LEVEL_STYLE: Record<UsageLevel, { text: string; bar: string; chip: string }> = {
   ok: { text: 'Fine', bar: 'bg-emerald-500', chip: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
@@ -187,6 +188,8 @@ export default function ServerUsagePanel() {
           ))}
         </div>
       )}
+
+      <UsageHistoryPanel />
 
       {report?.storageLocation && (
         <p className="text-xs text-slate-500">

@@ -7,6 +7,17 @@
  * "Check now". Needs the functions' service account to have Monitoring Viewer (roles/monitoring.viewer).
  */
 import {
+  USAGE_HISTORY_BACKFILL_DAYS,
+  addDays,
+  istDayStart,
+  monthsOf,
+  pointsToDayTotals,
+  rollupMonth,
+  rollupYear,
+  usageHistoryDaysToFetch,
+  type UsageDayRecord,
+  type UsagePoint,
+  type UsageRollupRecord,
   evaluateUsage,
   pacificPeriodStart,
   storageBucketIsInFreeRegion,
@@ -42,7 +53,7 @@ export const USAGE_QUERIES: readonly MonitoringQuery[] = [
   { id: 'server_requests', metricType: 'run.googleapis.com/request_count', period: 'month', aligner: 'ALIGN_SUM' },
   { id: 'server_cpu_seconds', metricType: 'run.googleapis.com/container/cpu/allocation_time', period: 'month', aligner: 'ALIGN_SUM' },
   { id: 'server_memory_gib_seconds', metricType: 'run.googleapis.com/container/memory/allocation_time', period: 'month', aligner: 'ALIGN_SUM' },
-  { id: 'hosting_bytes_sent', metricType: 'firebasehosting.googleapis.com/network/sent_bytes', period: 'day', aligner: 'ALIGN_SUM' },
+  { id: 'hosting_bytes_sent', metricType: 'firebasehosting.googleapis.com/network/sent_bytes_count', period: 'day', aligner: 'ALIGN_SUM' },
   { id: 'storage_bytes', metricType: 'storage.googleapis.com/storage/total_bytes', period: 'month', aligner: 'ALIGN_MAX', gaugeLookbackHours: 48 },
 ];
 
@@ -178,4 +189,101 @@ export function usageCheckDue(lastCheckedAt: string | undefined, now: Date): boo
   if (!lastCheckedAt) return true;
   const t = Date.parse(lastCheckedAt);
   return !Number.isFinite(t) || now.getTime() - t >= USAGE_CHECK_EVERY_MS;
+}
+
+// ---------- Daily history (owner ask, 2026-12-17) ----------
+
+
+/**
+ * One Monitoring read per metric for a run of whole India days, with Google adding up each day itself
+ * (alignment of 24 hours from India midnight). Returns the day totals per metric; a failed read leaves
+ * that metric out and lists it in `missing`.
+ */
+export async function fetchDailyUsage(
+  projectId: string,
+  accessToken: string,
+  days: readonly string[],
+  f: FetchLike = fetch as unknown as FetchLike,
+): Promise<{ byDay: Record<string, UsageValuesLike>; missing: UsageMetricId[] }> {
+  const byDay: Record<string, UsageValuesLike> = {};
+  const missing: UsageMetricId[] = [];
+  if (days.length === 0) return { byDay, missing };
+  const start = istDayStart(days[0]);
+  const end = istDayStart(addDays(days[days.length - 1], 1));
+  for (const q of USAGE_QUERIES) {
+    const params = new URLSearchParams({
+      filter: `metric.type = "${q.metricType}"`,
+      'interval.startTime': start.toISOString(),
+      'interval.endTime': end.toISOString(),
+      'aggregation.alignmentPeriod': '86400s',
+      'aggregation.perSeriesAligner': q.aligner,
+      'aggregation.crossSeriesReducer': 'REDUCE_SUM',
+      view: 'FULL',
+    });
+    try {
+      const res = await f(`${MONITORING_BASE}/projects/${encodeURIComponent(projectId)}/timeSeries?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!res.ok) {
+        missing.push(q.id);
+        continue;
+      }
+      const body = (await res.json()) as { timeSeries?: Array<{ points?: Array<{ interval?: { endTime?: string }; value?: Record<string, unknown> }> }> };
+      const points: UsagePoint[] = [];
+      for (const s of body.timeSeries ?? []) {
+        for (const p of s.points ?? []) {
+          const v = p.value ?? {};
+          const n = Number(v.int64Value ?? v.doubleValue ?? NaN);
+          if (p.interval?.endTime && Number.isFinite(n)) points.push({ endTime: p.interval.endTime, value: n * (q.scale ?? 1) });
+        }
+      }
+      const totals = pointsToDayTotals(points, q.aligner === 'ALIGN_MAX');
+      for (const day of days) {
+        // No point for a day means nothing was used that day (for counters); a level stays unknown.
+        const v = totals[day] ?? (q.aligner === 'ALIGN_MAX' ? undefined : 0);
+        if (v === undefined) continue;
+        (byDay[day] ??= {})[q.id] = v;
+      }
+    } catch {
+      missing.push(q.id);
+    }
+  }
+  return { byDay, missing };
+}
+
+type UsageValuesLike = Partial<Record<UsageMetricId, number>>;
+
+export interface UsageHistoryDeps {
+  projectId: string;
+  getAccessToken(): Promise<string>;
+  /** The last India day already saved, if any. */
+  lastSavedDay(): Promise<string | undefined>;
+  saveDays(days: UsageDayRecord[]): Promise<void>;
+  loadDaysOfMonth(monthKey: string): Promise<UsageDayRecord[]>;
+  loadMonthsOfYear(yearKey: string): Promise<UsageRollupRecord[]>;
+  saveRollups(months: UsageRollupRecord[], years: UsageRollupRecord[]): Promise<void>;
+  fetch?: FetchLike;
+  now?: Date;
+}
+
+/** Saves finished India days (filling in up to 40 days the first time), then re-adds their months and years. */
+export async function runUsageHistory(deps: UsageHistoryDeps): Promise<{ days: string[]; missing: UsageMetricId[] }> {
+  const now = deps.now ?? new Date();
+  const days = usageHistoryDaysToFetch(await deps.lastSavedDay(), now).slice(-USAGE_HISTORY_BACKFILL_DAYS);
+  if (days.length === 0) return { days: [], missing: [] };
+  const token = await deps.getAccessToken();
+  const { byDay, missing } = await fetchDailyUsage(deps.projectId, token, days, deps.fetch);
+  if (missing.length === USAGE_QUERIES.length) throw new Error('Google gave no usage numbers. Check that the functions service account has the Monitoring Viewer role.');
+  const fetchedAt = now.toISOString();
+  const records: UsageDayRecord[] = days.map((day) => ({ day, values: byDay[day] ?? {}, ...(missing.length ? { missing } : {}), fetchedAt }));
+  await deps.saveDays(records);
+  const months: UsageRollupRecord[] = [];
+  for (const m of monthsOf(days)) months.push(rollupMonth(m, await deps.loadDaysOfMonth(m), now));
+  const years: UsageRollupRecord[] = [];
+  for (const y of [...new Set(months.map((m) => m.key.slice(0, 4)))]) {
+    const saved = (await deps.loadMonthsOfYear(y)).filter((m) => !months.some((n) => n.key === m.key));
+    years.push(rollupYear(y, [...saved, ...months.filter((m) => m.key.startsWith(`${y}-`))], now));
+  }
+  await deps.saveRollups(months, years);
+  return { days, missing };
 }
