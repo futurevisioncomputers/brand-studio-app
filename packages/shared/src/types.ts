@@ -282,7 +282,15 @@ export interface BrandProfile {
   /** IST date of the last "someone tried to write while the CLI Bridge was offline" mail (fix 53). */
   bridgeOfflineAlertSentAt?: string;
   /** Fix 53: what the PC daily writer reported today (IST day key), counted in the 13:00 IST offline mail. */
-  dailyWriterFailure?: { day: string; count: number; error: string };
+  dailyWriterFailure?: {
+    day: string;
+    count: number;
+    error: string;
+    /** The PC's AI tool for the last error (gemini, claude, codex); absent from older PC writers. */
+    tool?: string;
+    /** Where it failed: the AI tool writing or Brand Studio saving; absent from older PC writers. */
+    stage?: 'write' | 'save';
+  };
   /** Rotating topic queue used by the daily auto-article generator (never repeats recent topics). */
   dailyArticleTopics?: string[];
   /** When true, the daily scheduler also prepares 1 daily social post queued as `pending` for Manager approval. */

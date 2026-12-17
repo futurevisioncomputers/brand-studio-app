@@ -20,13 +20,14 @@ import {
   parseCliJsonResponse,
   resolvePathAProvider,
   resolveProvider,
+  runCliWithLimitFallback,
   runNerditCraftAudit,
   validateCanvaPackManifest,
 } from '../src/runner.mjs';
 import { createCliBridgeServer, isAllowedBridgeOrigin, resolveSafePackPath } from '../src/server.mjs';
 import { createCanvaChecker, parseCanvaMcpStatus } from '../src/canvaCheck.mjs';
 import { makeActivityReporter, makeCoverRoutine, makeDesignRoutine, makePcCall, runPcJobOnce, sendHeartbeat } from '../src/pcLink.mjs';
-import { runAllEnabledBrands } from '../src/nightly-articles.mjs';
+import { cleanWriterErrorText, runAllEnabledBrands } from '../src/nightly-articles.mjs';
 import { insidePcHours, nextPcWindowStart } from '../src/pcHours.mjs';
 import { HAS_NERDIT_PLUGIN } from './localPlugins';
 
@@ -704,7 +705,60 @@ describe('PC daily writer (fix 53)', () => {
     expect(calls.every((c) => c.token === 'bsw_x')).toBe(true);
     expect(main[1].body).toMatchObject({ brandId: 'futurevision', title: 'Power BI Roadmap', markdown: '# Power BI Roadmap\n\nbody' });
     expect(out.saved).toEqual(['futurevision']);
-    expect(out.failed).toEqual([{ brandId: 'nerdit', error: 'Too short' }]);
+    expect(main[3].body).toMatchObject({ stage: 'save', tool: 'claude' });
+    expect(out.failed).toEqual([{ brandId: 'nerdit', error: 'Too short', stage: 'save', tool: 'claude' }]);
+  });
+
+  it('the AI tool that failed last is named on the error', async () => {
+    const runCli = vi.fn(async (p: string) => {
+      throw new Error(p === 'gemini' ? 'Error authenticating: IneligibleTierError: This client is no longer supported for Gemini Code Assist for individuals.' : 'quota exceeded');
+    });
+    const err = await runCliWithLimitFallback({ provider: 'claude', availableProviders: ['claude', 'gemini'], prompt: 'x', runCli }).catch((e: unknown) => e);
+    expect(runCli).toHaveBeenCalledTimes(2);
+    expect((err as { provider?: string }).provider).toBe('gemini');
+  });
+
+  it('a failed AI tool is reported with its name, without the colour warning, cut at a word', async () => {
+    const calls: Array<{ action: string; body: Record<string, unknown> }> = [];
+    const f = vi.fn(async (_url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body);
+      calls.push({ action: body.action, body });
+      if (body.action === 'bridge-daily-plan') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            istDate: '2026-12-17',
+            briefs: [{ brandId: 'nerdit', brandName: 'NERDIT', industry: 'Tech', title: 'FastAPI Guide', kind: 'career roadmap', targetKeyword: 'fastapi', minWords: 600, maxWords: 1400 }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    const geminiErr = Object.assign(
+      new Error(
+        'Warning: 256-color support not detected. Using a terminal with at least 256-color support is recommended for a better visual experience.\nError authenticating: IneligibleTierError: This client is no longer supported for Gemini Code Assist for individuals.',
+      ),
+      { provider: 'gemini' },
+    );
+    await runAllEnabledBrands({
+      apiUrl: 'https://example.test/brandApi',
+      token: 'bsw_x',
+      fetch: f as never,
+      writeArticle: async () => {
+        throw geminiErr;
+      },
+      saveFiles: () => undefined,
+      now: IST('11:05'),
+    });
+    const report = calls.find((c) => c.action === 'bridge-writer-failed');
+    expect(report?.body).toMatchObject({
+      brandId: 'nerdit',
+      stage: 'write',
+      tool: 'gemini',
+      error: 'Error authenticating: IneligibleTierError: This client is no longer supported for Gemini Code Assist for individuals.',
+    });
+    expect(cleanWriterErrorText(`x ${'word '.repeat(300)}`, 50)).toMatch(/^x word( word)*…$/);
   });
 
   it('--all-enabled without a token says how to connect, and writes nothing', async () => {

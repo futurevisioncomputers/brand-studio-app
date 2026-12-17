@@ -184,6 +184,14 @@ export async function runCliWithLimitFallback({
       return { provider: current, output };
     } catch (err) {
       lastErr = err;
+      // The daily writer reports which AI tool failed, so the owner's mail can name it.
+      if (err && typeof err === 'object' && !err.provider) {
+        try {
+          err.provider = current;
+        } catch {
+          // a frozen error keeps its message only
+        }
+      }
       health?.recordFailure(current, err, now() - t0);
       if (isProviderLimitError(err)) limiter?.markLimited(current);
       if (!allowFallback || !isProviderLimitError(err) || i === candidates.length - 1) {
