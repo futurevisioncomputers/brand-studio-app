@@ -1,6 +1,13 @@
 import { useState } from 'react';
-import { toIstDatetimeLocalValue, toIstIsoString } from '@brand-studio/shared';
-import { CalendarDays, Check, CheckCircle2, Copy, Download, ExternalLink, Hand, MapPin, Music, Pencil, ShieldCheck } from 'lucide-react';
+import {
+  buildFbGroupShareText,
+  countDailyFbGroupShares,
+  FB_GROUP_DAILY_SAFE_CAP,
+  normalizeFacebookGroupUrl,
+  toIstDatetimeLocalValue,
+  toIstIsoString,
+} from '@brand-studio/shared';
+import { CalendarDays, Check, CheckCircle2, Copy, Download, ExternalLink, Hand, MapPin, Music, Pencil, Share2, ShieldCheck } from 'lucide-react';
 import { MANUAL_REEL_AUDIO_PRESETS, SocialMediaFrame } from '../components/SocialPostPreview';
 import { BrandAvatar } from '../components/ui/BrandAvatar';
 import { ScheduleDateTimePicker } from '../components/ui/DateTimeControls';
@@ -22,6 +29,7 @@ export default function PosterQueuePage() {
     activeBrand,
     posts,
     markManualPosted,
+    toggleFbGroupShare,
     can,
     updateBrand,
     updatePost,
@@ -37,6 +45,9 @@ export default function PosterQueuePage() {
   const [reschedulingId, setReschedulingId] = useState<string | null>(null);
   const [rescheduleDraft, setRescheduleDraft] = useState('');
   const [localGbpChecks, setLocalGbpChecks] = useState<Record<string, string[]>>({});
+  const [quickGroupName, setQuickGroupName] = useState('');
+  const [quickGroupUrl, setQuickGroupUrl] = useState('');
+  const [quickGroupNote, setQuickGroupNote] = useState('');
 
   const queue = posts.filter((p) => p.status === 'manual_queue' && (!activeBrand || p.brandId === activeBrand.id));
 
@@ -338,6 +349,214 @@ export default function PosterQueuePage() {
           })}
         </div>
       )}
+
+      {/* Facebook Groups safe manual share queue */}
+      <div className="rounded-3xl border border-stone-200 bg-white p-6 lg:p-7 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 text-lg font-extrabold text-slate-900">
+              <Share2 className="h-5 w-5 text-sky-700" /> Facebook Groups — Safe Share Queue
+            </h2>
+            <p className="mt-1 text-sm text-slate-500">
+              Meta discontinued automated group posting in 2024. Share your top published Page posts by hand (keep to at most {FB_GROUP_DAILY_SAFE_CAP} group shares per brand per day).
+            </p>
+          </div>
+          {activeBrand && (() => {
+            const todayShares = countDailyFbGroupShares(posts, activeBrand.id);
+            const atCap = todayShares >= FB_GROUP_DAILY_SAFE_CAP;
+            return (
+              <span
+                className={`rounded-full px-3.5 py-1.5 text-xs font-extrabold ${
+                  atCap ? 'bg-amber-100 text-amber-900' : 'bg-sky-50 text-sky-900'
+                }`}
+              >
+                Today: {todayShares} / {FB_GROUP_DAILY_SAFE_CAP} shares{atCap ? ' · Safety cap reached' : ''}
+              </span>
+            );
+          })()}
+        </div>
+
+        {activeBrand && can('edit_brand_settings', activeBrand.id) && (
+          <div className="rounded-2xl border border-stone-200 bg-stone-50/70 p-4 space-y-2.5">
+            <p className="text-xs font-extrabold text-slate-800">Add a target Facebook Group for {activeBrand.name}</p>
+            <div className="grid gap-2 sm:grid-cols-4">
+              <input
+                aria-label="Quick Facebook Group Name"
+                placeholder="Group name"
+                value={quickGroupName}
+                onChange={(e) => setQuickGroupName(e.target.value)}
+                className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+              />
+              <input
+                aria-label="Quick Facebook Group URL"
+                placeholder="https://www.facebook.com/groups/..."
+                value={quickGroupUrl}
+                onChange={(e) => setQuickGroupUrl(e.target.value)}
+                className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs sm:col-span-2"
+              />
+              <div className="flex gap-2">
+                <input
+                  aria-label="Quick Facebook Group Note"
+                  placeholder="Rule note (optional)"
+                  value={quickGroupNote}
+                  onChange={(e) => setQuickGroupNote(e.target.value)}
+                  className="min-w-0 flex-1 rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const name = quickGroupName.trim();
+                    const url = normalizeFacebookGroupUrl(quickGroupUrl);
+                    if (!name || !url) {
+                      showToast({ message: 'Enter a group name and valid facebook.com/groups/... URL.' });
+                      return;
+                    }
+                    const nextGroups = [
+                      ...(activeBrand.facebookGroups ?? []),
+                      {
+                        id: `fbg-${Date.now().toString(36)}`,
+                        name,
+                        url,
+                        ...(quickGroupNote.trim() ? { note: quickGroupNote.trim() } : {}),
+                      },
+                    ];
+                    updateBrand(activeBrand.id, { facebookGroups: nextGroups });
+                    setQuickGroupName('');
+                    setQuickGroupUrl('');
+                    setQuickGroupNote('');
+                    showToast({ message: `Added "${name}" to ${activeBrand.name}'s Share Queue.` });
+                  }}
+                  className="shrink-0 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                >
+                  + Add
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {(() => {
+          const targetBrands = activeBrand ? [activeBrand] : allBrands;
+          const fbPosts = posts
+            .filter(
+              (p) =>
+                p.results?.facebook?.status === 'posted' &&
+                targetBrands.some((b) => b.id === p.brandId),
+            )
+            .sort((a, b) =>
+              String(b.results?.facebook?.at || b.updatedAt).localeCompare(
+                String(a.results?.facebook?.at || a.updatedAt),
+              ),
+            )
+            .slice(0, 8);
+
+          if (fbPosts.length === 0) {
+            return (
+              <p className="rounded-2xl border border-stone-200 bg-stone-50 p-4 text-xs text-slate-600">
+                No published Facebook Page posts found yet for the current brand filter. Once a post publishes to Facebook, it will appear here ready to share into your groups.
+              </p>
+            );
+          }
+
+          return (
+            <div className="space-y-4">
+              {fbPosts.map((post) => {
+                const brand = allBrands.find((b) => b.id === post.brandId);
+                const groups = brand?.facebookGroups ?? [];
+                const shares = post.fbGroupShares ?? [];
+                const fbUrl = post.results?.facebook?.postUrl;
+                const shareText = buildFbGroupShareText(post);
+
+                return (
+                  <div key={post.id} className="rounded-2xl border border-stone-200 bg-stone-50/60 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          {brand && <span className="font-extrabold text-slate-700">{brand.name}</span>}
+                          <span className="rounded-full bg-sky-100 px-2.5 py-0.5 font-bold uppercase text-sky-900">
+                            {post.format === 'feed' ? 'Post' : post.format}
+                          </span>
+                          <span className="text-slate-500">
+                            {formatHumanSchedule(post.results?.facebook?.at || post.updatedAt)}
+                          </span>
+                        </div>
+                        <p className="text-sm font-extrabold text-slate-900">{post.title}</p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => copyCaption(`fbg-copy-${post.id}`, shareText)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-stone-100"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          {copiedId === `fbg-copy-${post.id}` ? 'Copied!' : 'Copy Share Text'}
+                        </button>
+                        {fbUrl && (
+                          <a
+                            href={fbUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded-xl border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-900 hover:bg-sky-100"
+                          >
+                            View FB Post <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+
+                    {groups.length === 0 ? (
+                      <p className="text-xs text-slate-500">
+                        No Facebook Groups saved for {brand?.name ?? 'this brand'} yet — add your curated groups above or in Brand Settings.
+                      </p>
+                    ) : (
+                      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                        {groups.map((g) => {
+                          const logged = shares.find((s) => s.groupId === g.id);
+                          const isShared = Boolean(logged);
+                          return (
+                            <div
+                              key={g.id}
+                              className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                                isShared ? 'border-emerald-200 bg-emerald-50/70' : 'border-stone-200 bg-white'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <p className="truncate font-bold text-slate-900">{g.name}</p>
+                                {g.note && <p className="truncate text-[11px] text-slate-500">{g.note}</p>}
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <a
+                                  href={g.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="rounded-lg border border-stone-200 bg-white px-2 py-1 font-bold text-sky-800 hover:bg-sky-50"
+                                >
+                                  Open
+                                </a>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleFbGroupShare(post.id, g.id, g.name, !isShared)}
+                                  className={`rounded-lg px-2 py-1 font-bold ${
+                                    isShared
+                                      ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                                      : 'border border-stone-300 bg-stone-50 text-slate-700 hover:bg-stone-100'
+                                  }`}
+                                >
+                                  {isShared ? 'Shared ✓' : 'Mark Shared'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
+      </div>
 
       {/* Google Business Profile weekly checklist */}
       <div className="rounded-3xl border border-stone-200 bg-white p-6 lg:p-7 space-y-5">

@@ -267,4 +267,39 @@ describe('pickAutoDesign (daily posts, Canva only)', () => {
       pausedBrands: ['nerdit'],
     });
   });
+
+  it('applies exponential failure backoff and preserves sanitized providerHealth in cleanHeartbeat', async () => {
+    const { cleanHeartbeat, designDonePatch, nextFailureBackoffMs, pickAutoDesign } = await import('../src/pcQueue');
+    expect(nextFailureBackoffMs(1, false)).toBe(5 * 60_000);
+    expect(nextFailureBackoffMs(2, false)).toBe(15 * 60_000);
+    expect(nextFailureBackoffMs(1, true)).toBe(60 * 60_000);
+
+    const fail1 = designDonePatch('job-1', 'Temporary render error', { jobId: 'job-1', canvaFails: 0 }, '2026-12-16T10:00:00Z');
+    expect(fail1?.drPatch.retryAfter).toBe('2026-12-16T10:05:00.000Z');
+
+    // Before retryAfter, pickAutoDesign skips it; after retryAfter, it picks it cleanly.
+    const dr = {
+      id: 'dr-retry',
+      brandId: 'futurevision',
+      status: 'waiting_for_pc',
+      createdAt: '2026-12-15T04:00:00Z',
+      source: 'daily_post',
+      lastPcTryAt: '2026-12-16T10:00:00Z',
+      retryAfter: '2026-12-16T10:05:00.000Z',
+    };
+    const hb = cleanHeartbeat(
+      {
+        bridgeVersion: '1.0.0',
+        providers: ['gemini', 'claude'],
+        canvaConnected: true,
+        providerHealth: {
+          gemini: { status: 'cooldown', calls: 3, successes: 1, failures: 2, consecutiveFailures: 2, backoffRemainingSec: 900, successRatePct: 33, lastError: '429 rate limit' },
+        },
+      },
+      '2026-12-16T10:02:00Z',
+    );
+    expect(hb.providerHealth?.gemini).toMatchObject({ status: 'cooldown', consecutiveFailures: 2, successRatePct: 33 });
+    expect(pickAutoDesign([dr], { ...hb, seenAt: '2026-12-16T10:02:00Z' }, Date.parse('2026-12-16T10:02:00Z'))).toBeNull();
+    expect(pickAutoDesign([dr], { ...hb, seenAt: '2026-12-16T10:06:00Z' }, Date.parse('2026-12-16T10:06:00Z'))?.id).toBe('dr-retry');
+  });
 });

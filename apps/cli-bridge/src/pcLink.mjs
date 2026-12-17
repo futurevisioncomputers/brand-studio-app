@@ -38,12 +38,14 @@ function refused(r, what) {
   throw new Error(`${what} refused (${status}): ${r?.json?.error || 'no reason given'}`);
 }
 
-export async function sendHeartbeat({ call, providers, canvaConnected, version }) {
+export async function sendHeartbeat({ call, providers, canvaConnected, version, providerHealth }) {
+  const healthSnap = typeof providerHealth === 'function' ? await providerHealth() : providerHealth;
   const r = await call({
     action: 'bridge-heartbeat',
     bridgeVersion: version,
     providers: providers(),
     canvaConnected: Boolean(await canvaConnected()),
+    ...(healthSnap && typeof healthSnap === 'object' ? { providerHealth: healthSnap } : {}),
   });
   refused(r, 'PC heartbeat');
   return r;
@@ -108,10 +110,10 @@ export async function runPcJobOnce({ call, routines }) {
 }
 
 /** Starts both loops. One job at a time: a poll that finds a job still running is skipped. */
-export function startPcLink({ call, routines, providers, canvaConnected, version, log = console }) {
+export function startPcLink({ call, routines, providers, canvaConnected, version, providerHealth, log = console }) {
   let busy = false;
   const beat = () =>
-    sendHeartbeat({ call, providers, canvaConnected, version }).catch((err) => log.warn(`PC heartbeat failed: ${err?.message || err}`));
+    sendHeartbeat({ call, providers, canvaConnected, version, providerHealth }).catch((err) => log.warn(`PC heartbeat failed: ${err?.message || err}`));
   const poll = async () => {
     if (busy) return;
     busy = true;

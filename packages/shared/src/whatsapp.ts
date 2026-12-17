@@ -183,7 +183,10 @@ export interface WhatsAppThread {
   assignedToUid?: string;
   notes?: string;
   matchedKeywords?: string[];
+  adId?: string;
   adTitle?: string;
+  referralSourceType?: string;
+  referralUrl?: string;
   lastText: string;
   lastMessageBy?: 'customer' | 'staff' | 'ai';
   lastMessageAt: string;

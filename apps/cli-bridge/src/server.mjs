@@ -8,6 +8,7 @@ import { loadSeriesKit, reelsFirstError, seriesPromptBlock } from './seriesKit.m
 import { makeActivityReporter, makeCoverRoutine, makeDesignRoutine, makePcCall, startPcLink } from './pcLink.mjs';
 import { PC_HOURS_NOTE, insidePcHours, nextPcWindowStart } from './pcHours.mjs';
 import { createCanvaChecker, resolveCanvaProvider, runCanvaMcpCheck } from './canvaCheck.mjs';
+import { createProviderHealth, PROVIDER_HEALTH_PATH } from './providerHealth.mjs';
 import { getScannerStatus, readScannerConfig, saveScannerConfig, scanReadOnlyChats } from './whatsappScanner.mjs';
 import {
   APP_ROOT,
@@ -150,6 +151,12 @@ export function createCliBridgeServer(deps = {}) {
   // Fix 53 part 5: a Canva design job runs only when the Canva connector is signed in.
   const canvaConnected = createCanvaChecker(deps.checkCanvaConnected ?? runCanvaMcpCheck);
   const limiter = deps.providerLimiter ?? createProviderLimiter();
+  const jobsDir = deps.jobsDir ?? resolve(APP_ROOT, 'apps', 'cli-bridge', '.jobs');
+  const health =
+    deps.providerHealth ??
+    createProviderHealth({
+      filePath: deps.providerHealthPath ?? (deps.jobsDir ? resolve(deps.jobsDir, 'provider-health.json') : PROVIDER_HEALTH_PATH),
+    });
 
   function runCliAuto(provider, availableProviders, prompt, timeoutMs, allowFallback = true) {
     return runCliWithLimitFallback({
@@ -159,6 +166,7 @@ export function createCliBridgeServer(deps = {}) {
       timeoutMs,
       runCli,
       limiter,
+      health,
       allowFallback,
     });
   }
@@ -185,7 +193,6 @@ export function createCliBridgeServer(deps = {}) {
     ((pack, currentDir = '') =>
       validateCanvaPackManifest(pack, deps.canvaCatalogPath ?? CANVA_CATALOG_PATH, usedTemplatesPath, currentDir));
   const packsRoot = deps.packsRoot ?? resolve(APP_ROOT, 'packs');
-  const jobsDir = deps.jobsDir ?? resolve(APP_ROOT, 'apps', 'cli-bridge', '.jobs');
   const jobs = new Map();
 
   function saveJobRecord(record) {
@@ -248,7 +255,8 @@ export function createCliBridgeServer(deps = {}) {
         available: getProviders(),
         preferred: requested,
         pickPathAProvider,
-        isLimited: limiter.isLimited,
+        isLimited: (p) => limiter.isLimited(p) || health.isCoolingDown(p),
+        orderCandidates: health.orderProviders,
       });
       sendJson(res, 200, { ok: true, canvaConnected: resolved.canvaConnected, provider: resolved.provider || 'gemini' });
       return;
@@ -294,6 +302,7 @@ export function createCliBridgeServer(deps = {}) {
         ok: Boolean(provider),
         provider,
         availableProviders,
+        providerHealth: health.snapshot(),
         localOnly: true,
         zeroApiKeys: true,
         error: provider ? undefined : 'No local AI CLI found on PATH (install/login codex, claude, or gemini).',
@@ -524,7 +533,8 @@ export function createCliBridgeServer(deps = {}) {
           preferred: requestedProvider,
           pickPathAProvider,
           force: true,
-          isLimited: limiter.isLimited,
+          isLimited: (p) => limiter.isLimited(p) || health.isCoolingDown(p),
+          orderCandidates: health.orderProviders,
         });
         const provider = canvaPick.provider || pickPathAProvider(availableProviders, requestedProvider);
         if (!canvaPick.canvaConnected) {
@@ -555,7 +565,7 @@ export function createCliBridgeServer(deps = {}) {
         saveJobRecord(jobRecord);
 
         const allowAutoFallback = !requestedProvider || requestedProvider === 'auto';
-        const fallbackPool = ['gemini', 'codex', 'claude'].filter((p) => availableProviders.includes(p));
+        const fallbackPool = health.orderProviders(['gemini', 'codex', 'claude'].filter((p) => availableProviders.includes(p)));
         const tried = new Set();
 
         const runWithFallback = async (activeProvider) => {
@@ -563,6 +573,7 @@ export function createCliBridgeServer(deps = {}) {
           const prompt = buildPluginPackJobPrompt({ ...body, packDir, provider: activeProvider, seriesKit: undefined });
           const isSeriesOrStaged = Boolean(body.seriesId && !body.coverOnly) || prompt.includes('Pre-staged unused fresh design ready:');
           const allowBrowserUse = activeProvider === 'codex' || !isSeriesOrStaged;
+          const t0 = Date.now();
           try {
             const output = await runWorkspaceJob(
               activeProvider,
@@ -578,12 +589,18 @@ export function createCliBridgeServer(deps = {}) {
             if (!existsSync(manifestPath) && isProviderLimitError(output)) {
               throw new Error(String(output).replace(/\s+/g, ' ').trim().slice(-240));
             }
+            if (existsSync(manifestPath)) {
+              health.recordSuccess(activeProvider, Date.now() - t0);
+            } else {
+              health.recordFailure(activeProvider, 'Manifest social-pack.json was not created', Date.now() - t0);
+            }
             return { output, manifestPath };
           } catch (err) {
+            health.recordFailure(activeProvider, err, Date.now() - t0);
+            if (isProviderLimitError(err)) limiter.markLimited(activeProvider);
             if (allowAutoFallback && isProviderLimitError(err)) {
-              limiter.markLimited(activeProvider);
               for (const nextProvider of fallbackPool) {
-                if (tried.has(nextProvider) || limiter.isLimited(nextProvider)) continue;
+                if (tried.has(nextProvider) || limiter.isLimited(nextProvider) || health.isCoolingDown(nextProvider)) continue;
                 if (await canvaConnected({ force: true, provider: nextProvider })) {
                   jobRecord = {
                     ...jobRecord,
@@ -873,7 +890,8 @@ export function createCliBridgeServer(deps = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const available = detectAvailableProviders();
   const provider = resolveProvider(process.env.CLI_PROVIDER, available);
-  const server = createCliBridgeServer();
+  const sharedHealth = createProviderHealth({ filePath: PROVIDER_HEALTH_PATH });
+  const server = createCliBridgeServer({ providerHealth: sharedHealth });
   server.listen(DEFAULT_PORT, DEFAULT_HOST, () => {
     console.log(
       `Brand Studio Local CLI Bridge listening on http://${DEFAULT_HOST}:${DEFAULT_PORT} ` +
@@ -896,6 +914,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       version: BRIDGE_VERSION,
       providers: () => detectAvailableProviders(),
       canvaConnected: () => checker({ available: detectAvailableProviders() }),
+      providerHealth: () => sharedHealth.snapshot(),
       routines: {
         write_article: async () => {
           const r = await runAllEnabledFromCli({ manual: true });

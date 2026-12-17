@@ -120,6 +120,7 @@ export async function resolveCanvaProvider({
   pickPathAProvider,
   force = false,
   isLimited,
+  orderCandidates,
 }) {
   const explicit = typeof preferred === 'string' && preferred.trim() && preferred.trim() !== 'auto' ? preferred.trim() : '';
   if (explicit) {
@@ -131,13 +132,14 @@ export async function resolveCanvaProvider({
   const rawCandidates = Array.from(
     new Set([primary, ...CANVA_PROVIDER_FALLBACK_ORDER.filter((p) => available.includes(p))].filter(Boolean)),
   );
+  const ordered = typeof orderCandidates === 'function' ? orderCandidates(rawCandidates) : rawCandidates;
   const candidates =
     typeof isLimited === 'function'
       ? [
-          ...rawCandidates.filter((p) => !isLimited(p)),
-          ...rawCandidates.filter((p) => isLimited(p)),
+          ...ordered.filter((p) => !isLimited(p)),
+          ...ordered.filter((p) => isLimited(p)),
         ]
-      : rawCandidates;
+      : ordered;
   for (const candidate of candidates) {
     if (await canvaConnected({ force, provider: candidate })) {
       return { provider: candidate, canvaConnected: true };

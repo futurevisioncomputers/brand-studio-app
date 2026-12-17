@@ -53,6 +53,9 @@ import {
   canvaWaitingMail,
   coverJobNeeded,
   nextCanvaWaitingJob,
+  normalizeFacebookGroupUrl,
+  buildFbGroupShareText,
+  countDailyFbGroupShares,
   type DesignRequest,
   type UserProfile,
 } from '../src/index';
@@ -1002,5 +1005,47 @@ describe('wait for Canva (fix 53 part 5)', () => {
     const mail = canvaWaitingMail(3);
     expect(mail.lines.join(' ')).toContain('Canva is not connected on the PC. 3 designs are waiting. Sign in to Canva and they will be made.');
     expect(canvaWaitingMail(1).lines.join(' ')).toContain('1 design is waiting.');
+  });
+});
+
+describe('Facebook Groups Safe Share Queue helpers', () => {
+  it('validates and normalizes Facebook Group URLs strictly', () => {
+    expect(normalizeFacebookGroupUrl('https://m.facebook.com/groups/suratjobs?ref=share')).toBe(
+      'https://www.facebook.com/groups/suratjobs/',
+    );
+    expect(normalizeFacebookGroupUrl('facebook.com/groups/123456789/')).toBe(
+      'https://www.facebook.com/groups/123456789/',
+    );
+    expect(normalizeFacebookGroupUrl('https://www.facebook.com/futurevisioncomputer/')).toBeNull();
+    expect(normalizeFacebookGroupUrl('https://evil.com/groups/test')).toBeNull();
+  });
+
+  it('builds a clean share text with the published Facebook post URL and counts IST daily shares', () => {
+    const text = buildFbGroupShareText({
+      title: 'Python Reel',
+      facebookText: 'Line 1 hook\nLine 2 value\nLine 3 extra',
+      instagramCaption: 'IG',
+      results: { facebook: { status: 'posted', at: '2026-12-17T10:00:00Z', postUrl: 'https://www.facebook.com/123' } },
+    });
+    expect(text).toBe('Line 1 hook\nLine 2 value\n\nhttps://www.facebook.com/123');
+
+    const count = countDailyFbGroupShares(
+      [
+        {
+          brandId: 'futurevision',
+          fbGroupShares: [
+            { groupId: 'g1', groupName: 'G1', sharedAt: '2026-12-17T06:00:00Z', sharedBy: 'u1' },
+            { groupId: 'g2', groupName: 'G2', sharedAt: '2026-12-16T06:00:00Z', sharedBy: 'u1' },
+          ],
+        },
+        {
+          brandId: 'nerdit',
+          fbGroupShares: [{ groupId: 'g3', groupName: 'G3', sharedAt: '2026-12-17T06:00:00Z', sharedBy: 'u1' }],
+        },
+      ],
+      'futurevision',
+      '2026-12-17T12:00:00Z',
+    );
+    expect(count).toBe(1);
   });
 });

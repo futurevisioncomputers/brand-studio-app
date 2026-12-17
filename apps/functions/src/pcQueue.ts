@@ -10,6 +10,22 @@ export const PC_SIGNAL_FRESH_MS = 10 * 60 * 1000;
 export const PC_CLAIM_STALE_MS = 50 * 60 * 1000;
 /** A waiting cover the PC already tried is not tried again for an hour. */
 export const AUTO_COVER_RETRY_MS = 60 * 60 * 1000;
+const FAILURE_BACKOFF_STEPS_MS = [5 * 60 * 1000, 15 * 60 * 1000, 45 * 60 * 1000, 120 * 60 * 1000];
+
+/** Exponential failure backoff so repeatedly failing jobs do not hammer PC/Cloud resources. */
+export function nextFailureBackoffMs(consecutiveFails: number, isQuotaOrAuth = false): number {
+  if (isQuotaOrAuth) return AUTO_COVER_RETRY_MS;
+  const n = Math.max(1, Math.trunc(Number(consecutiveFails) || 1));
+  return FAILURE_BACKOFF_STEPS_MS[Math.min(n - 1, FAILURE_BACKOFF_STEPS_MS.length - 1)];
+}
+
+/** True when a waiting request's backoff window has elapsed (uses `retryAfter` when present, else `AUTO_COVER_RETRY_MS`). */
+export function retryWindowElapsed(r: { lastPcTryAt?: string; retryAfter?: string }, nowMs: number): boolean {
+  const retryAt = Date.parse(String(r.retryAfter || ''));
+  if (Number.isFinite(retryAt)) return nowMs >= retryAt;
+  const t = Date.parse(String(r.lastPcTryAt || ''));
+  return !Number.isFinite(t) || nowMs - t >= AUTO_COVER_RETRY_MS;
+}
 
 /** The only actions the PC key may call; every other action is refused for it. */
 export const PC_KEY_ACTIONS = [
@@ -39,21 +55,55 @@ export function pcSignalFresh(seenAt: string | undefined, nowMs: number = Date.n
 
 const KNOWN_PROVIDERS = ['claude', 'codex', 'gemini', 'agy'];
 
+export interface ProviderHealthEntry {
+  status: 'healthy' | 'cooldown';
+  calls: number;
+  successes: number;
+  failures: number;
+  consecutiveFailures: number;
+  backoffRemainingSec: number;
+  successRatePct: number;
+  avgMs?: number;
+  lastError?: string;
+}
+
 export interface PcBridgeSignal {
   seenAt: string;
   bridgeVersion: string;
   providers: string[];
   canvaConnected: boolean;
+  providerHealth?: Record<string, ProviderHealthEntry>;
 }
 
 /** The `system/pcBridge` doc from a heartbeat: known fields only, stamped with the server's time. */
 export function cleanHeartbeat(body: Record<string, unknown>, nowIso: string): PcBridgeSignal {
   const providers = Array.isArray(body.providers) ? body.providers.map((p) => String(p)) : [];
+  const rawHealth = body.providerHealth && typeof body.providerHealth === 'object' ? (body.providerHealth as Record<string, unknown>) : null;
+  const providerHealth: Record<string, ProviderHealthEntry> = {};
+  if (rawHealth) {
+    for (const key of KNOWN_PROVIDERS) {
+      const item = rawHealth[key];
+      if (!item || typeof item !== 'object') continue;
+      const src = item as Record<string, unknown>;
+      providerHealth[key] = {
+        status: src.status === 'cooldown' ? 'cooldown' : 'healthy',
+        calls: Math.max(0, Math.trunc(Number(src.calls) || 0)),
+        successes: Math.max(0, Math.trunc(Number(src.successes) || 0)),
+        failures: Math.max(0, Math.trunc(Number(src.failures) || 0)),
+        consecutiveFailures: Math.max(0, Math.trunc(Number(src.consecutiveFailures) || 0)),
+        backoffRemainingSec: Math.max(0, Math.trunc(Number(src.backoffRemainingSec) || 0)),
+        successRatePct: Math.min(100, Math.max(0, Math.trunc(Number(src.successRatePct) || 0))),
+        ...(Number.isFinite(Number(src.avgMs)) && Number(src.avgMs) > 0 ? { avgMs: Math.trunc(Number(src.avgMs)) } : {}),
+        ...(typeof src.lastError === 'string' && src.lastError.trim() ? { lastError: src.lastError.trim().slice(0, 200) } : {}),
+      };
+    }
+  }
   return {
     seenAt: nowIso,
     bridgeVersion: String(body.bridgeVersion || '').replace(/[^0-9A-Za-z._-]/g, '').slice(0, 40),
     providers: KNOWN_PROVIDERS.filter((p) => providers.includes(p)),
     canvaConnected: body.canvaConnected === true,
+    ...(Object.keys(providerHealth).length > 0 ? { providerHealth } : {}),
   };
 }
 
@@ -184,6 +234,7 @@ export interface WaitingCover {
   brandId: string;
   articleId?: string;
   lastPcTryAt?: string;
+  retryAfter?: string;
   canvaFails?: number;
   aiFails?: number;
 }
@@ -206,10 +257,7 @@ export function pickAutoCover(
     .filter((r) => r.id.startsWith('dr-artcov-') && Boolean(r.articleId))
     .filter((r) => r.status === 'waiting_for_pc' || r.status === 'waiting_for_canva')
     .filter((r) => (Number(r.aiFails) || 0) < AI_TRIES_MAX)
-    .filter((r) => {
-      const t = Date.parse(String(r.lastPcTryAt || ''));
-      return !Number.isFinite(t) || nowMs - t >= AUTO_COVER_RETRY_MS;
-    })
+    .filter((r) => retryWindowElapsed(r, nowMs))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
   const first = open[0];
   if (!first) return null;
@@ -269,10 +317,23 @@ export function coverDonePatch(
 ): { drPatch: Record<string, unknown>; mailOwner: boolean; status: string } | null {
   const after = coverRequestAfterDone(jobId, error, dr, maker);
   if (!after) return null;
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const fails = maker === 'ai' ? after.aiFails : after.canvaFails;
+  const retryAfter =
+    error && after.status !== 'completed' && after.status !== 'failed'
+      ? new Date(nowMs + nextFailureBackoffMs(fails, /canva is not connected|quota|limit|429/i.test(error))).toISOString()
+      : undefined;
   return {
     status: after.status,
     mailOwner: after.mailOwner,
-    drPatch: { status: after.status, canvaFails: after.canvaFails, aiFails: after.aiFails, maker, updatedAt: nowIso },
+    drPatch: {
+      status: after.status,
+      canvaFails: after.canvaFails,
+      aiFails: after.aiFails,
+      maker,
+      ...(retryAfter ? { retryAfter } : {}),
+      updatedAt: nowIso,
+    },
   };
 }
 
@@ -284,6 +345,7 @@ export interface WaitingDesign {
   source: string;
   kind?: string;
   lastPcTryAt?: string;
+  retryAfter?: string;
   packDir?: string;
 }
 
@@ -303,10 +365,7 @@ export function pickAutoDesign(
   const open = requests
     .filter((r) => !r.id.startsWith('dr-artcov-') && r.kind !== 'article_cover' && AUTO_DESIGN_SOURCES.has(String(r.source)))
     .filter((r) => r.status === 'waiting_for_pc' || r.status === 'waiting_for_canva')
-    .filter((r) => {
-      const t = Date.parse(String(r.lastPcTryAt || ''));
-      return !Number.isFinite(t) || nowMs - t >= AUTO_COVER_RETRY_MS;
-    })
+    .filter((r) => retryWindowElapsed(r, nowMs))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
   return open[0] ?? null;
 }
@@ -351,11 +410,17 @@ export function designDonePatch(
   const after = coverRequestAfterDone(jobId, error, dr, 'canva');
   if (!after) return null;
   const exhausted = Boolean(error) && after.status === 'waiting_for_pc' && after.canvaFails >= 3;
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const retryAfter =
+    error && !exhausted && after.status !== 'completed'
+      ? new Date(nowMs + nextFailureBackoffMs(after.canvaFails, /canva is not connected|quota|limit|429/i.test(error))).toISOString()
+      : undefined;
   return {
     mailOwner: after.mailOwner || exhausted,
     drPatch: {
       status: exhausted ? 'failed' : after.status,
       canvaFails: after.canvaFails,
+      ...(retryAfter ? { retryAfter } : {}),
       updatedAt: nowIso,
     },
   };

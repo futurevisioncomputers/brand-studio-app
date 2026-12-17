@@ -253,6 +253,7 @@ const db = () => {
   }
   return firestore;
 };
+const activeStorageBucket = () => getStorage().bucket(process.env.BRAND_STORAGE_BUCKET || 'fv-brand-studio-us');
 
 async function claimPostTransaction(
   postId: string,
@@ -609,7 +610,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
           res.status(200).json({ ok: true });
           return;
         }
-        const bucket = getStorage().bucket().name;
+        const bucket = activeStorageBucket().name;
         const saved = await db().runTransaction(async (tx) => {
           const snap = await tx.get(drRef);
           const dr = snap.exists ? ({ ...(snap.data() as Omit<HeldRequest, 'id'>), id: snap.id } as HeldRequest) : null;
@@ -666,7 +667,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
         const artSnap = await artRef.get();
         if (!artSnap.exists) throw new HttpError(404, 'Article not found.');
         const art = artSnap.data() as BrandArticle;
-        if (!url.startsWith(visualUrlPrefix(getStorage().bucket().name, art.brandId))) {
+        if (!url.startsWith(visualUrlPrefix(activeStorageBucket().name, art.brandId))) {
           throw new HttpError(400, "The cover must be one of this brand's uploaded visuals.");
         }
         if (art.coverImageUrl) {
@@ -721,7 +722,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
         }
         const upBrand = await db().doc(`brands/${String(req.body?.brandId)}`).get();
         if (!upBrand.exists) throw new HttpError(404, 'Brand not found.');
-        const bucket = getStorage().bucket();
+        const bucket = activeStorageBucket();
         const downloadToken = randomUUID();
         await bucket.file(checked.path).save(checked.bytes, {
           contentType: checked.contentType,
@@ -750,7 +751,7 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
         if (refusal) throw new HttpError(422, refusal);
         const built = buildLocalDailyArticle(brand, input, nowIso);
         // Fix 53: the PC's animated visuals, only from this brand's own visuals folder.
-        const motionVisuals = cleanMotionVisuals(req.body?.motionVisuals, visualUrlPrefix(getStorage().bucket().name, brand.id));
+        const motionVisuals = cleanMotionVisuals(req.body?.motionVisuals, visualUrlPrefix(activeStorageBucket().name, brand.id));
         const article = motionVisuals.length ? { ...built, motionVisuals } : built;
         const artRef = db().doc(`articles/${article.id}`);
         const created = await db().runTransaction(async (tx) => {
@@ -1725,6 +1726,44 @@ export const socialApi = onRequest(
       return;
     }
 
+    if (action === 'mark-fb-group-shared') {
+      const { user } = await requireAction(req.headers.authorization, 'manual_post', brandId);
+      const postId = String(req.body?.postId || '');
+      const groupId = String(req.body?.groupId || '').trim();
+      const groupName = String(req.body?.groupName || '').trim();
+      const shared = req.body?.shared !== false;
+      if (!postId || !groupId || (shared && !groupName)) {
+        throw new HttpError(400, 'postId, groupId, and groupName are required.');
+      }
+
+      const postSnap = await db().doc(`socialPosts/${postId}`).get();
+      if (!postSnap.exists) throw new HttpError(404, 'Post not found.');
+      const post = { id: postSnap.id, ...(postSnap.data() as Omit<SocialPost, 'id'>) };
+      if (post.brandId !== brandId) throw new HttpError(403, 'Post does not belong to this brand.');
+      if (post.results?.facebook?.status !== 'posted') {
+        throw new HttpError(400, 'Post must be published to Facebook before sharing to groups.');
+      }
+
+      const nowIso = new Date().toISOString();
+      const prevShares = Array.isArray(post.fbGroupShares) ? post.fbGroupShares : [];
+      const filtered = prevShares.filter((s) => s.groupId !== groupId);
+      const fbGroupShares = shared
+        ? [
+            ...filtered,
+            {
+              groupId,
+              groupName: groupName.slice(0, 120),
+              sharedAt: nowIso,
+              sharedBy: user.uid,
+            },
+          ]
+        : filtered;
+
+      await postSnap.ref.update({ fbGroupShares, updatedAt: nowIso });
+      res.status(200).json({ ok: true, fbGroupShares });
+      return;
+    }
+
     throw new HttpError(400, `Unsupported action: ${action}`);
   } catch (err) {
     sendError(res, err);
@@ -2339,7 +2378,10 @@ export const runScheduledSocialPosts = onSchedule(
           tx.set(historyMarker, { lastRunDay: istDayKey(new Date()), lastRunAt: new Date().toISOString() }, { merge: true });
           return true;
         });
-        if (due) await runLiveUsageHistory();
+        if (due) {
+          await runLiveUsageHistory();
+          await cleanupOldWaMedia().catch((err) => console.warn('waMedia cleanup failed:', err instanceof Error ? err.message : err));
+        }
       } catch (err) {
         console.warn('Usage history failed:', err instanceof Error ? err.message : err);
         await db().doc('platformUsage/history').set({ lastError: err instanceof Error ? err.message.slice(0, 200) : 'failed' }, { merge: true }).catch(() => undefined);
@@ -2659,6 +2701,27 @@ export const teamApi = onRequest({ cors: true, invoker: 'public' }, withAudit('t
         days: daysSnap.docs.map((d) => d.data() as UsageDayRecord).sort(byKey),
         months: monthsSnap.docs.map((d) => d.data() as UsageRollupRecord).sort(byKey),
         years: yearsSnap.docs.map((d) => d.data() as UsageRollupRecord).sort(byKey),
+      });
+      return;
+    }
+
+    // Admin MCP token for reading system-wide activity logs and server usage reports (2026-12-17).
+    if (action === 'admin-mcp-token' || action === 'admin-mcp-rotate-token') {
+      const { user: actingAdmin } = await requireAction(req.headers.authorization, 'manage_users');
+      const secRef = db().doc('systemSecrets/adminMcp');
+      if (action === 'admin-mcp-rotate-token') {
+        const mcpToken = `bs_admin_mcp_${randomBytes(20).toString('hex')}`;
+        await secRef.set({ mcpToken, updatedAt: new Date().toISOString(), updatedBy: actingAdmin.uid }, { merge: true });
+        res.status(200).json({ ok: true, hasToken: true, mcpToken, mcpTokenLastFour: mcpToken.slice(-4) });
+        return;
+      }
+      const secSnap = await secRef.get();
+      const mcpToken = String(secSnap.data()?.mcpToken || '').trim();
+      res.status(200).json({
+        ok: true,
+        hasToken: Boolean(mcpToken),
+        mcpToken: mcpToken || null,
+        mcpTokenLastFour: mcpToken ? mcpToken.slice(-4) : null,
       });
       return;
     }
@@ -3793,17 +3856,27 @@ async function logMcpAudit(a: BrandMcpAudit, req: { headers: object; ip?: string
     return;
   }
   const sends = a.tool === 'whatsapp_draft_or_send_reply';
+  const adminTool = a.isAdmin === true;
+  const label = adminTool
+    ? `Admin MCP tool used (${a.tool})`
+    : sends
+      ? a.sendNow
+        ? 'WhatsApp reply sent by AI tool'
+        : 'WhatsApp reply drafted by AI tool'
+      : a.tool.startsWith('brand_')
+        ? `Brand MCP tool used (${a.tool})`
+        : 'WhatsApp tool used by AI';
   await writeAudit(
     {
       category: sends ? 'whatsapp' : 'tools',
       event: a.ok ? 'mcp.tool_call' : 'mcp.tool_failed',
-      label: `${sends ? (a.sendNow ? 'WhatsApp reply sent by AI tool' : 'WhatsApp reply drafted by AI tool') : 'WhatsApp tool used by AI'}${a.ok ? '' : ' (failed)'}`,
+      label: `${label}${a.ok ? '' : ' (failed)'}`,
       result: a.ok ? 'ok' : 'failed',
       brandId: a.brandId,
       details: { tool: a.tool.slice(0, 60) },
       error: a.error,
     },
-    { actorKind: 'mcp_token', actorLabel: 'WhatsApp tool key' },
+    { actorKind: 'mcp_token', actorLabel: adminTool ? 'Admin MCP key' : 'Brand MCP key' },
     meta,
     'mcp',
   );
@@ -3839,6 +3912,22 @@ async function runLiveUsageHistory() {
   return out;
 }
 
+/** Deletes WhatsApp media objects older than 30 days from the active bucket (runs once daily). */
+async function cleanupOldWaMedia(maxAgeDays = 30, limitPerRun = 200): Promise<number> {
+  const bucket = activeStorageBucket();
+  const cutoffMs = Date.now() - maxAgeDays * 86_400_000;
+  const [files] = await bucket.getFiles({ prefix: 'brands/', maxResults: 1000 });
+  const stale = files
+    .filter((f) => /\/waMedia\//.test(f.name))
+    .filter((f) => {
+      const created = Date.parse(String(f.metadata?.timeCreated || ''));
+      return Number.isFinite(created) && created < cutoffMs;
+    })
+    .slice(0, limitPerRun);
+  await Promise.all(stale.map((f) => f.delete({ ignoreNotFound: true })));
+  return stale.length;
+}
+
 /** Free-plan usage check with live Google reads, saving to platformUsage/* (Admin SDK only). */
 async function runLiveUsageCheck() {
   const projectId = usageProjectId();
@@ -3850,7 +3939,7 @@ async function runLiveUsageCheck() {
       return t.access_token;
     },
     getBucketInfo: async () => {
-      const bucket = getStorage().bucket();
+      const bucket = activeStorageBucket();
       const [meta] = await bucket.getMetadata();
       return { name: bucket.name, location: String((meta as { location?: string }).location || '') || undefined };
     },

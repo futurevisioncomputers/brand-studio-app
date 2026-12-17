@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PC_HOURS_NOTE, insidePcHours } from './pcHours.mjs';
+import { createProviderHealth, PROVIDER_HEALTH_PATH } from './providerHealth.mjs';
 import {
   buildArticleDraftPrompt,
   createProviderLimiter,
@@ -205,6 +206,7 @@ export async function runNightlyArticlesJob(options = {}) {
   const writtenFiles = [];
 
   const limiter = createProviderLimiter();
+  const health = createProviderHealth({ filePath: PROVIDER_HEALTH_PATH });
   const allowFallback = !options.provider && (!process.env.CLI_PROVIDER || process.env.CLI_PROVIDER === 'auto');
   for (let i = 0; i < briefs.length; i += 1) {
     const brief = briefs[i];
@@ -216,6 +218,7 @@ export async function runNightlyArticlesJob(options = {}) {
       timeoutMs: 180_000,
       runCli: executeLocalCliPrompt,
       limiter,
+      health,
       allowFallback,
     });
     const parsed = parseCliJsonResponse(ran.output);
@@ -258,6 +261,7 @@ export async function runAllEnabledFromCli(args) {
   mkdirSync(outDir, { recursive: true });
   const dateStamp = new Date().toISOString().slice(0, 10);
   const limiter = createProviderLimiter();
+  const health = createProviderHealth({ filePath: PROVIDER_HEALTH_PATH });
   const allowFallback = !args.provider && (!process.env.CLI_PROVIDER || process.env.CLI_PROVIDER === 'auto');
   return runAllEnabledBrands({
     apiUrl: String(args['api-url'] || process.env.BRAND_STUDIO_API_URL || DEFAULT_BRAND_API),
@@ -271,6 +275,7 @@ export async function runAllEnabledFromCli(args) {
         timeoutMs: 180_000,
         runCli: executeLocalCliPrompt,
         limiter,
+        health,
         allowFallback,
       });
       const activeProvider = ran.provider;
@@ -293,6 +298,7 @@ export async function runAllEnabledFromCli(args) {
             timeoutMs: t,
             runCli: executeLocalCliPrompt,
             limiter,
+            health,
             allowFallback,
           }).then((r) => r.output),
       });

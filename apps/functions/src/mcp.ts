@@ -22,6 +22,7 @@ import {
   type WhatsAppSecretDoc,
 } from './whatsapp';
 import { getBrandAnalyticsDigest } from './analyticsDigest';
+import { getAdminUsageAndErrorReport, getBrandActivityReport } from './mcpLogReport';
 
 const db = () => getFirestore();
 
@@ -203,7 +204,44 @@ export const BRAND_STUDIO_MCP_TOOLS: readonly McpToolDefinition[] = [
       },
     },
   },
+  {
+    name: 'brand_activity_report',
+    description:
+      'READ-ONLY ACTIVITY & ERROR LOG REPORT (no secrets/PII for brand tokens): returns grouped failure counts, Canva/AI/MCP tool health (success rate + avg duration), and compact recent activity entries for this brand (or any/all brands with an Admin MCP token). Use section="summary" (default) or "errors" | "recent" | "all".',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        brandId: { type: 'string', description: 'Optional for brand tokens (must match token scope); brandId or "all" for Admin MCP tokens.' },
+        days: { type: 'number', description: 'Lookback window in days (1-30, default 7).' },
+        category: {
+          type: 'string',
+          enum: ['all', 'auth', 'content', 'publish', 'whatsapp', 'tools', 'team', 'settings', 'access', 'data', 'system'],
+        },
+        result: { type: 'string', enum: ['all', 'ok', 'failed', 'denied'] },
+        errors_only: { type: 'boolean', description: 'Only include failed or denied entries (default false).' },
+        section: { type: 'string', enum: ['summary', 'errors', 'recent', 'all'], description: 'Default "summary" to save tokens.' },
+        limit: { type: 'number', description: 'Max entries when section is errors/recent/all (default 20, max 50).' },
+      },
+    },
+  },
 ];
+
+export const ADMIN_MCP_TOOLS: readonly McpToolDefinition[] = [
+  {
+    name: 'admin_usage_and_error_report',
+    description:
+      'ADMIN-ONLY SERVER USAGE & SYSTEM ERROR DIGEST: returns Google Cloud free-tier usage meters, daily/monthly/yearly usage history, PC bridge + CLI provider health, system-wide activity errors, and actionable recommendations.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        days: { type: 'number', description: 'Activity error lookback in days (1-30, default 7).' },
+        history_days: { type: 'number', description: 'Daily usage history rows to include (1-30, default 14).' },
+      },
+    },
+  },
+];
+
+export type McpCaller = { kind: 'admin' } | { kind: 'brand'; brand: BrandProfile };
 
 export async function resolveBrandMcpToken(token: string): Promise<{ brand: BrandProfile } | null> {
   const clean = String(token || '').trim();
@@ -217,6 +255,19 @@ export async function resolveBrandMcpToken(token: string): Promise<{ brand: Bran
     }
   }
   return null;
+}
+
+/** Resolves either an Admin MCP token (`systemSecrets/adminMcp`) or a per-brand MCP token. */
+export async function resolveMcpCaller(token: string): Promise<McpCaller | null> {
+  const clean = String(token || '').trim();
+  if (!clean || clean.length < 16) return null;
+  const adminSnap = await db().doc('systemSecrets/adminMcp').get();
+  const adminToken = String(adminSnap.data()?.mcpToken || '').trim();
+  if (adminToken && timingSafeTokenEqual(clean, adminToken)) {
+    return { kind: 'admin' };
+  }
+  const brandRes = await resolveBrandMcpToken(clean);
+  return brandRes ? { kind: 'brand', brand: brandRes.brand } : null;
 }
 
 function extractToken(req: {
@@ -615,7 +666,52 @@ export async function executeBrandMcpTool(
     });
   }
 
+  if (name === 'brand_activity_report') {
+    return getBrandActivityReport(brand.id, {
+      isAdmin: false,
+      days: Number(args.days ?? 7),
+      category: typeof args.category === 'string' ? args.category : undefined,
+      result: typeof args.result === 'string' ? args.result : undefined,
+      errorsOnly: args.errors_only === true || args.errorsOnly === true,
+      section: typeof args.section === 'string' ? args.section : 'summary',
+      limit: Number(args.limit ?? 20),
+    });
+  }
+
+  if (name === 'admin_usage_and_error_report') {
+    throw new Error('Access denied: admin_usage_and_error_report requires an Admin MCP token.');
+  }
+
   throw new Error(`Unknown MCP tool "${name}".`);
+}
+
+async function executeAdminMcpTool(name: string, args: Record<string, unknown> = {}): Promise<unknown> {
+  if (name === 'admin_usage_and_error_report') {
+    return getAdminUsageAndErrorReport({
+      days: Number(args.days ?? 7),
+      historyDays: Number(args.history_days ?? args.historyDays ?? 14),
+    });
+  }
+  if (name === 'brand_activity_report') {
+    const targetBrandId = typeof args.brandId === 'string' && args.brandId.trim() ? args.brandId.trim() : 'all';
+    return getBrandActivityReport(targetBrandId, {
+      isAdmin: true,
+      days: Number(args.days ?? 7),
+      category: typeof args.category === 'string' ? args.category : undefined,
+      result: typeof args.result === 'string' ? args.result : undefined,
+      errorsOnly: args.errors_only === true || args.errorsOnly === true,
+      section: typeof args.section === 'string' ? args.section : 'summary',
+      limit: Number(args.limit ?? 20),
+    });
+  }
+  const targetBrandId = typeof args.brandId === 'string' ? args.brandId.trim() : '';
+  if (!targetBrandId || targetBrandId === 'all') {
+    throw new Error(`Tool "${name}" requires a specific brandId when called with an Admin MCP token.`);
+  }
+  const brandSnap = await db().doc(`brands/${targetBrandId}`).get();
+  if (!brandSnap.exists) throw new Error(`Brand "${targetBrandId}" not found.`);
+  const brand: BrandProfile = { id: brandSnap.id, ...(brandSnap.data() as Omit<BrandProfile, 'id'>) };
+  return executeBrandMcpTool(brand, name, args);
 }
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2025-06-18', '2025-03-26', '2024-11-05']);
@@ -624,7 +720,7 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2025-06-18', '2025-03-26', '2024-1
 /** What the activity log keeps about an MCP call (2026-12-17): never the key or the tool's text. */
 export type BrandMcpAudit =
   | { kind: 'key_rejected'; hadKey: boolean }
-  | { kind: 'tool_call'; brandId: string; tool: string; ok: boolean; error?: string; sendNow?: boolean };
+  | { kind: 'tool_call'; brandId: string; tool: string; ok: boolean; error?: string; sendNow?: boolean; isAdmin?: boolean };
 
 export async function handleBrandMcpRequest(req: {
   method: string;
@@ -674,8 +770,8 @@ export async function handleBrandMcpRequest(req: {
   }
 
   const token = extractToken(req);
-  const resolved = await resolveBrandMcpToken(token);
-  if (!resolved) {
+  const caller = await resolveMcpCaller(token);
+  if (!caller) {
     return {
       audit: { kind: 'key_rejected', hadKey: Boolean(token) },
       status: 401,
@@ -689,7 +785,7 @@ export async function handleBrandMcpRequest(req: {
       },
     };
   }
-  const { brand } = resolved;
+  const scopeLabel = caller.kind === 'admin' ? 'admin' : caller.brand.id;
 
   const rpc = (req.body ?? {}) as {
     jsonrpc?: string;
@@ -730,7 +826,7 @@ export async function handleBrandMcpRequest(req: {
             resources: { subscribe: false, listChanged: false },
           },
           serverInfo: {
-            name: `brand-studio-${brand.id}`,
+            name: `brand-studio-${scopeLabel}`,
             version: '1.0.0',
           },
         },
@@ -742,19 +838,37 @@ export async function handleBrandMcpRequest(req: {
     }
 
     if (rpc.method === 'tools/list') {
-      return formatOut({ jsonrpc: '2.0', id, result: { tools: BRAND_STUDIO_MCP_TOOLS } });
+      const tools = caller.kind === 'admin' ? [...BRAND_STUDIO_MCP_TOOLS, ...ADMIN_MCP_TOOLS] : BRAND_STUDIO_MCP_TOOLS;
+      return formatOut({ jsonrpc: '2.0', id, result: { tools } });
     }
 
     if (rpc.method === 'tools/call') {
       const toolName = String(rpc.params?.name || '');
       const toolArgs = (rpc.params?.arguments ?? {}) as Record<string, unknown>;
+      const auditBrandId =
+        caller.kind === 'brand'
+          ? caller.brand.id
+          : typeof toolArgs.brandId === 'string' && toolArgs.brandId.trim() && toolArgs.brandId.trim() !== 'all'
+            ? toolArgs.brandId.trim()
+            : 'system';
       let data: unknown;
       try {
-        data = await executeBrandMcpTool(brand, toolName, toolArgs);
+        data =
+          caller.kind === 'admin'
+            ? await executeAdminMcpTool(toolName, toolArgs)
+            : await executeBrandMcpTool(caller.brand, toolName, toolArgs);
       } catch (err) {
         return {
           ...formatOut({ jsonrpc: '2.0', id, error: { code: -32000, message: err instanceof Error ? err.message : 'MCP execution error.' } }),
-          audit: { kind: 'tool_call', brandId: brand.id, tool: toolName, ok: false, error: err instanceof Error ? err.message : 'MCP execution error.', sendNow: toolArgs.sendNow === true },
+          audit: {
+            kind: 'tool_call',
+            brandId: auditBrandId,
+            tool: toolName,
+            ok: false,
+            error: err instanceof Error ? err.message : 'MCP execution error.',
+            sendNow: toolArgs.sendNow === true,
+            isAdmin: caller.kind === 'admin',
+          },
         };
       }
       return {
@@ -765,11 +879,39 @@ export async function handleBrandMcpRequest(req: {
             content: [{ type: 'text', text: JSON.stringify(data) }],
           },
         }),
-        audit: { kind: 'tool_call', brandId: brand.id, tool: toolName, ok: true, sendNow: toolArgs.sendNow === true },
+        audit: {
+          kind: 'tool_call',
+          brandId: auditBrandId,
+          tool: toolName,
+          ok: true,
+          sendNow: toolArgs.sendNow === true,
+          isAdmin: caller.kind === 'admin',
+        },
       };
     }
 
     if (rpc.method === 'resources/list') {
+      if (caller.kind === 'admin') {
+        return formatOut({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            resources: [
+              {
+                uri: 'system://admin/usage-and-errors',
+                name: 'Brand Studio Admin Server Usage & System Errors',
+                mimeType: 'application/json',
+              },
+              {
+                uri: 'system://admin/activity/report',
+                name: 'Brand Studio All-Brand Activity & Error Report',
+                mimeType: 'application/json',
+              },
+            ],
+          },
+        });
+      }
+      const brand = caller.brand;
       return formatOut({
         jsonrpc: '2.0',
         id,
@@ -785,6 +927,11 @@ export async function handleBrandMcpRequest(req: {
               name: `${brand.name} Analytics Digest`,
               mimeType: 'application/json',
             },
+            {
+              uri: `brand://${brand.id}/activity/report`,
+              name: `${brand.name} Activity & Error Report`,
+              mimeType: 'application/json',
+            },
           ],
         },
       });
@@ -792,6 +939,26 @@ export async function handleBrandMcpRequest(req: {
 
     if (rpc.method === 'resources/read') {
       const uri = String(rpc.params?.uri || '');
+      if (caller.kind === 'admin') {
+        if (uri === 'system://admin/usage-and-errors') {
+          const data = await executeAdminMcpTool('admin_usage_and_error_report', {});
+          return formatOut({
+            jsonrpc: '2.0',
+            id,
+            result: { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] },
+          });
+        }
+        if (uri === 'system://admin/activity/report') {
+          const data = await executeAdminMcpTool('brand_activity_report', { brandId: 'all', section: 'all' });
+          return formatOut({
+            jsonrpc: '2.0',
+            id,
+            result: { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] },
+          });
+        }
+        throw new Error(`Resource "${uri}" is not accessible.`);
+      }
+      const brand = caller.brand;
       if (uri === `brand://${brand.id}/whatsapp/followup-report`) {
         const data = await executeBrandMcpTool(brand, 'whatsapp_get_followup_report', {});
         return formatOut({
@@ -804,6 +971,16 @@ export async function handleBrandMcpRequest(req: {
       }
       if (uri === `brand://${brand.id}/analytics/digest`) {
         const data = await executeBrandMcpTool(brand, 'brand_analytics_digest', { section: 'all' });
+        return formatOut({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }],
+          },
+        });
+      }
+      if (uri === `brand://${brand.id}/activity/report`) {
+        const data = await executeBrandMcpTool(brand, 'brand_activity_report', { section: 'all' });
         return formatOut({
           jsonrpc: '2.0',
           id,

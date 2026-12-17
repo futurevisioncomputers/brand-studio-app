@@ -138,6 +138,8 @@ export const AUDITED_API_ACTIONS: Readonly<Record<string, CatalogItem>> = {
   'upsert-user': { event: 'team.member_saved', category: 'team', label: 'Team member added or changed' },
   'generate-invite-link': { event: 'team.invite_link', category: 'team', label: 'Invite link made' },
   'seed-starter-workspace': { event: 'settings.starter_workspace', category: 'settings', label: 'Starter workspace added' },
+  'admin-mcp-token': { event: 'key.admin_mcp_viewed', category: 'settings', label: 'Admin MCP key viewed' },
+  'admin-mcp-rotate-token': { event: 'key.admin_mcp_rotated', category: 'settings', label: 'Admin MCP key rotated' },
   // insightsApi
   'generate-monthly-report': { event: 'data.monthly_report', category: 'data', label: 'Monthly report made' },
   'set-report-email-config': { event: 'settings.report_mail', category: 'settings', label: 'Report mail settings changed' },

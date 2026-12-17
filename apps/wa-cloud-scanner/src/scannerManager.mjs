@@ -810,7 +810,7 @@ class BrandScannerSession {
       }
       if (uploadBuf.length > 3 * 1024 * 1024) return null;
 
-      const bucketName = process.env.FIREBASE_STORAGE_BUCKET || 'fv-brand-studio.firebasestorage.app';
+      const bucketName = process.env.FIREBASE_STORAGE_BUCKET || 'fv-brand-studio-us';
       const file = getStorage().bucket(bucketName).file(`brands/${this.brandId}/waMedia/${storedDocId}/${msgId}.${ext}`);
       await file.save(uploadBuf, { contentType: cleanMime || 'application/octet-stream', resumable: false });
       const mediaUrl = await getDownloadURL(file);

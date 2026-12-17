@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import {
   DAYS_OF_WEEK,
+  normalizeFacebookGroupUrl,
   SOCIAL_PLATFORMS,
   type BrandCreativeProfile,
   type BrandRulebook,
   type ChecklistItem,
   type CommentDmRule,
   type DayOfWeek,
+  type FacebookGroupTarget,
   type PlatformRulebook,
   type SocialPlatform,
   type WebsiteCmsType,
@@ -272,6 +274,10 @@ export default function BrandSettingsPage() {
   const [newDmCode, setNewDmCode] = useState('');
   const [dmTestBusy, setDmTestBusy] = useState(false);
   const [dmTestMsg, setDmTestMsg] = useState<string | null>(null);
+  const [facebookGroups, setFacebookGroups] = useState<FacebookGroupTarget[]>([]);
+  const [newFbGroupName, setNewFbGroupName] = useState('');
+  const [newFbGroupUrl, setNewFbGroupUrl] = useState('');
+  const [newFbGroupNote, setNewFbGroupNote] = useState('');
   const [savedVersion, setSavedVersion] = useState<number | null>(null);
 
   useEffect(() => {
@@ -313,6 +319,7 @@ export default function BrandSettingsPage() {
     setDefaultFirstComment(brand.defaultFirstCommentTemplate ?? '');
     setAutoPinArticle(brand.autoQueueArticlePinterest !== false);
     setDmRules(brand.commentAutomationRules ?? []);
+    setFacebookGroups(brand.facebookGroups ?? []);
     setSavedVersion(null);
   }, [brand]);
 
@@ -400,6 +407,7 @@ export default function BrandSettingsPage() {
       defaultFirstCommentTemplate: defaultFirstComment.trim() || undefined,
       autoQueueArticlePinterest: autoPinArticle,
       commentAutomationRules: dmRules,
+      facebookGroups,
     });
     setSavedVersion(nextVersion);
     showToast({ message: `Saved ${brand.name} brand rules (v${nextVersion}).` });
@@ -1066,6 +1074,87 @@ export default function BrandSettingsPage() {
                 </div>
               </div>
             </Field>
+          </div>
+
+          <div className="space-y-4 rounded-2xl border border-stone-200 bg-stone-50 p-5">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-900">Facebook Target Groups (Safe Manual Share Queue)</h3>
+              <p className="mt-0.5 text-xs text-slate-600">
+                Meta deprecated the Facebook Groups API in 2024. Save curated local/niche groups here so staff can safely share top Page posts by hand from <strong>Post by hand</strong> (max 3/day recommended).
+              </p>
+            </div>
+            <div className="space-y-2">
+              {facebookGroups.map((g) => (
+                <div
+                  key={g.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-extrabold text-slate-900">{g.name}</span>
+                    <span className="ml-2 truncate text-sky-700">{g.url}</span>
+                    {g.note && <p className="mt-0.5 text-[11px] text-slate-500">{g.note}</p>}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setFacebookGroups((prev) => prev.filter((x) => x.id !== g.id))}
+                    className="rounded-lg border border-stone-200 px-2 py-1 font-bold text-rose-700 hover:bg-rose-50"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+              <div className="grid gap-2 sm:grid-cols-3">
+                <input
+                  aria-label="Facebook Group Name"
+                  placeholder="Group name (e.g. Surat Jobs & Careers)"
+                  value={newFbGroupName}
+                  onChange={(e) => setNewFbGroupName(e.target.value)}
+                  className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                />
+                <input
+                  aria-label="Facebook Group URL"
+                  placeholder="https://www.facebook.com/groups/..."
+                  value={newFbGroupUrl}
+                  onChange={(e) => setNewFbGroupUrl(e.target.value)}
+                  className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs sm:col-span-2"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  aria-label="Facebook Group Rule Note"
+                  placeholder="Optional rule note (e.g. Tips only, no fee promos)"
+                  value={newFbGroupNote}
+                  onChange={(e) => setNewFbGroupNote(e.target.value)}
+                  className="min-w-48 flex-1 rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const name = newFbGroupName.trim();
+                    const url = normalizeFacebookGroupUrl(newFbGroupUrl);
+                    if (!name || !url) {
+                      showToast({ message: 'Enter a group name and valid https://www.facebook.com/groups/... URL.' });
+                      return;
+                    }
+                    setFacebookGroups((prev) => [
+                      ...prev,
+                      {
+                        id: `fbg-${Date.now().toString(36)}`,
+                        name,
+                        url,
+                        ...(newFbGroupNote.trim() ? { note: newFbGroupNote.trim() } : {}),
+                      },
+                    ]);
+                    setNewFbGroupName('');
+                    setNewFbGroupUrl('');
+                    setNewFbGroupNote('');
+                  }}
+                  className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                >
+                  + Add Facebook Group
+                </button>
+              </div>
+            </div>
           </div>
           </div>
         </div>

@@ -150,6 +150,42 @@ export async function callCloudFunction<T = Record<string, unknown>>(
   return data;
 }
 
+async function compressImageIfHelpful(file: File): Promise<File> {
+  if (
+    typeof document === 'undefined' ||
+    typeof createImageBitmap !== 'function' ||
+    !/^image\/(jpeg|jpg|png|webp)$/i.test(file.type) ||
+    file.size < 700 * 1024
+  ) {
+    return file;
+  }
+  try {
+    const bitmap = await createImageBitmap(file);
+    const maxSide = 1920;
+    const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      bitmap.close?.();
+      return file;
+    }
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    bitmap.close?.();
+    const outType = file.type === 'image/png' ? 'image/webp' : 'image/jpeg';
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, outType, 0.85));
+    if (!blob || blob.size >= file.size * 0.92) return file;
+    const ext = outType === 'image/webp' ? 'webp' : 'jpg';
+    const base = file.name.replace(/\.[^.]+$/, '');
+    return new File([blob], `${base}.${ext}`, { type: outType });
+  } catch {
+    return file;
+  }
+}
+
 export async function uploadBrandMediaToStorage(brandId: string, file: File): Promise<string> {
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
@@ -159,9 +195,10 @@ export async function uploadBrandMediaToStorage(brandId: string, file: File): Pr
   if (file.size >= 100 * 1024 * 1024) {
     throw new Error('File must be under 100 MB.');
   }
-  const path = buildBrandMediaStoragePath(brandId, file.name);
+  const uploadFile = await compressImageIfHelpful(file);
+  const path = buildBrandMediaStoragePath(brandId, uploadFile.name);
   const storageRef = ref(clients.storage, path);
-  await uploadBytes(storageRef, file, { contentType: file.type });
+  await uploadBytes(storageRef, uploadFile, { contentType: uploadFile.type });
   return getDownloadURL(storageRef);
 }
 
@@ -631,6 +668,33 @@ export async function cloudMarkManualPosted(
   const clients = getFirebaseClients();
   if (!clients) throw new Error('Firebase is not configured.');
   await updateDoc(doc(clients.db, 'socialPosts', postId), stripUndefined(patch));
+}
+
+export async function cloudToggleFbGroupShare(
+  brandId: string,
+  postId: string,
+  groupId: string,
+  groupName: string,
+  shared: boolean,
+  nextShares: NonNullable<SocialPost['fbGroupShares']>,
+): Promise<void> {
+  if (functionsBaseUrl) {
+    await callCloudFunction('socialApi', {
+      action: 'mark-fb-group-shared',
+      brandId,
+      postId,
+      groupId,
+      groupName,
+      shared,
+    });
+    return;
+  }
+  const clients = getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured.');
+  await updateDoc(doc(clients.db, 'socialPosts', postId), {
+    fbGroupShares: nextShares,
+    updatedAt: new Date().toISOString(),
+  });
 }
 
 export async function cloudUpdatePost(postId: string, patch: Partial<SocialPost>): Promise<void> {
@@ -1733,6 +1797,22 @@ export async function cloudRotateWhatsAppMcpToken(
   brandId: string,
 ): Promise<{ mcpToken: string; mcpTokenLastFour: string }> {
   return callCloudFunction('brandApi', { action: 'wa-rotate-mcp-token', brandId });
+}
+
+export async function cloudGetAdminMcpToken(): Promise<{
+  hasToken: boolean;
+  mcpToken: string | null;
+  mcpTokenLastFour: string | null;
+}> {
+  return callCloudFunction('teamApi', { action: 'admin-mcp-token' });
+}
+
+export async function cloudRotateAdminMcpToken(): Promise<{
+  hasToken: boolean;
+  mcpToken: string;
+  mcpTokenLastFour: string;
+}> {
+  return callCloudFunction('teamApi', { action: 'admin-mcp-rotate-token' });
 }
 
 /* ---------- Free-plan usage report (owner 2026-12-15, Admins only) ---------- */

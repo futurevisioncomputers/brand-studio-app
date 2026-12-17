@@ -629,3 +629,59 @@ export function toSlug(input: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
 }
+
+export const FB_GROUP_DAILY_SAFE_CAP = 3;
+
+/** Validates and normalizes a Facebook Group URL to `https://www.facebook.com/groups/...`, returning null if invalid. */
+export function normalizeFacebookGroupUrl(rawUrl: string): string | null {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return null;
+  const candidate = raw.startsWith('http://') || raw.startsWith('https://') ? raw : `https://${raw}`;
+  try {
+    const parsed = new URL(candidate);
+    const host = parsed.hostname.toLowerCase();
+    if (!['facebook.com', 'www.facebook.com', 'm.facebook.com', 'web.facebook.com'].includes(host)) {
+      return null;
+    }
+    const m = /^\/groups\/([^/?#]+)/i.exec(parsed.pathname);
+    if (!m || !m[1]) return null;
+    return `https://www.facebook.com/groups/${m[1]}/`;
+  } catch {
+    return null;
+  }
+}
+
+/** Builds a concise, non-spammy Facebook Group share caption paired with the published Page post link. */
+export function buildFbGroupShareText(
+  post: Pick<SocialPost, 'title' | 'facebookText' | 'instagramCaption' | 'results'>,
+): string {
+  const body = (post.facebookText || post.instagramCaption || post.title || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .join('\n')
+    .slice(0, 240);
+  const url = post.results?.facebook?.postUrl?.trim();
+  return url ? `${body}\n\n${url}` : body;
+}
+
+/** Counts manual Facebook Group shares logged today in IST for a brand (safety cap check). */
+export function countDailyFbGroupShares(
+  posts: readonly Pick<SocialPost, 'brandId' | 'fbGroupShares'>[],
+  brandId: string,
+  nowIso: string = new Date().toISOString(),
+): number {
+  const todayKey = istDayAndTime(nowIso)?.dateKey;
+  if (!todayKey) return 0;
+  let total = 0;
+  for (const post of posts) {
+    if (post.brandId !== brandId || !Array.isArray(post.fbGroupShares)) continue;
+    for (const entry of post.fbGroupShares) {
+      if (entry?.sharedAt && istDayAndTime(entry.sharedAt)?.dateKey === todayKey) {
+        total += 1;
+      }
+    }
+  }
+  return total;
+}

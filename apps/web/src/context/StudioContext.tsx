@@ -107,6 +107,7 @@ import {
   cloudGenerateMonthlyReport,
   cloudListMailData,
   cloudMarkManualPosted,
+  cloudToggleFbGroupShare,
   cloudProvisionGoogleSheet,
   cloudGetPaidAnalyticsReports,
   cloudApproveArticle,
@@ -390,6 +391,7 @@ interface StudioContextValue {
     livePostId?: string,
   ) => Promise<void>;
   markManualPosted: (postId: string, liveUrl?: string, note?: string) => void;
+  toggleFbGroupShare: (postId: string, groupId: string, groupName: string, shared: boolean) => void;
   skipPost: (postId: string) => void;
   restorePost: (postId: string) => void;
   deletePost: (postId: string) => void;
@@ -1488,6 +1490,19 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     if (target) {
       runCloud(() => cloudMarkManualPosted(target.brandId, postId, patch, liveUrl?.trim() || '', note?.trim()));
     }
+  }
+
+  function toggleFbGroupShare(postId: string, groupId: string, groupName: string, shared: boolean) {
+    const now = new Date().toISOString();
+    const target = posts.find((p) => p.id === postId);
+    if (!target) return;
+    const prevShares = Array.isArray(target.fbGroupShares) ? target.fbGroupShares : [];
+    const filtered = prevShares.filter((s) => s.groupId !== groupId);
+    const nextShares = shared
+      ? [...filtered, { groupId, groupName: groupName.trim(), sharedAt: now, sharedBy: currentUser.uid }]
+      : filtered;
+    setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, fbGroupShares: nextShares, updatedAt: now } : p)));
+    runCloud(() => cloudToggleFbGroupShare(target.brandId, postId, groupId, groupName, shared, nextShares));
   }
 
   function startEditingPost(postId: string) {
@@ -3930,6 +3945,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         publishPostNow,
         resolveStartedPlatform,
         markManualPosted,
+        toggleFbGroupShare,
         skipPost,
         restorePost,
         recycleWinnerPost,

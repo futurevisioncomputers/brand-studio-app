@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download, RefreshCw, ScrollText, Search } from 'lucide-react';
+import { Copy, Download, KeyRound, RefreshCw, ScrollText, Search } from 'lucide-react';
 import {
   AUDIT_CATEGORIES,
   AUDIT_CATEGORY_LABELS,
@@ -14,6 +14,7 @@ import {
   type AuditResult,
 } from '@brand-studio/shared';
 import { loadActivityPage, loadAllActivityForDownload } from '../services/activityLog';
+import { cloudGetAdminMcpToken, cloudRotateAdminMcpToken } from '../services/cloudStore';
 import { useStudio } from '../context/StudioContext';
 
 type Row = AuditEntry & { id: string };
@@ -55,6 +56,33 @@ export default function ActivityLogPanel() {
   const [downloadNote, setDownloadNote] = useState('');
   const [err, setErr] = useState('');
   const [open, setOpen] = useState<string | null>(null);
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [adminMcpToken, setAdminMcpToken] = useState<string | null>(null);
+  const [adminMcpBusy, setAdminMcpBusy] = useState(false);
+  const [mcpCopied, setMcpCopied] = useState(false);
+
+  const mcpBaseUrl = typeof window !== 'undefined' ? `${window.location.origin}/api/mcp` : 'https://fv-brand-studio.web.app/api/mcp';
+
+  useEffect(() => {
+    if (!mcpOpen || adminMcpToken !== null) return;
+    setAdminMcpBusy(true);
+    void cloudGetAdminMcpToken()
+      .then((r) => setAdminMcpToken(r.mcpToken || ''))
+      .catch(() => setAdminMcpToken(''))
+      .finally(() => setAdminMcpBusy(false));
+  }, [mcpOpen, adminMcpToken]);
+
+  const handleRotateAdminMcp = async () => {
+    setAdminMcpBusy(true);
+    try {
+      const r = await cloudRotateAdminMcpToken();
+      setAdminMcpToken(r.mcpToken);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not rotate Admin MCP token.');
+    } finally {
+      setAdminMcpBusy(false);
+    }
+  };
 
   const filter: AuditFilter = useMemo(() => ({ category, result, brandId, text }), [category, result, brandId, text]);
   const brandName = useCallback((id?: string) => (id ? brands.find((b) => b.id === id)?.name || id : ''), [brands]);
@@ -278,6 +306,65 @@ export default function ActivityLogPanel() {
           {busy ? 'Loading…' : 'Load older'}
         </button>
       )}
+
+      <div className="rounded-2xl border border-stone-200 bg-stone-50/70 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+              <KeyRound className="h-4 w-4 text-indigo-600" /> Admin MCP (Logs &amp; Server Usage)
+            </p>
+            <p className="text-xs text-slate-500">
+              Connect Claude, Codex, or Gemini to read system-wide error reports, PC provider health, and server usage history via{' '}
+              <code>admin_usage_and_error_report</code> &amp; <code>brand_activity_report</code>.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMcpOpen((v) => !v)}
+            className="rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-stone-100"
+          >
+            {mcpOpen ? 'Hide MCP key' : 'Show MCP setup'}
+          </button>
+        </div>
+
+        {mcpOpen && (
+          <div className="space-y-2 border-t border-stone-200 pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleRotateAdminMcp()}
+                disabled={adminMcpBusy}
+                className="rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {adminMcpBusy ? 'Working…' : adminMcpToken ? 'Rotate Admin MCP key' : 'Generate Admin MCP key'}
+              </button>
+              {adminMcpToken && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(`${mcpBaseUrl}/${adminMcpToken}`);
+                    setMcpCopied(true);
+                    setTimeout(() => setMcpCopied(false), 1800);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-stone-100"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  {mcpCopied ? 'Copied URL' : 'Copy MCP URL'}
+                </button>
+              )}
+            </div>
+            {adminMcpToken ? (
+              <p className="break-all rounded-xl border border-stone-200 bg-white px-3 py-2 font-mono text-[11px] text-slate-700">
+                {`${mcpBaseUrl}/${adminMcpToken}`}
+              </p>
+            ) : (
+              <p className="text-xs text-slate-500">
+                {adminMcpBusy ? 'Checking Admin MCP key…' : 'No Admin MCP key generated yet. Brand MCP tokens also support brand_activity_report for their own brand.'}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

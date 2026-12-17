@@ -156,7 +156,7 @@ export function createProviderLimiter(ttlMs = 30 * 60 * 1000, now = () => Date.n
   };
 }
 
-/** Runs a plain-text local CLI prompt with automatic fallback to other installed CLIs on token/usage limits. */
+/** Runs a plain-text local CLI prompt with automatic fallback to other installed CLIs on token/usage limits or repeated failures. */
 export async function runCliWithLimitFallback({
   provider,
   availableProviders = [],
@@ -164,25 +164,31 @@ export async function runCliWithLimitFallback({
   timeoutMs = 120_000,
   runCli = executeLocalCliPrompt,
   limiter,
+  health,
   fallbackOrder = SUPPORTED_PROVIDERS,
   allowFallback = true,
+  now = () => Date.now(),
 }) {
   const rawOrder = allowFallback
     ? Array.from(new Set([provider, ...fallbackOrder.filter((p) => availableProviders.includes(p))].filter(Boolean)))
     : [provider].filter(Boolean);
-  const candidates = limiter ? limiter.orderCandidates(rawOrder) : rawOrder;
+  const healthOrdered = health ? health.orderProviders(rawOrder) : rawOrder;
+  const candidates = limiter ? limiter.orderCandidates(healthOrdered) : healthOrdered;
   let lastErr;
   for (let i = 0; i < candidates.length; i += 1) {
     const current = candidates[i];
+    const t0 = now();
     try {
       const output = await runCli(current, prompt, timeoutMs);
+      health?.recordSuccess(current, now() - t0);
       return { provider: current, output };
     } catch (err) {
       lastErr = err;
+      health?.recordFailure(current, err, now() - t0);
+      if (isProviderLimitError(err)) limiter?.markLimited(current);
       if (!allowFallback || !isProviderLimitError(err) || i === candidates.length - 1) {
         throw err;
       }
-      limiter?.markLimited(current);
     }
   }
   throw lastErr || new Error('No local AI CLI provider available.');

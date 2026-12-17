@@ -43,6 +43,12 @@ export interface ParsedInboundCloudMessage {
   waMessageId: string;
   text: string;
   tsIso: string;
+  referral?: {
+    sourceType?: string;
+    sourceId?: string;
+    sourceUrl?: string;
+    headline?: string;
+  };
 }
 
 const VALID_MODES: readonly WhatsAppMode[] = ['none', 'scanner_readonly', 'cloud_api'];
@@ -155,6 +161,12 @@ export function parseWhatsAppCloudWebhook(payload: unknown): ParsedInboundCloudM
             image?: { caption?: string };
             document?: { caption?: string; filename?: string };
             video?: { caption?: string };
+            referral?: {
+              source_type?: string;
+              source_id?: string;
+              source_url?: string;
+              headline?: string;
+            };
           }[];
         };
       };
@@ -191,6 +203,17 @@ export function parseWhatsAppCloudWebhook(payload: unknown): ParsedInboundCloudM
           ? new Date(unixSec * 1000).toISOString()
           : new Date().toISOString();
 
+        const ref = msg.referral;
+        const referral =
+          ref && (ref.source_id || ref.source_url || ref.headline || ref.source_type)
+            ? {
+                ...(ref.source_type ? { sourceType: String(ref.source_type).slice(0, 40) } : {}),
+                ...(ref.source_id ? { sourceId: String(ref.source_id).slice(0, 120) } : {}),
+                ...(ref.source_url ? { sourceUrl: String(ref.source_url).slice(0, 500) } : {}),
+                ...(ref.headline ? { headline: String(ref.headline).slice(0, 200) } : {}),
+              }
+            : undefined;
+
         out.push({
           phoneNumberId,
           fromPhone,
@@ -198,6 +221,7 @@ export function parseWhatsAppCloudWebhook(payload: unknown): ParsedInboundCloudM
           waMessageId,
           text: String(text).slice(0, 4000),
           tsIso,
+          ...(referral ? { referral } : {}),
         });
       }
     }
@@ -415,7 +439,14 @@ export async function getOrBuildCachedBrandWaReport(
 /** Creates/dedupes (30d) a Brand Studio CRM Enquiry for a qualifying WhatsApp lead. */
 async function upsertWhatsAppEnquiry(
   brand: BrandProfile,
-  opts: { customerName: string; phone: string; message: string; source: 'whatsapp_cloud' | 'whatsapp_scanner'; adTitle?: string },
+  opts: {
+    customerName: string;
+    phone: string;
+    message: string;
+    source: 'whatsapp_cloud' | 'whatsapp_scanner';
+    adTitle?: string;
+    referral?: ParsedInboundCloudMessage['referral'];
+  },
 ): Promise<string | undefined> {
   const digits = normalizePhoneDigits(opts.phone);
   if (!digits) return undefined;
@@ -425,15 +456,36 @@ async function upsertWhatsAppEnquiry(
     const data = d.data() as Enquiry;
     return normalizePhoneDigits(data.contact || '') === digits && String(data.createdAt || '') >= cutoffIso;
   });
-  if (existing) return existing.id;
+  const adHeadline = opts.referral?.headline || opts.adTitle;
+  const isPostRef = opts.referral?.sourceType === 'post';
+  const sourceAdId = !isPostRef ? opts.referral?.sourceId : undefined;
+  const sourcePostId = isPostRef ? opts.referral?.sourceId : undefined;
+  const referralUrl = opts.referral?.sourceUrl;
 
-  const matchedKeywords = detectLeadKeywords(`${opts.message} ${opts.adTitle || ''}`, brand.leadKeywords);
+  if (existing) {
+    const prev = existing.data() as Enquiry;
+    const patch: Partial<Enquiry> = {};
+    if (sourceAdId && !prev.sourceAdId) patch.sourceAdId = sourceAdId;
+    if (adHeadline && !prev.sourceAdName) patch.sourceAdName = adHeadline;
+    if (sourcePostId && !prev.sourcePostId) patch.sourcePostId = sourcePostId;
+    if (referralUrl && !prev.referralUrl) patch.referralUrl = referralUrl;
+    if (Object.keys(patch).length > 0) {
+      await existing.ref.update({ ...patch, updatedAt: new Date().toISOString() }).catch(() => undefined);
+    }
+    return existing.id;
+  }
+
+  const matchedKeywords = detectLeadKeywords(`${opts.message} ${adHeadline || ''}`, brand.leadKeywords);
   const now = new Date().toISOString();
   const enqId = `enq-wa-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const enq: Enquiry = {
     id: enqId,
     brandId: brand.id,
     source: opts.source,
+    ...(sourcePostId ? { sourcePostId } : {}),
+    ...(sourceAdId ? { sourceAdId } : {}),
+    ...(adHeadline ? { sourceAdName: adHeadline } : {}),
+    ...(referralUrl ? { referralUrl } : {}),
     customerName: opts.customerName.slice(0, 100) || `+${digits}`,
     contact: `+${digits}`,
     message: opts.message.slice(0, 1000),
@@ -1331,6 +1383,10 @@ export async function handleWhatsAppWebhookRequest(req: {
         lastMessageBy: 'customer',
         lastMessageAt: msg.tsIso,
         lastCustomerAt: msg.tsIso,
+        ...(msg.referral?.sourceId ? { adId: msg.referral.sourceId } : {}),
+        ...(msg.referral?.headline ? { adTitle: msg.referral.headline } : {}),
+        ...(msg.referral?.sourceType ? { referralSourceType: msg.referral.sourceType } : {}),
+        ...(msg.referral?.sourceUrl ? { referralUrl: msg.referral.sourceUrl } : {}),
         unread: FieldValue.increment(1),
         status: 'open',
         updatedAt: msg.tsIso,
@@ -1343,6 +1399,7 @@ export async function handleWhatsAppWebhookRequest(req: {
       phone: msg.fromPhone,
       message: msg.text,
       source: 'whatsapp_cloud',
+      referral: msg.referral,
     }).catch(() => undefined);
 
     const cfg = brand.whatsapp;

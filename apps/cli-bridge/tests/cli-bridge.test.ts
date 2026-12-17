@@ -1235,12 +1235,14 @@ describe('Token-saving optimizations (#1-#3)', () => {
     const seenPackProviders: string[] = [];
 
     const limiter = (await import('../src/runner.mjs')).createProviderLimiter();
+    const health = (await import('../src/providerHealth.mjs')).createProviderHealth();
     const server = createCliBridgeServer({
       detectAvailableProviders: () => ['gemini', 'codex', 'claude'],
       checkCanvaConnected: async (_ms, prov) => prov === 'claude' || prov === 'gemini' || prov === 'codex',
       resolveProvider: () => 'claude',
       resolvePathAProvider: () => 'claude',
       providerLimiter: limiter,
+      providerHealth: health,
       packsRoot: tmpRoot,
       jobsDir: join(tmpRoot, '.jobs'),
       canvaCatalogPath: catalogPath,
@@ -1307,6 +1309,7 @@ describe('Token-saving optimizations (#1-#3)', () => {
 
       // 3. Reset cooldown so /generate-plugin-pack starts on Claude and tests runtime fallback to Gemini
       limiter.reset();
+      health.reset();
       const packRes = await fetch(`http://127.0.0.1:${port}/generate-plugin-pack`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1390,5 +1393,55 @@ describe('activity log from the PC (owner 2026-12-17)', () => {
     expect(item).toMatchObject({ tool: 'canva', step: 'fail', at: '2026-12-17T00:00:00.000Z' });
     expect(String(item.error)).toHaveLength(300);
     expect(warn).toHaveBeenCalled();
+  });
+});
+
+describe('provider health & failure-backoff loop', () => {
+  it('tracks failures with exponential cooldowns, demotes unhealthy CLIs, and recovers on success', async () => {
+    const { computeProviderBackoffMs, createProviderHealth } = await import('../src/providerHealth.mjs');
+    let t = 1_000_000;
+    const tmpDir = mkdtempSync(join(tmpdir(), 'bs-health-'));
+    const filePath = join(tmpDir, 'provider-health.json');
+    try {
+      expect(computeProviderBackoffMs(1, true)).toBe(30 * 60_000);
+      expect(computeProviderBackoffMs(2, true)).toBe(60 * 60_000);
+      expect(computeProviderBackoffMs(1, false)).toBe(0);
+      expect(computeProviderBackoffMs(2, false)).toBe(2 * 60_000);
+
+      const h = createProviderHealth({ filePath, now: () => t });
+      h.recordSuccess('gemini', 400);
+      h.recordFailure('claude', '429 rate limit exceeded', 250);
+      expect(h.isCoolingDown('claude')).toBe(true);
+      expect(h.orderProviders(['claude', 'gemini', 'codex'])).toEqual(['gemini', 'codex', 'claude']);
+
+      // Persistence check across restarts
+      const reloaded = createProviderHealth({ filePath, now: () => t });
+      expect(reloaded.isCoolingDown('claude')).toBe(true);
+      expect(reloaded.snapshot().gemini).toMatchObject({ status: 'healthy', successes: 1, avgMs: 400 });
+
+      // After cooldown expires and succeeds, claude recovers
+      t += 31 * 60_000;
+      expect(reloaded.isCoolingDown('claude')).toBe(false);
+      reloaded.recordSuccess('claude', 300);
+      expect(reloaded.snapshot().claude).toMatchObject({ status: 'healthy', consecutiveFailures: 0, successRatePct: 50 });
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('includes providerHealth in sendHeartbeat payload', async () => {
+    const sent: Record<string, unknown>[] = [];
+    await sendHeartbeat({
+      call: async (body: Record<string, unknown>) => {
+        sent.push(body);
+        return { res: { ok: true, status: 200 }, json: { ok: true } };
+      },
+      providers: () => ['gemini', 'claude'],
+      canvaConnected: async () => true,
+      version: '1.0.0',
+      providerHealth: () => ({ gemini: { status: 'healthy', calls: 2, successes: 2, failures: 0, consecutiveFailures: 0, backoffRemainingSec: 0, successRatePct: 100 } }),
+    });
+    expect(sent[0].action).toBe('bridge-heartbeat');
+    expect((sent[0].providerHealth as Record<string, unknown>).gemini).toMatchObject({ status: 'healthy', successRatePct: 100 });
   });
 });

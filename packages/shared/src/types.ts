@@ -215,6 +215,20 @@ export interface LinkInBioConfig {
   items: LinkInBioItem[];
 }
 
+export interface FacebookGroupTarget {
+  id: string;
+  name: string;
+  url: string;
+  note?: string;
+}
+
+export interface FacebookGroupShareLog {
+  groupId: string;
+  groupName: string;
+  sharedAt: string;
+  sharedBy: string;
+}
+
 export interface BrandProfile {
   id: string;
   name: string;
@@ -242,6 +256,8 @@ export interface BrandProfile {
   };
   /** Weekly manual Google Business Profile checklist completion per branch/location until GBP API opens. */
   gbpChecklist?: Record<string, string[]>;
+  /** Curated Facebook Groups for the manual Safe Share Queue (Meta deprecated the Groups API in 2024). */
+  facebookGroups?: FacebookGroupTarget[];
   shopifyIntegration?: {
     connected: boolean;
     lastFour?: string;
@@ -478,6 +494,8 @@ export interface SocialPost {
   postingStartedAt?: string;
   errorAlert?: string;
   results: Partial<Record<SocialPlatform, PlatformResult>>;
+  /** Manual share log across brand-curated Facebook Groups. */
+  fbGroupShares?: FacebookGroupShareLog[];
   /** Owner 2026-12-14: the tool that wrote it (Claude, Codex, Gemini, plugin pack, by hand); missing on older items. */
   generatedBy?: import('./madeBy').MadeByTool;
   createdBy: string;
@@ -731,6 +749,9 @@ export interface Enquiry {
   brandId: string;
   source: EnquirySource;
   sourcePostId?: string;
+  sourceAdId?: string;
+  sourceAdName?: string;
+  referralUrl?: string;
   platform?: SocialPlatform;
   customerName: string;
   contact: string;
