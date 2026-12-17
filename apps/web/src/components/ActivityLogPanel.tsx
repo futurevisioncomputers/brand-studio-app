@@ -281,6 +281,7 @@ export default function ActivityLogPanel() {
                       {auditActorText(e)}
                       {e.brandId ? ` · ${brandName(e.brandId)}` : ''}
                       {` · ${AUDIT_CATEGORY_LABELS[e.category] ?? e.category}`}
+                      {e.details?.fields ? ` · ${String(e.details.fields)}` : e.details?.title ? ` · ${String(e.details.title)}` : ''}
                     </span>
                   </span>
                   <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${style.chip}`}>{style.text}</span>

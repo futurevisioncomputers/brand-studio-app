@@ -47,10 +47,12 @@ vi.mock('firebase-admin/auth', () => ({
       if (tokens[t]) return tokens[t];
       throw new Error('bad token');
     },
+    getUser: async (uid: string) => ({ uid, email: uid === 'u1abcdefghijklmnopqrstuv' ? 'owner@futurevision.in' : undefined }),
   }),
 }));
 
 const audit = await import('../src/audit');
+const { actorFromEvent } = await import('../src/auditTriggers');
 
 function logs() {
   return [...store.entries()].filter(([k]) => k.startsWith('auditLogs/')).map(([, v]) => v as Record<string, unknown>);
@@ -212,5 +214,19 @@ describe('helpers', () => {
     for (let i = 0; i < 50; i++) if (audit.allowNoisy('test-key', 40, now)) allowed++;
     expect(allowed).toBe(40);
     expect(audit.allowNoisy('test-key', 40, now + 3600_000)).toBe(true);
+  });
+  it('attributes unknown+empty authId triggers to Server instead of Unknown anonymous', async () => {
+    expect(await actorFromEvent('unknown', undefined, 'The PC (through the server)')).toEqual({
+      actor: { actorKind: 'server', actorLabel: 'The PC (through the server)' },
+      byServer: true,
+    });
+    expect(await actorFromEvent('unknown', 'u1abcdefghijklmnopqrstuv')).toEqual({
+      actor: { actorKind: 'user', actorUid: 'u1abcdefghijklmnopqrstuv', actorEmail: 'owner@futurevision.in' },
+      byServer: false,
+    });
+    expect(await actorFromEvent('api_key', undefined)).toEqual({
+      actor: { actorKind: 'anonymous', actorLabel: 'App key without sign-in' },
+      byServer: false,
+    });
   });
 });

@@ -23,6 +23,12 @@ import {
 } from './whatsapp';
 import { getBrandAnalyticsDigest } from './analyticsDigest';
 import { getAdminUsageAndErrorReport, getBrandActivityReport } from './mcpLogReport';
+import {
+  getBrandArticleReads,
+  getBrandEnquirySources,
+  getBrandPostPerformance,
+  getBrandPostQueue,
+} from './mcpAnalyticsTools';
 
 const db = () => getFirestore();
 
@@ -221,6 +227,70 @@ export const BRAND_STUDIO_MCP_TOOLS: readonly McpToolDefinition[] = [
         errors_only: { type: 'boolean', description: 'Only include failed or denied entries (default false).' },
         section: { type: 'string', enum: ['summary', 'errors', 'recent', 'all'], description: 'Default "summary" to save tokens.' },
         limit: { type: 'number', description: 'Max entries when section is errors/recent/all (default 20, max 50).' },
+      },
+    },
+  },
+  {
+    name: 'brand_post_queue',
+    description:
+      'READ-ONLY QUEUE REPORT: returns counts by status and up to 50 social posts + articles in the window, including platform results (masked errors) and what each item is waiting on (approval, PC design, Canva sign-in, manual post music cue, or website going live).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        brandId: { type: 'string', description: 'Optional; must match your token brand scope.' },
+        status: {
+          type: 'string',
+          enum: ['all', 'drafted', 'scheduled', 'manual_post', 'posting', 'posted', 'partly_posted', 'failed', 'skipped'],
+        },
+        days_back: { type: 'number', description: 'Days back from now (0-90, default 7).' },
+        days_ahead: { type: 'number', description: 'Days ahead from now (0-90, default 7).' },
+        include_articles: { type: 'boolean', description: 'Include articles in queue (default true).' },
+        limit: { type: 'number', description: 'Max items to return (1-50, default 25).' },
+      },
+    },
+  },
+  {
+    name: 'brand_post_performance',
+    description:
+      'READ-ONLY POST PERFORMANCE & OUTLIER REPORT (from cached daily summary of Brand Studio posts + imported postHistory, deduplicated by platform post ID): returns format baselines (median views, reach, saves+shares/100 reach) and per-post outlier scores (3x+ = outlier, <=0.3x = low, omitted when <10 prior posts).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        brandId: { type: 'string', description: 'Optional; must match your token brand scope.' },
+        days_back: { type: 'number', description: 'Window in days (7-90, default 28).' },
+        platform: { type: 'string', enum: ['all', 'instagram', 'facebook', 'youtube'] },
+        format: { type: 'string', enum: ['all', 'reel', 'carousel', 'feed'] },
+        limit: { type: 'number', description: 'Max posts to return (1-50, default 25).' },
+        refresh: { type: 'boolean', description: 'Rebuild cached summary from stored posts/postHistory (default false).' },
+      },
+    },
+  },
+  {
+    name: 'brand_enquiry_sources',
+    description:
+      'READ-ONLY ENQUIRY ATTRIBUTION REPORT (counts only, zero PII — never returns names, phones, emails, or messages): groups enquiries by post, ad (from WhatsApp Cloud referral), or channel with contacted/converted counts, conversion rates, top 10 posts, top 10 ads, and unknown-source share.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        brandId: { type: 'string', description: 'Optional; must match your token brand scope.' },
+        days_back: { type: 'number', description: 'Lookback window in days (7-90, default 30).' },
+        group_by: { type: 'string', enum: ['channel', 'post', 'ad'] },
+        status: { type: 'string', enum: ['all', 'new', 'contacted', 'converted', 'lost'] },
+      },
+    },
+  },
+  {
+    name: 'brand_article_reads',
+    description:
+      'READ-ONLY ARTICLE READS REPORT (cached daily GA4 per-page report + Brand Studio live articles + cross-post stats + tracked link clicks): returns page views, visitors, avg engagement time (sec), engagement rate, top 5 traffic sources, search share, and top 3 articles by engagement time.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        brandId: { type: 'string', description: 'Optional; must match your token brand scope.' },
+        days_back: { type: 'number', description: 'Window in days (7-90, default 28).' },
+        article: { type: 'string', description: 'Optional article ID, slug, or title filter.' },
+        limit: { type: 'number', description: 'Max live articles to return (1-30, default 20).' },
+        refresh: { type: 'boolean', description: 'Refresh cached GA4 article summary (default false).' },
       },
     },
   },
@@ -675,6 +745,43 @@ export async function executeBrandMcpTool(
       errorsOnly: args.errors_only === true || args.errorsOnly === true,
       section: typeof args.section === 'string' ? args.section : 'summary',
       limit: Number(args.limit ?? 20),
+    });
+  }
+
+  if (name === 'brand_post_queue') {
+    return getBrandPostQueue(brand, {
+      status: typeof args.status === 'string' ? args.status : 'all',
+      daysBack: Number(args.days_back ?? args.daysBack ?? 7),
+      daysAhead: Number(args.days_ahead ?? args.daysAhead ?? 7),
+      includeArticles: args.include_articles !== false && args.includeArticles !== false,
+      limit: Number(args.limit ?? 25),
+    });
+  }
+
+  if (name === 'brand_post_performance') {
+    return getBrandPostPerformance(brand, {
+      daysBack: Number(args.days_back ?? args.daysBack ?? 28),
+      platform: typeof args.platform === 'string' ? args.platform : 'all',
+      format: typeof args.format === 'string' ? args.format : 'all',
+      limit: Number(args.limit ?? 25),
+      refresh: args.refresh === true,
+    });
+  }
+
+  if (name === 'brand_enquiry_sources') {
+    return getBrandEnquirySources(brand, {
+      daysBack: Number(args.days_back ?? args.daysBack ?? 30),
+      groupBy: typeof args.group_by === 'string' ? args.group_by : typeof args.groupBy === 'string' ? args.groupBy : 'channel',
+      status: typeof args.status === 'string' ? args.status : 'all',
+    });
+  }
+
+  if (name === 'brand_article_reads') {
+    return getBrandArticleReads(brand, {
+      daysBack: Number(args.days_back ?? args.daysBack ?? 28),
+      article: typeof args.article === 'string' ? args.article : undefined,
+      limit: Number(args.limit ?? 20),
+      refresh: args.refresh === true,
     });
   }
 

@@ -71,6 +71,10 @@ describe('Brand Studio Cloud MCP server', () => {
     expect(names).toContain('whatsapp_get_followup_report');
     expect(names).toContain('whatsapp_update_followup');
     expect(names).toContain('brand_analytics_digest');
+    expect(names).toContain('brand_post_queue');
+    expect(names).toContain('brand_post_performance');
+    expect(names).toContain('brand_enquiry_sources');
+    expect(names).toContain('brand_article_reads');
   });
 
   it('rejects POST requests missing a valid Bearer token and returns 404 on well-known OAuth probes', async () => {
@@ -111,6 +115,18 @@ describe('Brand Studio Cloud MCP server', () => {
     ).rejects.toThrow(/isolated strictly to brand "futurevision"/i);
     await expect(
       executeBrandMcpTool(fvBrand, 'brand_analytics_digest', { brandId: 'nerdit' }),
+    ).rejects.toThrow(/isolated strictly to brand "futurevision"/i);
+    await expect(
+      executeBrandMcpTool(fvBrand, 'brand_post_queue', { brandId: 'nerdit' }),
+    ).rejects.toThrow(/isolated strictly to brand "futurevision"/i);
+    await expect(
+      executeBrandMcpTool(fvBrand, 'brand_post_performance', { brandId: 'nerdit' }),
+    ).rejects.toThrow(/isolated strictly to brand "futurevision"/i);
+    await expect(
+      executeBrandMcpTool(fvBrand, 'brand_enquiry_sources', { brandId: 'nerdit' }),
+    ).rejects.toThrow(/isolated strictly to brand "futurevision"/i);
+    await expect(
+      executeBrandMcpTool(fvBrand, 'brand_article_reads', { brandId: 'nerdit' }),
     ).rejects.toThrow(/isolated strictly to brand "futurevision"/i);
   });
 

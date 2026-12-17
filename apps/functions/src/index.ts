@@ -112,6 +112,7 @@ import { HttpError, requireAction, verifyBearerToken } from './auth';
 import { handleWhatsAppBrandAction, handleWhatsAppWebhookRequest } from './whatsapp';
 import { handleBrandMcpRequest, type BrandMcpAudit } from './mcp';
 import { rebuildAndSaveMcpDigest } from './analyticsDigest';
+import { rebuildAndSaveArticleReadsSummary, rebuildAndSavePostPerformanceSummary } from './mcpAnalyticsTools';
 import {
   claimPcJob,
   cleanHeartbeat,
@@ -1557,9 +1558,34 @@ export const brandApi = onRequest({ cors: true, invoker: 'public', timeoutSecond
       return;
     }
 
-    await requireAction(req.headers.authorization, 'edit_brand_settings', brandId);
-    await db().doc(`brands/${brandId}`).set({ ...req.body.patch, updatedAt: new Date().toISOString() }, { merge: true });
+    const { user } = await requireAction(req.headers.authorization, 'edit_brand_settings', brandId);
+    const patchObj = req.body?.patch && typeof req.body.patch === 'object' ? (req.body.patch as Record<string, unknown>) : {};
+    await db().doc(`brands/${brandId}`).set({ ...patchObj, updatedAt: new Date().toISOString() }, { merge: true });
     await syncPublicBioDoc(brandId);
+    const changedKeys = Object.keys(patchObj)
+      .filter((k) => k !== 'updatedAt' && k !== 'createdAt')
+      .slice(0, 10);
+    if (changedKeys.length > 0) {
+      const onlyFbGroups = changedKeys.length === 1 && changedKeys[0] === 'facebookGroups';
+      await writeAudit(
+        {
+          category: 'settings',
+          event: onlyFbGroups ? 'brand.facebook_groups_changed' : 'brand.settings_changed',
+          label: onlyFbGroups ? 'Facebook groups updated' : 'Brand settings changed',
+          result: 'ok',
+          brandId,
+          targetType: 'brand',
+          targetId: brandId,
+          details: {
+            fields: changedKeys.join(', '),
+            ...(onlyFbGroups && Array.isArray(patchObj.facebookGroups) ? { groupCount: patchObj.facebookGroups.length } : {}),
+          },
+        },
+        { actorKind: 'user', actorUid: user.uid, ...(user.email ? { actorEmail: user.email } : {}) },
+        requestMeta(req.headers, req.ip),
+        'api',
+      );
+    }
     res.status(200).json({ ok: true });
   } catch (err) {
     sendError(res, err);
@@ -2422,11 +2448,19 @@ export const runScheduledSocialPosts = onSchedule(
         if (Date.now() >= startMs + SCHEDULER_BUDGET_MS - 60_000) break;
         try {
           await runAudienceLearningStep(bd.id, String(bd.data().name || ''), new Date().toISOString(), startMs + SCHEDULER_BUDGET_MS - 60_000, loadSecretOnce);
-          const digestSnap = await db().doc(`brands/${bd.id}/analyticsReports/mcpDigest`).get();
-          const prevGen = digestSnap.exists ? Date.parse(String(digestSnap.data()?.generatedAt || '')) : 0;
-          if (!Number.isFinite(prevGen) || Date.now() - prevGen >= 86_400_000) {
-            await rebuildAndSaveMcpDigest({ id: bd.id, ...(bd.data() as Omit<BrandProfile, 'id'>) });
-          }
+          const [digestSnap, perfSnap, artReadsSnap] = await Promise.all([
+            db().doc(`brands/${bd.id}/analyticsReports/mcpDigest`).get(),
+            db().doc(`brands/${bd.id}/analyticsReports/mcpPostPerformance`).get(),
+            db().doc(`brands/${bd.id}/analyticsReports/mcpArticleReads`).get(),
+          ]);
+          const brandObj = { id: bd.id, ...(bd.data() as Omit<BrandProfile, 'id'>) };
+          const staleOf = (s: FirebaseFirestore.DocumentSnapshot) => {
+            const ts = s.exists ? Date.parse(String(s.data()?.generatedAt || '')) : 0;
+            return !Number.isFinite(ts) || Date.now() - ts >= 86_400_000;
+          };
+          if (staleOf(digestSnap)) await rebuildAndSaveMcpDigest(brandObj);
+          if (staleOf(perfSnap)) await rebuildAndSavePostPerformanceSummary(bd.id);
+          if (staleOf(artReadsSnap)) await rebuildAndSaveArticleReadsSummary(brandObj);
         } catch (err) {
           console.warn(`Audience learning step failed for ${bd.id}:`, err instanceof Error ? err.message : err);
         }

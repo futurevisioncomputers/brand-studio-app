@@ -39,15 +39,19 @@ async function emailFor(uid: string): Promise<string | undefined> {
   }
 }
 
-/** Who made the change, as Firestore reports it. Service accounts are the server, the PC (through the server) or the WhatsApp scanner. */
+/** Who made the change, as Firestore reports it. Service accounts (and Admin SDK writes arriving as "unknown" without authId) are the server, the PC, or the WhatsApp scanner. */
 export async function actorFromEvent(authType: string, authId: string | undefined, serverLabel = 'Server'): Promise<{ actor: AuditActor; byServer: boolean }> {
-  if (authType === 'service_account' || authType === 'system') {
+  const cleanId = typeof authId === 'string' ? authId.trim() : '';
+  if (authType === 'service_account' || authType === 'system' || (authType === 'unknown' && !cleanId)) {
     return { actor: { actorKind: 'server', actorLabel: authType === 'system' ? 'Google Cloud (automatic)' : serverLabel }, byServer: true };
   }
+  if (cleanId && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanId)) {
+    return { actor: { actorKind: 'user', actorEmail: cleanId.toLowerCase() }, byServer: false };
+  }
   // Firebase Auth users arrive as "app_user" (newer runtimes) or "unknown" with the uid as authId.
-  if (authId && /^[A-Za-z0-9]{20,128}$/.test(authId)) {
-    const email = await emailFor(authId);
-    return { actor: { actorKind: 'user', actorUid: authId, ...(email ? { actorEmail: email } : {}) }, byServer: false };
+  if (cleanId && /^[A-Za-z0-9_-]{20,128}$/.test(cleanId)) {
+    const email = await emailFor(cleanId);
+    return { actor: { actorKind: 'user', actorUid: cleanId, ...(email ? { actorEmail: email } : {}) }, byServer: false };
   }
   return { actor: { actorKind: 'anonymous', actorLabel: authType === 'api_key' ? 'App key without sign-in' : 'Unknown' }, byServer: false };
 }
