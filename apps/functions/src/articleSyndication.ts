@@ -229,6 +229,25 @@ export async function exchangeSyndicationOAuthCode(
   };
 }
 
+/** Shown when Hashnode redirects an API call to a web page: its API is a Pro feature since June 2026. */
+export const HASHNODE_PRO_REQUIRED_MESSAGE =
+  "Hashnode sent the API call to its upgrade page: posting by API now needs Hashnode Pro on this publication. Post this copy by hand from the PC, or turn off auto-post for Hashnode in Settings.";
+
+/** True when an error is the Hashnode Pro-required message. */
+export function isHashnodeProRequiredError(message?: string): boolean {
+  return (message || '').includes(HASHNODE_PRO_REQUIRED_MESSAGE.slice(0, 60));
+}
+
+/** True when fetch followed a redirect off Hashnode's GraphQL host (its paywall answer to free publications). */
+function isHashnodeRedirectAway(res: Response): boolean {
+  if (!res.redirected) return false;
+  try {
+    return new URL(res.url).hostname !== 'gql.hashnode.com';
+  } catch {
+    return true;
+  }
+}
+
 /** Exchanges a stored OAuth2 `refreshToken` for a fresh Bearer token (persisting rotated refresh tokens cleanly). */
 async function refreshSyndicationOAuthToken(
   target: 'blogger' | 'tumblr',
@@ -411,6 +430,10 @@ export async function syndicateArticleToTarget(
     } catch {
       // Fix 45: Hashnode (or its firewall) answered with a web page, not JSON. Log it; show a short message.
       console.warn(`Hashnode returned a non-JSON reply (HTTP ${res.status}): ${rawBody.slice(0, 200)}`);
+      if (isHashnodeRedirectAway(res)) {
+        // Owner 2026-12-19: since June 2026 Hashnode sends free publications' API calls to its Pro upgrade page.
+        throw new Error(HASHNODE_PRO_REQUIRED_MESSAGE);
+      }
       throw new Error(`Hashnode refused the request (HTTP ${res.status}). Try again later, or post it from the PC.`);
     }
     const gqlErrors = Array.isArray(body.errors)

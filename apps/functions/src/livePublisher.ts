@@ -139,14 +139,25 @@ async function readJson(res: Response): Promise<Record<string, unknown>> {
   }
 }
 
+/**
+ * Pinterest answers 401 "Your application consumer type is not supported" when the app's API access is not active:
+ * Trial access still pending or denied. A new token does not fix it, and Trial pins are visible only to the owner,
+ * so public Pins need Standard access (owner 2026-12-19).
+ */
+export const PINTEREST_ACCESS_INACTIVE_HINT =
+  "Pinterest has not switched on API access for this app (Trial access pending or denied). Check the app under My apps on developers.pinterest.com. Trial Pins are visible only to you; public Pins need Standard access. Until then, post this Pin from the PC's Chrome.";
+
+/** True when an error says Pinterest refused the call because the app's API access is not active. */
+export function isPinterestAccessInactiveError(message?: string): boolean {
+  return /pinterest/i.test(message || '') && /consumer type is not supported/i.test(message || '');
+}
+
 function apiError(platform: string, res: Response, body: Record<string, unknown>, secret: SecretPayload): Error {
   const err = body.error as { message?: string } | undefined;
   const msg = err?.message || (typeof body.error === 'string' ? body.error : undefined) || (body.message as string | undefined) || res.statusText;
   const cleanMsg = maskSecrets(String(msg || 'request failed'), secret);
   if (platform === 'Pinterest' && res.status === 401 && /consumer type is not supported/i.test(cleanMsg)) {
-    return new Error(
-      `Pinterest 401: ${cleanMsg} — Open Social Accounts → Pinterest, verify your Pinterest account is a Business account, regenerate a Trial Sandbox token in developers.pinterest.com matching Trial Sandbox mode (or switch to Standard if Standard-approved).`,
-    );
+    return new Error(`Pinterest 401: ${cleanMsg} — ${PINTEREST_ACCESS_INACTIVE_HINT}`);
   }
   return new Error(`${platform} ${res.status}: ${cleanMsg}`);
 }

@@ -103,6 +103,7 @@ import {
   nerditCopyClient,
   pickLiveChecks,
   picturesRefusal,
+  siteFailureStatus,
   syndicateAllowed,
   apiPostTargets,
   updatableTargets,
@@ -3457,7 +3458,7 @@ async function crossPostArticleTargets(
         },
         failed: async (message, keepPosted) => {
           await articleRef.update({
-            ...(keepPosted ? {} : { [field('status')]: 'failed' }),
+            ...(keepPosted ? {} : { [field('status')]: siteFailureStatus(t, message) }),
             [field('error')]: message,
             [field('updatedAt')]: new Date().toISOString(),
           });
