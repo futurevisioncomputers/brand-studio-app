@@ -10,6 +10,8 @@
  */
 import { ARTICLE_PICTURES_REFUSAL, articlePicturesReady } from '@brand-studio/shared';
 import type { ArticleStatus, ArticleSyndicationTarget, BrandArticle } from '@brand-studio/shared';
+import { isHashnodeProRequiredError } from './articleSyndication';
+import { isPinterestAccessInactiveError } from './livePublisher';
 
 type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -243,6 +245,17 @@ export async function crossPostSite<R extends CrossPostResult>(o: {
   }
   if (!r.ok) await local.failed(r.message ?? `Failed on ${t}.`, edit).catch(() => undefined);
   return r;
+}
+
+/**
+ * The status a site's row gets when its API post fails (owner 2026-12-19). A refusal that no retry can fix, because
+ * Pinterest has not switched on the app's API access or Hashnode now wants Pro, becomes `pending_local_chrome` so the
+ * copy is posted from the PC, not shown as Failed again. Any other error stays `failed`.
+ */
+export function siteFailureStatus(target: ArticleSyndicationTarget, message?: string): 'failed' | 'pending_local_chrome' {
+  if (target === 'pinterest' && isPinterestAccessInactiveError(message)) return 'pending_local_chrome';
+  if (target === 'hashnode' && isHashnodeProRequiredError(message)) return 'pending_local_chrome';
+  return 'failed';
 }
 
 /** NERDIT's copy list for NerdIT articles, through the same drafts-only writer key the import uses (fix 47a). */

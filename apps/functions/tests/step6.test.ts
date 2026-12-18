@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SEED_ARTICLES, SEED_BRANDS, SEED_POSTS, type BrandProfile } from '@brand-studio/shared';
 import { offeredSecretsMap } from '../src/articleAccounts';
-import { syndicateArticleToTarget } from '../src/articleSyndication';
+import { HASHNODE_PRO_REQUIRED_MESSAGE, isHashnodeProRequiredError, syndicateArticleToTarget } from '../src/articleSyndication';
+import { siteFailureStatus } from '../src/articleLive';
+import { isPinterestAccessInactiveError, publishToPinterest } from '../src/livePublisher';
 import { callNvidiaWithFallback } from '../src/llmProviders';
 import { buildDailyScheduledPost } from '../src/googleWorkspace';
 
@@ -67,5 +69,46 @@ describe('fix 45: Hashnode answering with a web page', () => {
     expect(r.message).not.toMatch(/DOCTYPE/);
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+describe('owner 2026-12-19: API refusals that no retry fixes', () => {
+  it('Hashnode redirecting to its upgrade page says Pro is needed', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const f = vi.fn(async () => {
+      const res = new Response('<!DOCTYPE html><html>Hashnode Pro</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+      Object.defineProperty(res, 'redirected', { value: true });
+      Object.defineProperty(res, 'url', { value: 'https://hashnode.com/pro' });
+      return res;
+    });
+    const art = { ...SEED_ARTICLES[0], canonicalUrl: 'https://nerdit.in/blog/x' };
+    const r = await syndicateArticleToTarget(brand('nerdit'), art, 'hashnode', { target: 'hashnode', enabled: true, apiKey: 'tok-123456', publicationId: 'p', updatedAt: T }, { fetchImpl: f as never }).catch((e: Error) => ({ ok: false, message: e.message }));
+    expect(r.ok).toBe(false);
+    expect(r.message).toBe(HASHNODE_PRO_REQUIRED_MESSAGE);
+    expect(isHashnodeProRequiredError(r.message)).toBe(true);
+    warn.mockRestore();
+  });
+
+  it('a Hashnode web page without a redirect keeps the old message', () => {
+    expect(isHashnodeProRequiredError('Hashnode refused the request (HTTP 403). Try again later, or post it from the PC.')).toBe(false);
+  });
+
+  it('Pinterest "consumer type is not supported" names the real cause, not a new token', async () => {
+    const f = vi.fn(async () =>
+      new Response(JSON.stringify({ code: 3, message: 'Your application consumer type is not supported, please contact support.' }), { status: 401 }),
+    );
+    const post = { ...SEED_POSTS[0], format: 'feed' as const, mediaUrls: ['https://example.com/a.png'], results: {} };
+    const err = await publishToPinterest(brand('futurevision'), post, { accessToken: 'tok-abcdef', boardId: 'b1', mode: 'standard' } as never, { fetch: f as never }).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain('Pinterest has not switched on API access');
+    expect((err as Error).message).not.toMatch(/regenerate/i);
+    expect(isPinterestAccessInactiveError((err as Error).message)).toBe(true);
+  });
+
+  it('those two refusals send the copy to the PC; other errors stay Failed', () => {
+    expect(siteFailureStatus('pinterest', 'Pinterest 401: Your application consumer type is not supported, please contact support.')).toBe('pending_local_chrome');
+    expect(siteFailureStatus('hashnode', HASHNODE_PRO_REQUIRED_MESSAGE)).toBe('pending_local_chrome');
+    expect(siteFailureStatus('pinterest', 'Pinterest 500: server error')).toBe('failed');
+    expect(siteFailureStatus('tumblr', 'Tumblr OAuth refresh 400: Invalid refresh token')).toBe('failed');
   });
 });
